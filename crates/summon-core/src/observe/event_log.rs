@@ -150,11 +150,13 @@ impl EventRecord {
     /// 这类增量的读侧语义是按 item 原样拼接,合成一条与逐条读等价。无 item 的增量(cursor、
     /// 旧版 codex)逐条另有含义(快照重发、独立 summary),不合并。
     pub fn is_mergeable_delta(&self) -> bool {
-        let delta_source = self.stream_source.as_deref().is_some_and(|source| {
-            source == ContentStreamSource::CodexRpcDelta.as_str()
-                || source == ContentStreamSource::CodexRpcSummaryDelta.as_str()
-                || source == ContentStreamSource::AgyStreamDelta.as_str()
-        });
+        let is_agy_delta =
+            self.stream_source.as_deref() == Some(ContentStreamSource::AgyStreamDelta.as_str());
+        let delta_source = is_agy_delta
+            || self.stream_source.as_deref().is_some_and(|source| {
+                source == ContentStreamSource::CodexRpcDelta.as_str()
+                    || source == ContentStreamSource::CodexRpcSummaryDelta.as_str()
+            });
         self.partial == Some(true)
             && matches!(self.kind.as_str(), "assistant" | "thinking")
             && delta_source
@@ -164,7 +166,8 @@ impl EventRecord {
             && self.tool_id.is_none()
             && self.tool_input.is_none()
             && self.tool_result.is_none()
-            && self.session_id.is_none()
+            // agy 每条 step_update 都带 conversation_id;同会话的纯增量允许合并并保留该 session_id。
+            && (self.session_id.is_none() || is_agy_delta)
             && self.usage.is_none()
             && self.stop_reason.is_none()
     }
@@ -177,6 +180,7 @@ impl EventRecord {
             && self.kind == next.kind
             && self.stream_source == next.stream_source
             && self.source_item_id == next.source_item_id
+            && self.session_id == next.session_id
             && self.agent == next.agent
             && self.model == next.model
             && self.turn == next.turn;
@@ -2997,5 +3001,33 @@ mod delta_merge_tests {
                 )
         };
         assert_eq!(text_len(&merged), text_len(&raw));
+    }
+
+    #[test]
+    fn agy_stream_deltas_from_fixture_merge_preserving_session_id() {
+        let fixture = include_str!("../../tests/fixtures/agy-stream-pong.jsonl");
+        let records: Vec<EventRecord> = fixture
+            .lines()
+            .flat_map(crate::parse::stream_json::parse_agy_line)
+            .enumerate()
+            .filter(|(_, msg)| msg.kind == AgentKind::Assistant)
+            .map(|(idx, msg)| EventRecord::from_event(&msg, 1_000 + idx as u64, idx as u64))
+            .collect();
+        assert_eq!(records.len(), 3);
+        let mut merged = records[0].clone();
+        assert!(merged.is_mergeable_delta());
+        assert!(merged.absorb_delta(&records[1]));
+        assert!(merged.absorb_delta(&records[2]));
+        assert_eq!(merged.text.as_deref(), Some("PONG\n"));
+        assert_eq!(merged.session_id.as_deref(), Some("agy-conv-001"));
+
+        // 不同 session_id 或不同 step item 不得合并。
+        let mut other_sid = records[1].clone();
+        other_sid.session_id = Some("agy-conv-other".into());
+        assert!(!merged.absorb_delta(&other_sid));
+
+        let mut other_item = records[1].clone();
+        other_item.source_item_id = Some("agy-step-99".into());
+        assert!(!merged.absorb_delta(&other_item));
     }
 }

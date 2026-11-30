@@ -603,6 +603,28 @@ fn chat_runtime_env(agent: &Agent, chat_id: &str, conversation_tag: &str) -> Vec
     env
 }
 
+/// 构造无头单轮子进程(`CliSession` / 无头运行)的 `TurnCtx.run_env`:
+/// - 先叠加本 agent 自己的飞书凭据(`agent_identity_env`);
+/// - Cursor / agy 额外透传 `chat_runtime_env`(展开 `agent.yaml` 的 `runtime.env`、`.env`
+///   与 `runtime.requires` 服务的 `agent_env`,且已过滤 runtime 保留键);
+/// - 其余路径只追加 summon 身份三件套。
+fn headless_run_env(
+    driver: CliDriver,
+    agent: &Agent,
+    chat: &str,
+    tag: &str,
+) -> Vec<(String, String)> {
+    let mut env = agent_identity_env(agent);
+    if matches!(driver, CliDriver::Cursor | CliDriver::Agy) {
+        env.extend(chat_runtime_env(agent, chat, tag));
+    } else {
+        env.push(("SUMMON_AGENT".to_string(), agent.name.clone()));
+        env.push(("SUMMON_CHAT_ID".to_string(), chat.to_string()));
+        env.push(("SUMMON_CONVERSATION_TAG".to_string(), tag.to_string()));
+    }
+    env
+}
+
 /// 自动退出(idle_retired)动手前的最后确认:队列里有排队任务或活跃 subagent → 本次跳过拆除。
 ///
 /// 判据跑在 dispatcher 线程的 idle 扫描里,拆除在 chat 线程执行 —— 两个时刻之间隔着一次
@@ -13873,18 +13895,7 @@ pub(super) fn stream_turn_headless(
         // 飞书身份隔离:把本 agent 自己的凭据(规范名 + alias 名)注入子进程环境;spawn 已先清掉
         // 继承的所有 FEISHU_*,故进程里只剩自己的身份,绝不串到兄弟 agent。chat 无头路在此注入。
         // 额外加 SUMMON_AGENT/SUMMON_CHAT_ID:让 agent 跑 `summon react` 时认得出自己是谁、在哪个 chat。
-        run_env: {
-            let mut env = agent_identity_env(agent);
-            // CLI 进程与 ctx 读库必须使用同一份展开后的配置根，不能串到默认账号。
-            if driver == CliDriver::Cursor {
-                env.extend(chat_runtime_env(agent, chat, &tag));
-            } else {
-                env.push(("SUMMON_AGENT".to_string(), agent.name.clone()));
-                env.push(("SUMMON_CHAT_ID".to_string(), chat.to_string()));
-                env.push(("SUMMON_CONVERSATION_TAG".to_string(), tag.clone()));
-            }
-            env
-        },
+        run_env: headless_run_env(driver, agent, chat, &tag),
         model: cursor_cli_model.as_deref().or(effective.model()),
         effort: effective.effort(),
         codex_reasoning_summary: codex_summary.as_deref(),
@@ -25839,5 +25850,48 @@ runtime:
         assert!(rendered.contains("quota 85%"), "{rendered}");
         assert!(!rendered.contains("7d"), "{rendered}");
         assert!(!rendered.contains("5h"), "{rendered}");
+    }
+
+    #[test]
+    fn agy_headless_run_env_forwards_runtime_env_without_overriding_owned_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let yaml = r#"
+name: agy-env-test
+status: active
+runtime:
+  cli: agy
+  env:
+    GEMINI_API_KEY: "test-gemini-key"
+    HTTPS_PROXY: "http://127.0.0.1:7890"
+    SUMMON_AGENT: "spoofed"
+    SUMMON_CHAT_ID: "oc_spoofed"
+"#;
+        let mut agent: Agent = serde_yaml::from_str(yaml).unwrap();
+        agent.dir = tmp.path().to_path_buf();
+
+        let env = headless_run_env(CliDriver::Agy, &agent, "oc_real_chat", "g1234");
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "GEMINI_API_KEY" && v == "test-gemini-key"),
+            "agy 无头轮必须透传 runtime.env: {env:?}"
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:7890"),
+            "agy 无头轮必须透传代理等环境变量: {env:?}"
+        );
+        assert!(
+            env.iter()
+                .all(|(k, v)| k != "SUMMON_AGENT" || v == "agy-env-test"),
+            "runtime.env 不得覆盖 SUMMON_AGENT: {env:?}"
+        );
+        assert!(
+            env.iter()
+                .all(|(k, v)| k != "SUMMON_CHAT_ID" || v == "oc_real_chat"),
+            "runtime.env 不得覆盖 SUMMON_CHAT_ID: {env:?}"
+        );
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "SUMMON_CONVERSATION_TAG" && v == "g1234"));
     }
 }

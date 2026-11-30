@@ -86,7 +86,16 @@ pub fn default_model_for(
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     }
-    if let Some(pinned) = clean(messaging.default_model_by_cli.get(cli).map(String::as_str)) {
+    let pinned = messaging
+        .default_model_by_cli
+        .get(cli)
+        .or_else(|| {
+            (CliDriver::from_kind(cli) == CliDriver::Agy)
+                .then(|| messaging.default_model_by_cli.get("agy"))
+                .flatten()
+        })
+        .map(String::as_str);
+    if let Some(pinned) = clean(pinned) {
         return DefaultModel::from_config(Some(pinned));
     }
     if let Some(upstream) = clean(upstream_default) {
@@ -973,6 +982,31 @@ mod tests {
                 value: Some("xhigh".to_string()),
                 source: EffortSource::AgentConfig,
             }
+        );
+    }
+
+    #[test]
+    fn antigravity_alias_falls_back_to_agy_default_and_model_bucket() {
+        let mut m = messaging_with(&[], &[]);
+        m.default_model_by_cli.clear();
+        m.models_by_cli.insert(
+            "agy".into(),
+            vec![
+                "gemini-4-hydrogen-high".into(),
+                "gemini-3.8-flash-medium".into(),
+            ],
+        );
+        m.default_model_by_cli
+            .insert("agy".into(), "gemini-4-hydrogen-high".into());
+
+        let def = default_model_for(&m, "antigravity", None);
+        assert_eq!(def.value.as_deref(), Some("gemini-4-hydrogen-high"));
+        assert!(!def.from_backend);
+
+        let opts = options_for(&m, "antigravity");
+        assert_eq!(
+            opts.models,
+            vec!["gemini-4-hydrogen-high", "gemini-3.8-flash-medium"]
         );
     }
 }

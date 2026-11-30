@@ -90,9 +90,9 @@ pub(crate) fn parse_cursor_models_output(out: &str) -> CodexModelCatalog {
     catalog
 }
 
-/// 解析 `agy models` 的输出:每行形如 `<slug>  <Display Name>`(如
-/// `gemini-4-neon-high  Gemini 4 Neon (High)`;最长 slug 与显示名之间可能只剩单个空格)。
-/// 跳过空行、报错行、大写开头的提示/表头行以及不满足 `check_model_id` 的首列。
+/// 解析 `agy models` 的输出:每行以 Tab 或至少两个空格分隔两列(`<slug>\t<Display Name>` 或
+/// `<slug>  <Display Name>`,如实测输出 `gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)`)。
+/// 跳过空行、单空格英文提示/页脚行、报错行、大写开头的表头行以及不满足 `check_model_id` 的首列。
 pub(crate) fn parse_agy_models_output(out: &str) -> CodexModelCatalog {
     let mut catalog = CodexModelCatalog::default();
     for raw in out.lines() {
@@ -100,15 +100,14 @@ pub(crate) fn parse_agy_models_output(out: &str) -> CodexModelCatalog {
         if line.is_empty() {
             continue;
         }
-        let Some((id, rest)) = line.split_once(char::is_whitespace) else {
+        let Some((id, rest)) = line.split_once('\t').or_else(|| line.split_once("  ")) else {
             continue;
         };
         let id = id.trim();
         let display = rest.trim();
-        // 模型 slug 均为小写 ASCII(不含冒号/句点结尾);英文提示行(Fetching.../Available.../Error:)
-        // 首字母大写或带冒号,据此滤掉避免把说明文字误当模型 id。
         if id.is_empty()
             || display.is_empty()
+            || id.contains(' ')
             || id.chars().any(|c| c.is_ascii_uppercase())
             || id.ends_with(':')
             || id.ends_with('.')
@@ -1052,11 +1051,13 @@ done
     const AGY_MODELS_OUTPUT: &str = "\
 Fetching available models...\n\
 \n\
-gemini-4-neon-high         Gemini 4 Neon (High) (default)\n\
+gemini-4-neon-high\tGemini 4 Neon (High) (default)\n\
 gemini-4-neon-low          Gemini 4 Neon (Low)\n\
-claude-sonnet-4-6-thinking Claude Sonnet 4.6 (Thinking)\n\
+claude-sonnet-4-6-thinking\tClaude Sonnet 4.6 (Thinking)\n\
 \n\
-Error: ignored line without two spaces\n";
+use --model <id> to switch\n\
+run agy login first\n\
+Error: ignored line\n";
 
     #[test]
     fn agy_models_output_parses_slugs_and_default() {

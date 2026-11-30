@@ -582,7 +582,7 @@ pub fn parse_agy_line(line: &str) -> Vec<AgentMessage> {
                     .or_else(|| status.map(|s| format!("agy stream-json result status: {s}")));
             }
             if let Some(resp) = res.get("response").and_then(Value::as_str) {
-                if !resp.is_empty() || !is_err {
+                if !resp.is_empty() {
                     m.text = Some(resp.to_string());
                 }
             }
@@ -1100,5 +1100,15 @@ mod tests {
             }
         }
         assert_eq!(segs, vec![TurnSegment::Reply("aa b".to_string())]);
+    }
+
+    #[test]
+    fn parse_agy_empty_success_response_leaves_text_none() {
+        let line = r#"{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":""}}"#;
+        let msgs = parse_agy_line(line);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].kind, AgentKind::Result);
+        assert_eq!(msgs[0].error, None);
+        assert_eq!(msgs[0].text, None);
     }
 }

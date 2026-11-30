@@ -1808,9 +1808,34 @@ mod tests {
         );
     }
 
+    struct ScriptedExecutor {
+        script: &'static str,
+    }
+
+    impl Executor for ScriptedExecutor {
+        fn spawn(&self, spec: &SpawnSpec) -> anyhow::Result<std::process::Child> {
+            let mut stub = spec.clone();
+            stub.program = "/bin/sh".into();
+            stub.args = vec!["-c".into(), self.script.into()];
+            LocalExecutor.spawn(&stub)
+        }
+
+        fn read_file_tail(
+            &self,
+            path: &std::path::Path,
+            from_byte: u64,
+        ) -> anyhow::Result<Vec<u8>> {
+            LocalExecutor.read_file_tail(path, from_byte)
+        }
+
+        fn tmux(&self, args: &[&str]) -> anyhow::Result<String> {
+            LocalExecutor.tmux(args)
+        }
+    }
+
     #[test]
     fn agy_append_delta_preserves_repeated_short_deltas_and_tool_segments() {
-        let mut sub = Subprocess::new(LocalExecutor);
+        // 经 run_turn_with_hooks(CliDriver::Agy, ...) 走生产接线,同时锁定 AssistantTextMode::for_driver(Agy)。
         // 连续相同短 token ("a", "a", "a") 绝不能被 MixedSnapshots 的 merge_segment 误判重发吞掉。
         let script = r#"
 printf '%s\n' '{"event":"init","conversation_id":"agy-sid-1","init":{"model":"gemini-4-neon-high"}}'
@@ -1820,29 +1845,22 @@ printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DON
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"echo ok"}}}}'
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","output":"ok\n"}}}'
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"done"}}'
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-sid-1","status":"SUCCESS","response":"aaa\n\ndone","usage":{"input_tokens":500,"output_tokens":12,"cache_read_tokens":300}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-sid-1","status":"SUCCESS","response":"","usage":{"input_tokens":500,"output_tokens":12,"cache_read_tokens":300}}}'
 "#;
-        let spec = SpawnSpec {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), script.into()],
-            work_dir: None,
-            stdin_null: true,
-            env: vec![],
-            own_process_group: true,
-        };
+        let mut sub = Subprocess::new(ScriptedExecutor { script });
         let mut streams = Vec::new();
         let mut tools = Vec::new();
         let mut seen_sid = None;
         let mut final_msg = None;
         let mut seen_usage = None;
         let out = sub
-            .drive_with_mode(
-                spec,
-                AssistantTextMode::AppendDelta,
-                &|l| CliDriver::Agy.parse_headless_line(l),
+            .run_turn_with_hooks(
+                CliDriver::Agy,
+                "ping",
+                &TurnCtx::default(),
                 &mut |m| final_msg = Some(m.to_string()),
-                &mut |t| tools.push(t.to_string()),
                 &mut |s| streams.push(s.to_string()),
+                &mut |t| tools.push(t.to_string()),
                 &mut |ev| {
                     if let Some(u) = &ev.usage {
                         seen_usage = Some(u.clone());
@@ -1856,6 +1874,8 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-sid-1","status
         assert_eq!(out.session_id.as_deref(), Some("agy-sid-1"));
         assert_eq!(tools, vec!["run_command"]);
         assert_eq!(streams, vec!["a", "aa", "aaa", "aaa\n\ndone"]);
+        // result.response 为空串时必须保留已流式累积的 last_assistant,不得抹空。
+        assert_eq!(out.reply.as_deref(), Some("aaa\n\ndone"));
         assert_eq!(final_msg.as_deref(), Some("aaa\n\ndone"));
         let usage = seen_usage.expect("usage 透传");
         assert_eq!(usage.input_tokens, 500);
