@@ -101,16 +101,17 @@ pub(crate) fn parse_agy_models_output(out: &str) -> CodexModelCatalog {
         if line.is_empty() {
             continue;
         }
-        let (tabular, id, rest) =
-            if let Some((a, b)) = line.split_once('\t').or_else(|| line.split_once("  ")) {
-                (true, a, b)
-            } else if let Some((a, b)) = line.split_once(char::is_whitespace) {
-                (false, a, b)
-            } else {
-                continue;
-            };
-        let id = id.trim();
-        let display = rest.trim();
+        let Some(ws_start) = line.find(char::is_whitespace) else {
+            continue;
+        };
+        let id = &line[..ws_start];
+        let after_id = &line[ws_start..];
+        let ws_len = after_id
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(after_id.len());
+        let sep = &after_id[..ws_len];
+        let tabular = sep.contains('\t') || sep.len() >= 2;
+        let display = after_id[ws_len..].trim();
         if id.is_empty()
             || display.is_empty()
             || id.contains(' ')
@@ -1088,6 +1089,21 @@ Error: ignored line\n";
                 "gemini-4-neon-low",
                 "claude-sonnet-4-6-thinking",
             ]
+        );
+        assert_eq!(catalog.default_model.as_deref(), Some("gemini-4-neon-high"));
+    }
+
+    #[test]
+    fn agy_models_output_preserves_single_space_row_with_double_space_in_display_name() {
+        let raw = "gemini-4-neon-high Gemini 4 Neon  (default)
+claude-sonnet-4-6-thinking Claude Sonnet  4.6
+use --model <id> to switch
+run agy login first
+";
+        let catalog = parse_agy_models_output(raw);
+        assert_eq!(
+            catalog.models,
+            ["gemini-4-neon-high", "claude-sonnet-4-6-thinking"]
         );
         assert_eq!(catalog.default_model.as_deref(), Some("gemini-4-neon-high"));
     }

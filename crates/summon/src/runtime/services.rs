@@ -369,19 +369,27 @@ fn expand_path_tilde(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// 从实际配置的 `agents_dir`（以及可选的调用方额外目录）收集全部在册飞书凭据键名（含非 `FEISHU_*` 自定义键名）。
-pub(crate) fn blocked_identity_keys_for_agents_dirs(agents_dirs: &[&Path]) -> HashSet<String> {
+/// 从实际配置的 `agents_dir`（以及可选的调用方额外目录）扫描全部在册飞书凭据键名，并携带完整性状态。
+pub(crate) fn scan_blocked_identity_keys_for_agents_dirs(
+    agents_dirs: &[&Path],
+) -> crate::runtime::daemon::IdentityKeyScan {
     let mut keys = HashSet::new();
+    let mut complete = true;
     let mut visited = HashSet::new();
     for dir in agents_dirs {
         let expanded = expand_path_tilde(dir);
         if visited.insert(expanded.clone()) {
-            keys.extend(crate::runtime::daemon::registered_feishu_identity_keys(
-                &expanded,
-            ));
+            let scan = crate::runtime::daemon::scan_registered_feishu_identity_keys(&expanded);
+            keys.extend(scan.keys);
+            complete &= scan.complete;
         }
     }
-    keys
+    crate::runtime::daemon::IdentityKeyScan { keys, complete }
+}
+
+/// 从实际配置的 `agents_dir`（以及可选的调用方额外目录）收集全部在册飞书凭据键名（含非 `FEISHU_*` 自定义键名）。
+pub(crate) fn blocked_identity_keys_for_agents_dirs(agents_dirs: &[&Path]) -> HashSet<String> {
+    scan_blocked_identity_keys_for_agents_dirs(agents_dirs).keys
 }
 
 /// 从全局配置指定的 `cfg.agents_dir` 收集全部在册飞书凭据键名。

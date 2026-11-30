@@ -604,11 +604,12 @@ fn chat_runtime_env(agent: &Agent, chat_id: &str, conversation_tag: &str) -> Vec
 }
 
 /// 构造无头单轮子进程(`CliSession` / 无头运行)的 `TurnCtx.run_env`:
-/// - Cursor / agy 先合成 `chat_runtime_env`(展开 `agent.yaml` 的 `runtime.env`、`.env`
-///   与 `runtime.requires` 服务的 `agent_env`,已过滤 runtime 保留键与跨 agent 凭据引用),
-///   其余路径以 summon 身份三件套为基础;
-/// - 最后经 `merge_identity_env` 叠加本 agent 自己的飞书凭据与 lark-cli wrapper `PATH`,
-///   确保身份凭据不可被覆盖、wrapper 目录始终排在用户配置 `PATH` 之前。
+/// - Cursor / agy 先展开 `agent.yaml` 的 `runtime.env`、`.env` 与 `runtime.requires` 服务的
+///   `agent_env`（已过滤 runtime 保留键与跨 agent 凭据引用）;
+/// - 再按子进程有效 `PATH` 经 `agent_identity_env_for_base` + `merge_identity_env` 叠加本
+///   agent 自己的飞书凭据与 lark-cli 隔离 `PATH`（wrapper 前置或写盘失败时 fail-closed 净化）;
+/// - 最后写入 `SUMMON_AGENT` / `SUMMON_CHAT_ID` / `SUMMON_CONVERSATION_TAG` 三件套，确保会话身份
+///   不可被任何凭据别名或配置覆盖。
 fn headless_run_env(
     driver: CliDriver,
     agent: &Agent,
@@ -616,15 +617,30 @@ fn headless_run_env(
     tag: &str,
 ) -> Vec<(String, String)> {
     let base = if matches!(driver, CliDriver::Cursor | CliDriver::Agy) {
-        chat_runtime_env(agent, chat, tag)
+        resolve_extra_env(agent)
+            .into_iter()
+            .filter(|(key, _)| !summon_core::config::agent_identity::is_runtime_owned_env_key(key))
+            .collect()
     } else {
-        vec![
-            ("SUMMON_AGENT".to_string(), agent.name.clone()),
-            ("SUMMON_CHAT_ID".to_string(), chat.to_string()),
-            ("SUMMON_CONVERSATION_TAG".to_string(), tag.to_string()),
-        ]
+        Vec::new()
     };
-    super::agent_env::merge_identity_env(base, agent_identity_env(agent))
+    let base_path = base
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.as_str());
+    let identity = super::agent_env::agent_identity_env_for_base(agent, base_path);
+    let mut env = super::agent_env::merge_identity_env(base, identity);
+    let session_keys = [
+        ("SUMMON_AGENT", agent.name.as_str()),
+        ("SUMMON_CHAT_ID", chat),
+        ("SUMMON_CONVERSATION_TAG", tag),
+    ];
+    env.retain(|(k, _)| !session_keys.iter().any(|(sk, _)| sk == k));
+    for (k, v) in session_keys {
+        env.push((k.to_string(), v.to_string()));
+    }
+    env
 }
 
 /// 自动退出(idle_retired)动手前的最后确认:队列里有排队任务或活跃 subagent → 本次跳过拆除。
@@ -25854,31 +25870,94 @@ runtime:
         assert!(!rendered.contains("5h"), "{rendered}");
     }
 
+    fn run_headless_run_env_subproc_case(case: &str, extra_env: &[(&str, &str)]) {
+        let tmp_home = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().expect("resolve current test executable");
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args([
+            "--exact",
+            "runtime::daemon::chat_thread::agent_reload_tests::agy_headless_run_env_subprocess_worker",
+            "--nocapture",
+        ])
+        .env("HOME", tmp_home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("SUMMON_TEST_HEADLESS_SUBPROC_CASE", case)
+        .env_remove("FEISHU_APP_ID")
+        .env_remove("FEISHU_APP_SECRET")
+        .env_remove("SYNTH_SIBLING_B_APP_SECRET")
+        .env_remove("FEISHU_SIBLING_B_APP_SECRET")
+        .env_remove("SYNTH_CORRUPT_SIBLING_SECRET");
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let output = cmd
+            .output()
+            .expect("spawn isolated headless_run_env test subprocess");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "isolated headless_run_env case `{case}` failed (status={:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status,
+        );
+        assert!(
+            stdout.contains(&format!("HEADLESS_SUBPROC_CASE_OK:{case}")),
+            "isolated headless_run_env worker did not execute case `{case}`\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
     #[test]
-    fn agy_headless_run_env_forwards_runtime_env_without_overriding_owned_keys() {
-        let _guard = crate::test_support::process_test_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        let agents_dir = tmp.path().join("agents");
+    fn agy_headless_run_env_subprocess_worker() {
+        let Ok(case) = std::env::var("SUMMON_TEST_HEADLESS_SUBPROC_CASE") else {
+            return;
+        };
+        let home = std::path::PathBuf::from(std::env::var("HOME").expect("HOME in subprocess"));
+        let summon_dir = home.join(".summon");
+        let agents_dir = summon_dir.join("agents");
         let agy_dir = agents_dir.join("agy-a");
-        let sibling_dir = agents_dir.join("sibling-b");
         std::fs::create_dir_all(&agy_dir).unwrap();
-        std::fs::create_dir_all(&sibling_dir).unwrap();
 
-        std::fs::write(
-            sibling_dir.join("agent.yaml"),
-            r#"name: sibling-b
-status: active
-runtime:
-  cli: claude
-feishu:
-  app_id_env: SYNTH_SIBLING_B_APP_ID
-  app_secret_env: SYNTH_SIBLING_B_APP_SECRET
-"#,
-        )
-        .unwrap();
+        let assert_session_keys = |env: &[(String, String)],
+                                   agent_name: &str,
+                                   chat: &str,
+                                   tag: &str| {
+            for (key, expected) in [
+                ("SUMMON_AGENT", agent_name),
+                ("SUMMON_CHAT_ID", chat),
+                ("SUMMON_CONVERSATION_TAG", tag),
+            ] {
+                let matches: Vec<&str> = env
+                    .iter()
+                    .filter(|(k, _)| k == key)
+                    .map(|(_, v)| v.as_str())
+                    .collect();
+                assert_eq!(
+                    matches,
+                    vec![expected],
+                    "session identity key `{key}` must exist exactly once with current session value"
+                );
+            }
+        };
 
-        let yaml = r#"
-name: agy-a
+        match case.as_str() {
+            "isolation_and_wrapper" => {
+                let sibling_dir = agents_dir.join("sibling-b");
+                std::fs::create_dir_all(&sibling_dir).unwrap();
+                std::fs::write(
+                    sibling_dir.join("agent.yaml"),
+                    "name: sibling-b\nstatus: active\nruntime:\n  cli: claude\nfeishu:\n  app_id_env: SYNTH_SIBLING_B_APP_ID\n  app_secret_env: SYNTH_SIBLING_B_APP_SECRET\n",
+                )
+                .unwrap();
+
+                let tool_bin = home.join("agy-tools").join("bin");
+                std::fs::create_dir_all(&tool_bin).unwrap();
+                crate::test_support::write_test_executable(
+                    &tool_bin.join("lark-cli"),
+                    "#!/bin/sh\nexit 1\n",
+                );
+
+                let yaml = format!(
+                    r#"name: agy-a
 status: active
 feishu:
   app_id_env: SYNTH_AGY_A_APP_ID
@@ -25886,126 +25965,270 @@ feishu:
 runtime:
   cli: agy
   env:
-    GEMINI_API_KEY: "${SYNTH_AGY_TOOL_KEY}"
+    GEMINI_API_KEY: "${{SYNTH_AGY_TOOL_KEY}}"
     HTTPS_PROXY: "http://127.0.0.1:7890"
-    PATH: "/opt/agy-tools/bin:/usr/local/bin"
+    PATH: "{}:/usr/bin"
     SUMMON_AGENT: "spoofed"
     SUMMON_CHAT_ID: "oc_spoofed"
-    LEAK_SIBLING_CUSTOM: "${SYNTH_SIBLING_B_APP_SECRET}"
-    LEAK_SIBLING_FEISHU: "${FEISHU_SIBLING_B_APP_SECRET}"
-    LEAK_CANONICAL_FEISHU: "${FEISHU_APP_SECRET}"
+    LEAK_SIBLING_CUSTOM: "${{SYNTH_SIBLING_B_APP_SECRET}}"
+    LEAK_SIBLING_FEISHU: "${{FEISHU_SIBLING_B_APP_SECRET}}"
+    LEAK_CANONICAL_FEISHU: "${{FEISHU_APP_SECRET}}"
     SYNTH_SIBLING_B_APP_SECRET: "direct-forge"
+"#,
+                    tool_bin.display()
+                );
+                std::fs::write(agy_dir.join("agent.yaml"), &yaml).unwrap();
+                std::fs::write(
+                    agy_dir.join(".env"),
+                    "SYNTH_AGY_A_APP_ID=cli_synth_agy_a\nSYNTH_AGY_A_APP_SECRET=sec_synth_agy_a\n",
+                )
+                .unwrap();
+
+                let mut agent: Agent = serde_yaml::from_str(&yaml).unwrap();
+                agent.dir = agy_dir;
+
+                let env = headless_run_env(CliDriver::Agy, &agent, "oc_real_chat", "g1234");
+                assert!(
+                    env.iter()
+                        .any(|(k, v)| k == "GEMINI_API_KEY" && v == "synth-gemini-key"),
+                    "agy headless run must expand ordinary runtime.env (key=GEMINI_API_KEY)"
+                );
+                assert!(
+                    env.iter()
+                        .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:7890"),
+                    "agy headless run must forward proxy env (key=HTTPS_PROXY)"
+                );
+                assert!(
+                    env.iter()
+                        .any(|(k, v)| k == "FEISHU_APP_ID" && v == "cli_synth_agy_a"),
+                    "agy headless run must include own FEISHU_APP_ID"
+                );
+                assert!(
+                    env.iter()
+                        .any(|(k, v)| k == "FEISHU_APP_SECRET" && v == "sec_synth_agy_a"),
+                    "agy headless run must include own FEISHU_APP_SECRET"
+                );
+                assert!(
+                    env.iter()
+                        .any(|(k, v)| k == "SYNTH_AGY_A_APP_ID" && v == "cli_synth_agy_a"),
+                    "agy headless run must include own alias SYNTH_AGY_A_APP_ID"
+                );
+                for blocked in [
+                    "LEAK_SIBLING_CUSTOM",
+                    "LEAK_SIBLING_FEISHU",
+                    "LEAK_CANONICAL_FEISHU",
+                    "SYNTH_SIBLING_B_APP_SECRET",
+                ] {
+                    assert!(
+                        !env.iter().any(|(k, _)| k == blocked),
+                        "agy headless run must block sibling/foreign credential key={blocked}"
+                    );
+                }
+                assert!(
+                    env.iter().all(|(_, v)| {
+                        !v.contains("synth-sibling-b-secret-val")
+                            && !v.contains("synth-sibling-b-feishu-val")
+                            && !v.contains("synth-daemon-canonical-secret")
+                    }),
+                    "sibling or daemon credential values must never appear in final env"
+                );
+                assert_session_keys(&env, "agy-a", "oc_real_chat", "g1234");
+
+                let expected_wrapper_dir = summon_dir
+                    .join("runtime")
+                    .join("lark-cli-wrappers")
+                    .join("agy-a");
+                assert!(
+                    expected_wrapper_dir.join("lark-cli").is_file(),
+                    "production headless_run_env must install lark-cli wrapper for lark-cli in agent PATH"
+                );
+                let final_path = env
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == "PATH")
+                    .map(|(_, v)| v.as_str())
+                    .expect("final env must include PATH");
+                let mut segs = final_path.split(':');
+                assert_eq!(
+                    segs.next(),
+                    Some(expected_wrapper_dir.to_string_lossy().as_ref()),
+                    "wrapper dir must be first segment of final PATH"
+                );
+                assert!(
+                    final_path
+                        .split(':')
+                        .any(|seg| seg == tool_bin.to_string_lossy()),
+                    "agent tool dir must remain in final PATH after wrapper"
+                );
+            }
+            "wrapper_write_failure_closes_path" => {
+                let tool_bin = home.join("agy-tools").join("bin");
+                std::fs::create_dir_all(&tool_bin).unwrap();
+                crate::test_support::write_test_executable(
+                    &tool_bin.join("lark-cli"),
+                    "#!/bin/sh\nexit 1\n",
+                );
+                let runtime_dir = summon_dir.join("runtime");
+                std::fs::create_dir_all(&runtime_dir).unwrap();
+                // 占住 wrapper 根目录为普通文件，迫使 write_lark_cli_wrapper 失败。
+                std::fs::write(runtime_dir.join("lark-cli-wrappers"), "block-wrapper-dir").unwrap();
+
+                let yaml = format!(
+                    r#"name: agy-a
+status: active
+feishu:
+  app_id_env: SYNTH_AGY_A_APP_ID
+  app_secret_env: SYNTH_AGY_A_APP_SECRET
+runtime:
+  cli: agy
+  env:
+    PATH: "{}:/usr/bin"
+"#,
+                    tool_bin.display()
+                );
+                std::fs::write(agy_dir.join("agent.yaml"), &yaml).unwrap();
+                std::fs::write(
+                    agy_dir.join(".env"),
+                    "SYNTH_AGY_A_APP_ID=cli_synth_agy_a\nSYNTH_AGY_A_APP_SECRET=sec_synth_agy_a\n",
+                )
+                .unwrap();
+
+                let mut agent: Agent = serde_yaml::from_str(&yaml).unwrap();
+                agent.dir = agy_dir;
+
+                let env = headless_run_env(CliDriver::Agy, &agent, "oc_real_chat", "g1234");
+                let final_path = env
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == "PATH")
+                    .map(|(_, v)| v.as_str())
+                    .expect("fail-closed path must emit sanitized PATH");
+                assert!(
+                    !final_path.split(':').any(|seg| seg == tool_bin.to_string_lossy()),
+                    "wrapper write failure must strip directory containing lark-cli from final PATH"
+                );
+                assert!(
+                    summon_core::tools::find_executable(
+                        std::path::Path::new("lark-cli"),
+                        std::ffi::OsStr::new(final_path),
+                    )
+                    .is_none(),
+                    "lark-cli must not be resolvable in final PATH after wrapper write failure"
+                );
+                assert_session_keys(&env, "agy-a", "oc_real_chat", "g1234");
+            }
+            "corrupt_sibling_blocks_daemon_env_fallback" => {
+                let corrupt_dir = agents_dir.join("sibling-corrupt");
+                std::fs::create_dir_all(&corrupt_dir).unwrap();
+                std::fs::write(
+                    corrupt_dir.join("agent.yaml"),
+                    "name: sibling-corrupt\nfeishu: [unclosed\n",
+                )
+                .unwrap();
+
+                let yaml = r#"name: agy-a
+status: active
+feishu:
+  app_id_env: SYNTH_AGY_A_APP_ID
+  app_secret_env: SYNTH_AGY_A_APP_SECRET
+runtime:
+  cli: agy
+  env:
+    TRY_LEAK: "${SYNTH_CORRUPT_SIBLING_SECRET}"
+    OWN_TOKEN: "${SYNTH_OWN_TOOL_TOKEN}"
 "#;
-        std::fs::write(agy_dir.join("agent.yaml"), yaml).unwrap();
-        std::fs::write(
-            agy_dir.join(".env"),
-            "SYNTH_AGY_A_APP_ID=cli_synth_agy_a
-SYNTH_AGY_A_APP_SECRET=sec_synth_agy_a
-",
-        )
-        .unwrap();
+                std::fs::write(agy_dir.join("agent.yaml"), yaml).unwrap();
+                std::fs::write(
+                    agy_dir.join(".env"),
+                    "SYNTH_AGY_A_APP_ID=cli_synth_agy_a\nSYNTH_AGY_A_APP_SECRET=sec_synth_agy_a\nSYNTH_OWN_TOOL_TOKEN=synth-own-token\n",
+                )
+                .unwrap();
 
-        let mut agent: Agent = serde_yaml::from_str(yaml).unwrap();
-        agent.dir = agy_dir;
+                let mut agent: Agent = serde_yaml::from_str(yaml).unwrap();
+                agent.dir = agy_dir;
 
-        std::env::set_var("SYNTH_AGY_TOOL_KEY", "synth-gemini-key");
-        std::env::set_var("SYNTH_SIBLING_B_APP_SECRET", "synth-sibling-b-secret-val");
-        std::env::set_var("FEISHU_SIBLING_B_APP_SECRET", "synth-sibling-b-feishu-val");
-        std::env::set_var("FEISHU_APP_SECRET", "synth-daemon-canonical-secret");
-        let env = headless_run_env(CliDriver::Agy, &agent, "oc_real_chat", "g1234");
-        std::env::remove_var("SYNTH_AGY_TOOL_KEY");
-        std::env::remove_var("SYNTH_SIBLING_B_APP_SECRET");
-        std::env::remove_var("FEISHU_SIBLING_B_APP_SECRET");
-        std::env::remove_var("FEISHU_APP_SECRET");
+                let env = headless_run_env(CliDriver::Agy, &agent, "oc_real_chat", "g1234");
+                assert!(
+                    !env.iter().any(|(k, _)| k == "TRY_LEAK"),
+                    "incomplete sibling registry scan must stop daemon env fallback (key=TRY_LEAK)"
+                );
+                assert!(
+                    env.iter()
+                        .all(|(_, v)| !v.contains("synth-corrupt-secret-val")),
+                    "synthetic daemon credential must not leak when sibling manifest is corrupt"
+                );
+                assert!(
+                    env.iter()
+                        .any(|(k, v)| k == "OWN_TOKEN" && v == "synth-own-token"),
+                    "agent own .env expansion must keep working (key=OWN_TOKEN)"
+                );
+                assert_session_keys(&env, "agy-a", "oc_real_chat", "g1234");
+            }
+            "feishu_alias_cannot_override_session_identity" => {
+                let yaml = r#"name: agy-a
+status: active
+feishu:
+  app_id_env: SUMMON_CHAT_ID
+  app_secret_env: SUMMON_AGENT
+runtime:
+  cli: agy
+"#;
+                std::fs::write(agy_dir.join("agent.yaml"), yaml).unwrap();
+                std::fs::write(
+                    agy_dir.join(".env"),
+                    "SUMMON_CHAT_ID=cli_synth_agy_a\nSUMMON_AGENT=sec_synth_agy_a\n",
+                )
+                .unwrap();
 
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "GEMINI_API_KEY" && v == "synth-gemini-key"),
-            "agy 无头轮必须透传并展开普通 runtime.env (key=GEMINI_API_KEY)"
-        );
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:7890"),
-            "agy 无头轮必须透传代理等环境变量 (key=HTTPS_PROXY)"
-        );
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "FEISHU_APP_ID" && v == "cli_synth_agy_a"),
-            "agy 无头轮必须携带自身飞书身份键 FEISHU_APP_ID"
-        );
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "FEISHU_APP_SECRET" && v == "sec_synth_agy_a"),
-            "agy 无头轮必须携带自身飞书身份键 FEISHU_APP_SECRET"
-        );
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "SYNTH_AGY_A_APP_ID" && v == "cli_synth_agy_a"),
-            "agy 无头轮必须携带自身 alias 身份键 SYNTH_AGY_A_APP_ID"
-        );
-        for blocked in [
-            "LEAK_SIBLING_CUSTOM",
-            "LEAK_SIBLING_FEISHU",
-            "LEAK_CANONICAL_FEISHU",
-            "SYNTH_SIBLING_B_APP_SECRET",
-        ] {
-            assert!(
-                !env.iter().any(|(k, _)| k == blocked),
-                "agy 无头轮不得通过 runtime.env 引入兄弟/其他飞书凭据 (key={blocked})"
-            );
+                let mut agent: Agent = serde_yaml::from_str(yaml).unwrap();
+                agent.dir = agy_dir;
+
+                let env = headless_run_env(CliDriver::Agy, &agent, "oc_real_chat", "g1234");
+                assert_session_keys(&env, "agy-a", "oc_real_chat", "g1234");
+                assert!(
+                    env.iter()
+                        .any(|(k, v)| k == "FEISHU_APP_ID" && v == "cli_synth_agy_a"),
+                    "canonical FEISHU_APP_ID must still be injected"
+                );
+                assert!(
+                    env.iter()
+                        .any(|(k, v)| k == "FEISHU_APP_SECRET" && v == "sec_synth_agy_a"),
+                    "canonical FEISHU_APP_SECRET must still be injected"
+                );
+            }
+            other => panic!("unknown subprocess test case: {other}"),
         }
-        assert!(
-            env.iter().all(|(_, v)| {
-                !v.contains("synth-sibling-b-secret-val")
-                    && !v.contains("synth-sibling-b-feishu-val")
-                    && !v.contains("synth-daemon-canonical-secret")
-            }),
-            "其他 agent 或 daemon 的飞书凭据值绝不能出现在最终环境中"
-        );
-        assert!(
-            env.iter().all(|(k, v)| k != "SUMMON_AGENT" || v == "agy-a"),
-            "runtime.env 不得覆盖 SUMMON_AGENT"
-        );
-        assert!(
-            env.iter()
-                .all(|(k, v)| k != "SUMMON_CHAT_ID" || v == "oc_real_chat"),
-            "runtime.env 不得覆盖 SUMMON_CHAT_ID"
-        );
-        assert!(env
-            .iter()
-            .any(|(k, v)| k == "SUMMON_CONVERSATION_TAG" && v == "g1234"));
+        println!("HEADLESS_SUBPROC_CASE_OK:{case}");
+    }
 
-        // 模拟 lark-cli wrapper PATH 与 runtime.env 配置 PATH 同时存在:
-        // wrapper 必须排在最终 PATH 首位,同时保留用户配置的工具目录和自身飞书身份键。
-        let merged = super::agent_env::merge_identity_env(
-            env,
-            vec![
-                ("FEISHU_APP_ID".to_string(), "cli_synth_agy_a".to_string()),
-                (
-                    "PATH".to_string(),
-                    "/tmp/lark-cli-wrappers/agy-a:/usr/bin:/bin".to_string(),
-                ),
+    #[test]
+    fn agy_headless_run_env_forwards_runtime_env_and_installs_lark_wrapper_in_subprocess() {
+        run_headless_run_env_subproc_case(
+            "isolation_and_wrapper",
+            &[
+                ("SYNTH_AGY_TOOL_KEY", "synth-gemini-key"),
+                ("SYNTH_SIBLING_B_APP_SECRET", "synth-sibling-b-secret-val"),
+                ("FEISHU_SIBLING_B_APP_SECRET", "synth-sibling-b-feishu-val"),
+                ("FEISHU_APP_SECRET", "synth-daemon-canonical-secret"),
             ],
         );
-        let final_path = merged
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "PATH")
-            .map(|(_, v)| v.as_str())
-            .expect("merged env must contain PATH");
-        assert!(
-            final_path.starts_with("/tmp/lark-cli-wrappers/agy-a:"),
-            "lark-cli wrapper 目录必须排在最终 PATH 首位"
+    }
+
+    #[test]
+    fn agy_headless_run_env_closes_lark_cli_path_when_wrapper_write_fails() {
+        run_headless_run_env_subproc_case("wrapper_write_failure_closes_path", &[]);
+    }
+
+    #[test]
+    fn agy_headless_run_env_blocks_daemon_env_fallback_when_sibling_manifest_is_corrupt() {
+        run_headless_run_env_subproc_case(
+            "corrupt_sibling_blocks_daemon_env_fallback",
+            &[("SYNTH_CORRUPT_SIBLING_SECRET", "synth-corrupt-secret-val")],
         );
-        assert!(
-            final_path.split(':').any(|seg| seg == "/opt/agy-tools/bin"),
-            "用户配置的 PATH 工具目录必须保留"
-        );
-        assert!(
-            merged
-                .iter()
-                .any(|(k, v)| k == "FEISHU_APP_ID" && v == "cli_synth_agy_a"),
-            "合并后必须保留本 agent 飞书身份键 FEISHU_APP_ID"
-        );
+    }
+
+    #[test]
+    fn agy_headless_run_env_prevents_feishu_alias_from_overriding_session_identity() {
+        run_headless_run_env_subproc_case("feishu_alias_cannot_override_session_identity", &[]);
     }
 }

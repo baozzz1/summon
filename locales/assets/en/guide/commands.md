@@ -113,9 +113,10 @@ chat operation permission.
 ## Other slash commands
 
 Other slash commands such as /compact depend on the session channel: interactive
-tmux sessions (claude / cursor) pass them through to the backend CLI, codex RPC maps
-only supported commands, and headless CliSession sessions (such as agy) as well as
-unsupported or unknown commands are safely rejected rather than guessed.
+tmux sessions (claude / cursor) support generic pass-through and forward single-line
+slash commands that clear safety checks to the backend CLI; codex RPC maps only
+supported commands and rejects unsupported ones; headless CliSession sessions
+(such as agy) do not support slash pass-through and safely reject them.
 
 ## Card buttons
 

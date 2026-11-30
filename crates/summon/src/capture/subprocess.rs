@@ -248,7 +248,6 @@ impl<E: Executor> Subprocess<E> {
         } else {
             Some(accumulated_assistant.join("\n\n"))
         };
-        let result_text = result_text.filter(|t| !t.trim().is_empty());
         outcome.reply = result_text.or(last_assistant);
         // 异常退出判定(review #9):子进程**非零退出 且 本轮零输出 且 非被外部打断** → 真失败,返回
         // Err 让上层映射 Failed 贴 ERROR,而不是被 Empty→DONE 掩盖成功。被打断(停机/agents kill)

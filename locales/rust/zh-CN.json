@@ -7072,5 +7072,6 @@
   "agy.channel_cli_session": "无头 · agy -p",
   "agy.insights_unsupported": "主 agent {agent} 使用 agy，尚无可靠的纯只读零工具一次性运行模式，不支持分析",
   "agy.comment_draft_unsupported": "Antigravity (agy) backend 尚不支持受限评论起草：无法可靠限制工具与 hooks；请手动回复",
-  "agy.models_refresh_failed": "[{}] agy models 后台刷新失败: {error}"
+  "agy.models_refresh_failed": "[{}] agy models 后台刷新失败: {error}",
+  "agent_env.skip_reserved_key": "agent {agent} 的 runtime.env['{key}'] 为运行时管理的身份键，已跳过"
 }

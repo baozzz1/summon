@@ -7072,5 +7072,6 @@
   "agy.channel_cli_session": "Headless · agy -p",
   "agy.insights_unsupported": "The main agent {agent} uses agy, which does not yet have a restricted read-only one-shot mode, so analysis is not supported",
   "agy.comment_draft_unsupported": "Antigravity (agy) backend does not yet support restricted comment drafting: tools and hooks cannot be reliably disabled; reply manually",
-  "agy.models_refresh_failed": "[{}] agy models background refresh failed: {error}"
+  "agy.models_refresh_failed": "[{}] agy models background refresh failed: {error}",
+  "agent_env.skip_reserved_key": "Agent {agent} runtime.env['{key}'] is a runtime-managed identity key; skipped"
 }
