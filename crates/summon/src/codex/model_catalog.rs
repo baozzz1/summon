@@ -56,7 +56,7 @@ pub fn reports_catalog(cli: &str) -> bool {
 fn agent_reports_catalog(agent: &Agent) -> bool {
     match CliDriver::from_kind(agent.cli_kind()) {
         CliDriver::Codex | CliDriver::Traex => true,
-        CliDriver::Cursor => agent.capture_mode() == CaptureMode::CliSession,
+        CliDriver::Cursor | CliDriver::Agy => agent.capture_mode() == CaptureMode::CliSession,
         _ => false,
     }
 }
@@ -66,7 +66,7 @@ fn agent_reports_catalog(agent: &Agent) -> bool {
 fn may_report_catalog(cli: &str) -> bool {
     matches!(
         CliDriver::from_kind(cli),
-        CliDriver::Codex | CliDriver::Traex | CliDriver::Cursor
+        CliDriver::Codex | CliDriver::Traex | CliDriver::Cursor | CliDriver::Agy
     )
 }
 
@@ -86,6 +86,44 @@ pub(crate) fn parse_cursor_models_output(out: &str) -> CodexModelCatalog {
             catalog.default_model = Some(id.to_string());
         }
         catalog.models.push(id.to_string());
+    }
+    catalog
+}
+
+/// 解析 `agy models` 的输出:每行形如 `<slug>  <Display Name>`(如
+/// `gemini-4-neon-high  Gemini 4 Neon (High)`;最长 slug 与显示名之间可能只剩单个空格)。
+/// 跳过空行、报错行、大写开头的提示/表头行以及不满足 `check_model_id` 的首列。
+pub(crate) fn parse_agy_models_output(out: &str) -> CodexModelCatalog {
+    let mut catalog = CodexModelCatalog::default();
+    for raw in out.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((id, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let id = id.trim();
+        let display = rest.trim();
+        // 模型 slug 均为小写 ASCII(不含冒号/句点结尾);英文提示行(Fetching.../Available.../Error:)
+        // 首字母大写或带冒号,据此滤掉避免把说明文字误当模型 id。
+        if id.is_empty()
+            || display.is_empty()
+            || id.chars().any(|c| c.is_ascii_uppercase())
+            || id.ends_with(':')
+            || id.ends_with('.')
+            || id == "model"
+            || id == "id"
+            || summon_core::model_effort::check_model_id(id).is_err()
+        {
+            continue;
+        }
+        if catalog.default_model.is_none() && display.to_ascii_lowercase().contains("(default)") {
+            catalog.default_model = Some(id.to_string());
+        }
+        if !catalog.models.iter().any(|existing| existing == id) {
+            catalog.models.push(id.to_string());
+        }
     }
     catalog
 }
@@ -292,24 +330,38 @@ fn refresh_loop(rx: mpsc::Receiver<Agent>, mailbox: &Arc<RefreshMailbox>, interv
             continue;
         }
         last_attempt = Some((scope.clone(), Instant::now()));
-        if CliDriver::from_kind(agent.cli_kind()) == CliDriver::Cursor {
-            match cursor_cli_models(&config, mailbox) {
-                Ok(Some(catalog)) => record(format!("refresh:{scope}"), catalog),
-                Ok(None) => break,
-                Err(error) => log(&summon_i18n::format!("rc7a1e0d93d", agent.name)),
-            }
-            if last_parameter_attempt
-                .as_ref()
-                .is_some_and(|(previous, time)| {
-                    previous == &scope && time.elapsed() < parameter_interval
-                })
-            {
+        match CliDriver::from_kind(agent.cli_kind()) {
+            CliDriver::Cursor => {
+                match cursor_cli_models(&config, mailbox) {
+                    Ok(Some(catalog)) => record(format!("refresh:{scope}"), catalog),
+                    Ok(None) => break,
+                    Err(error) => log(&summon_i18n::format!("rc7a1e0d93d", agent.name)),
+                }
+                if last_parameter_attempt
+                    .as_ref()
+                    .is_some_and(|(previous, time)| {
+                        previous == &scope && time.elapsed() < parameter_interval
+                    })
+                {
+                    continue;
+                }
+                if spawn_parameter_probe(mailbox, &agent, config.program, config.env) {
+                    last_parameter_attempt = Some((scope.clone(), Instant::now()));
+                }
                 continue;
             }
-            if spawn_parameter_probe(mailbox, &agent, config.program, config.env) {
-                last_parameter_attempt = Some((scope.clone(), Instant::now()));
+            CliDriver::Agy => {
+                match agy_cli_models(&config, mailbox) {
+                    Ok(Some(catalog)) => record(format!("refresh:{scope}"), catalog),
+                    Ok(None) => break,
+                    Err(error) => log(&summon_i18n::format!(
+                        "agy.models_refresh_failed",
+                        agent.name
+                    )),
+                }
+                continue;
             }
-            continue;
+            _ => {}
         }
         let outcome = CodexAppServerClient::spawn(config).and_then(|mut client| {
             {
@@ -413,9 +465,24 @@ fn spawn_parameter_probe(
 ///
 /// 停机打断时返回 `Ok(None)`,不算刷新失败。stdout 也按同一个截止时间等:cursor-agent 若留下
 /// 继承了 stdout 的后代进程,管道迟迟不关,读线程就地丢弃,不让刷新线程跟着卡住。
+fn agy_cli_models(
+    config: &CodexAppServerConfig,
+    mailbox: &RefreshMailbox,
+) -> Result<Option<CodexModelCatalog>, String> {
+    cli_models_with_parser(config, mailbox, parse_agy_models_output)
+}
+
 fn cursor_cli_models(
     config: &CodexAppServerConfig,
     mailbox: &RefreshMailbox,
+) -> Result<Option<CodexModelCatalog>, String> {
+    cli_models_with_parser(config, mailbox, parse_cursor_models_output)
+}
+
+fn cli_models_with_parser(
+    config: &CodexAppServerConfig,
+    mailbox: &RefreshMailbox,
+    parse: fn(&str) -> CodexModelCatalog,
 ) -> Result<Option<CodexModelCatalog>, String> {
     use std::io::Read;
     let mut child = std::process::Command::new(&config.program)
@@ -469,7 +536,7 @@ fn cursor_cli_models(
             return Err(timed_out());
         }
         match out_rx.recv_timeout(left.min(Duration::from_millis(100))) {
-            Ok(out) => return Ok(Some(parse_cursor_models_output(&out))),
+            Ok(out) => return Ok(Some(parse(&out))),
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(Some(Default::default())),
         }
@@ -979,6 +1046,66 @@ done
         assert!(
             offenders.is_empty(),
             "这些文件调了会起进程的目录探测,不在白名单里:{offenders:?}"
+        );
+    }
+
+    const AGY_MODELS_OUTPUT: &str = "\
+Fetching available models...\n\
+\n\
+gemini-4-neon-high         Gemini 4 Neon (High) (default)\n\
+gemini-4-neon-low          Gemini 4 Neon (Low)\n\
+claude-sonnet-4-6-thinking Claude Sonnet 4.6 (Thinking)\n\
+\n\
+Error: ignored line without two spaces\n";
+
+    #[test]
+    fn agy_models_output_parses_slugs_and_default() {
+        let catalog = parse_agy_models_output(AGY_MODELS_OUTPUT);
+        assert_eq!(
+            catalog.models,
+            [
+                "gemini-4-neon-high",
+                "gemini-4-neon-low",
+                "claude-sonnet-4-6-thinking",
+            ]
+        );
+        assert_eq!(catalog.default_model.as_deref(), Some("gemini-4-neon-high"));
+    }
+
+    #[test]
+    fn agy_models_background_refresher_populates_agent_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("fake-agy");
+        crate::test_support::write_test_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = models ] || exit 2\ncat <<'EOF'\n{AGY_MODELS_OUTPUT}EOF\n"
+            ),
+        );
+        let yaml = format!(
+            "name: agy-cat-test\nstatus: active\nruntime:\n  cli: agy\n  cli_cmd: {}\n",
+            script.display()
+        );
+        let mut agent: Agent = serde_yaml::from_str(&yaml).unwrap();
+        agent.dir = tmp.path().to_path_buf();
+
+        let _refresher = start_refreshing_with_interval(&agent, Duration::from_secs(60))
+            .expect("agy agent should start catalog refresher");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let catalog = loop {
+            if let Some(c) = cached_for_agent(&agent) {
+                break c;
+            }
+            assert!(Instant::now() < deadline, "agy models 后台刷新超时");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert_eq!(
+            catalog.models,
+            [
+                "gemini-4-neon-high",
+                "gemini-4-neon-low",
+                "claude-sonnet-4-6-thinking",
+            ]
         );
     }
 }

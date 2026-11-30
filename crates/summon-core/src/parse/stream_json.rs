@@ -4,7 +4,9 @@
 //! 一行可能含多个内容块(assistant.message.content 是数组),故返回 Vec。
 //! 噪音(system/hook_*、rate_limit_event、坏行)返回空。比抓 TUI 可靠:信 CLI 自己的协议标注。
 
-use crate::parse::agent_msg::{AgentErrorKind, AgentKind, AgentMessage, Usage};
+use crate::parse::agent_msg::{
+    AgentErrorKind, AgentKind, AgentMessage, ContentStreamSource, Usage,
+};
 use crate::parse::claude_api_error::ClaudeApiError;
 use serde_json::Value;
 
@@ -367,10 +369,12 @@ fn parse_usage(u: &Value) -> Usage {
     // claude: cache_read_input_tokens / cache_creation_input_tokens
     // cursor: cacheReadTokens / cacheWriteTokens
     // codex:  cached_input_tokens(读缓存),无写缓存字段
+    // agy: cache_read_tokens
     let cache_read = u
         .get("cache_read_input_tokens")
         .or_else(|| u.get("cacheReadTokens"))
         .or_else(|| u.get("cached_input_tokens"))
+        .or_else(|| u.get("cache_read_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let cache_write = u
@@ -383,6 +387,208 @@ fn parse_usage(u: &Value) -> Usage {
         output_tokens,
         cache_read,
         cache_write,
+    }
+}
+
+/// 解析 Google Antigravity CLI (`agy -p --output-format stream-json`) 的逐行 NDJSON。
+///
+/// schema(v1.5.x):
+/// - `event == "init"`:带顶层 `conversation_id` → `System`;
+/// - `event == "step_update"`:payload 在 `step_update` 对象内:
+///   - `step_type == "agent_response"`:`text_delta` 是纯 token 增量(无论 `state` 为 `ACTIVE`
+///     还是 `DONE`),非空即发 `Assistant(partial=true)`,由消费方原地拼接(遇到 `ToolUse` 切段);
+///   - `step_type` 为思考类型(`"thinking"` / `"thought"` / `"agent_thought"`):非空 `text_delta`
+///     发 `Thinking(partial=true)`;
+///   - `step_type == "tool"`:`state == "ACTIVE"` 发 `ToolUse`(`tool_id = agy-step-{step_index}`),
+///     `state == "DONE"` 发 `ToolResult`(携带输出或 error,并标 `tool_is_error`);
+///   - 带 `subagent_info` 的步骤:映射为 `sub_agent_activity` 的 `ToolUse`/`ToolResult`;
+///   - `user_input` / `checkpoint` 等控制噪音忽略;
+/// - `event == "result"`:payload 在 `result` 对象内 → `Result`(权威 `response`、`usage`、
+///   `conversation_id`,以及 `status != "SUCCESS"` 或非空 `error` 时的错误信息)。
+///
+/// 未知事件或坏行 → 空 vec(容错跳过)。
+pub fn parse_agy_line(line: &str) -> Vec<AgentMessage> {
+    let line = line.trim();
+    if line.is_empty() {
+        return vec![];
+    }
+    let v: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
+    let top_sid = v
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    match v.get("event").and_then(Value::as_str) {
+        Some("init") => {
+            let mut m = AgentMessage::of(AgentKind::System);
+            m.session_id = top_sid.or_else(|| {
+                v.get("init")
+                    .and_then(|init| init.get("conversation_id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+            vec![m]
+        }
+        Some("step_update") => {
+            let Some(su) = v.get("step_update") else {
+                return vec![];
+            };
+            let sid = su
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(top_sid);
+            let state = su.get("state").and_then(Value::as_str).unwrap_or("");
+            let step_type = su.get("step_type").and_then(Value::as_str).unwrap_or("");
+            let step_id = su
+                .get("step_index")
+                .and_then(Value::as_u64)
+                .map(|idx| format!("agy-step-{idx}"));
+
+            match step_type {
+                "agent_response" => {
+                    let Some(delta) = su
+                        .get("text_delta")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        return vec![];
+                    };
+                    let mut m = AgentMessage::of(AgentKind::Assistant);
+                    m.session_id = sid;
+                    m.text = Some(delta.to_string());
+                    // agy 的 agent_response.text_delta 在 ACTIVE 与 DONE 都是纯增量片段(如末条换行),
+                    // 标记 partial=true 并带 step 级 source_item_id / AgyStreamDelta,让流式渲染、
+                    // CoT 和 event_log 走无损增量拼接,避免重复短 token 或纯空白被前缀去重吃掉。
+                    m.partial = true;
+                    m.stream_source = Some(ContentStreamSource::AgyStreamDelta);
+                    m.source_item_id = step_id;
+                    vec![m]
+                }
+                "thinking" | "thought" | "agent_thought" => {
+                    let Some(delta) = su
+                        .get("text_delta")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        return vec![];
+                    };
+                    let mut m = AgentMessage::of(AgentKind::Thinking);
+                    m.session_id = sid;
+                    m.text = Some(delta.to_string());
+                    m.partial = true;
+                    m.stream_source = Some(ContentStreamSource::AgyStreamDelta);
+                    m.source_item_id = step_id;
+                    vec![m]
+                }
+                "tool" => {
+                    let tool_info = su.get("tool_info");
+                    let tool_name = su
+                        .get("tool_name")
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            tool_info
+                                .and_then(|ti| ti.get("name"))
+                                .and_then(Value::as_str)
+                        })
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    match state {
+                        "DONE" => {
+                            let mut m = AgentMessage::of(AgentKind::ToolResult);
+                            m.session_id = sid;
+                            m.tool = tool_name;
+                            m.tool_id = step_id;
+                            let err_val = tool_info
+                                .and_then(|ti| ti.get("error"))
+                                .filter(|e| !e.is_null());
+                            m.tool_is_error = err_val.is_some();
+                            m.tool_result = tool_info
+                                .and_then(|ti| ti.get("output"))
+                                .filter(|o| !o.is_null())
+                                .cloned()
+                                .or_else(|| err_val.cloned());
+                            vec![m]
+                        }
+                        "ACTIVE" => {
+                            let mut m = AgentMessage::of(AgentKind::ToolUse);
+                            m.session_id = sid;
+                            m.tool = tool_name;
+                            m.tool_id = step_id;
+                            m.tool_input = tool_info
+                                .and_then(|ti| ti.get("parameters"))
+                                .filter(|p| !p.is_null())
+                                .cloned();
+                            vec![m]
+                        }
+                        _ => vec![],
+                    }
+                }
+                _ if su.get("subagent_info").is_some_and(|s| !s.is_null()) => {
+                    let info = su.get("subagent_info").cloned();
+                    match state {
+                        "DONE" => {
+                            let mut m = AgentMessage::of(AgentKind::ToolResult);
+                            m.session_id = sid;
+                            m.tool = Some("sub_agent_activity".to_string());
+                            m.tool_id = step_id;
+                            m.tool_result = info;
+                            vec![m]
+                        }
+                        "ACTIVE" => {
+                            let mut m = AgentMessage::of(AgentKind::ToolUse);
+                            m.session_id = sid;
+                            m.tool = Some("sub_agent_activity".to_string());
+                            m.tool_id = step_id;
+                            m.tool_input = info;
+                            vec![m]
+                        }
+                        _ => vec![],
+                    }
+                }
+                _ => vec![],
+            }
+        }
+        Some("result") => {
+            let Some(res) = v.get("result") else {
+                return vec![];
+            };
+            let mut m = AgentMessage::of(AgentKind::Result);
+            m.session_id = res
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(top_sid);
+            m.usage = res.get("usage").map(parse_usage);
+
+            let status = res.get("status").and_then(Value::as_str);
+            let error_msg = res
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let is_err =
+                status.is_some_and(|s| !s.eq_ignore_ascii_case("SUCCESS")) || error_msg.is_some();
+            if is_err {
+                m.error = error_msg
+                    .or_else(|| status.map(|s| format!("agy stream-json result status: {s}")));
+            }
+            if let Some(resp) = res.get("response").and_then(Value::as_str) {
+                if !resp.is_empty() || !is_err {
+                    m.text = Some(resp.to_string());
+                }
+            }
+            vec![m]
+        }
+        _ => vec![],
     }
 }
 
@@ -781,5 +987,118 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].error, None);
         assert_eq!(msgs[0].text.as_deref(), Some("hello"));
+    }
+
+    const AGY_PONG: &str = include_str!("../../tests/fixtures/agy-stream-pong.jsonl");
+    const AGY_TOOL: &str = include_str!("../../tests/fixtures/agy-stream-tool.jsonl");
+
+    #[test]
+    fn parse_agy_pong_fixture_extracts_sid_deltas_and_usage() {
+        let msgs: Vec<AgentMessage> = AGY_PONG.lines().flat_map(parse_agy_line).collect();
+        let sys = msgs.iter().find(|m| m.kind == AgentKind::System).unwrap();
+        assert_eq!(sys.session_id.as_deref(), Some("agy-conv-001"));
+
+        let deltas: Vec<&str> = msgs
+            .iter()
+            .filter(|m| m.kind == AgentKind::Assistant)
+            .map(|m| {
+                assert!(m.partial, "agy agent_response text_delta 恒为 partial=true");
+                m.text.as_deref().unwrap()
+            })
+            .collect();
+        assert_eq!(deltas, vec!["PO", "NG", "\n"]);
+
+        let res = msgs.iter().find(|m| m.kind == AgentKind::Result).unwrap();
+        assert_eq!(res.session_id.as_deref(), Some("agy-conv-001"));
+        assert_eq!(res.text.as_deref(), Some("PONG\n"));
+        assert_eq!(res.error, None);
+        let usage = res.usage.as_ref().expect("agy result 含 usage");
+        assert_eq!(usage.input_tokens, 1200);
+        assert_eq!(usage.output_tokens, 18);
+        assert_eq!(usage.cache_read, 900);
+    }
+
+    #[test]
+    fn parse_agy_tool_fixture_pairs_tool_use_and_tool_result() {
+        let msgs: Vec<AgentMessage> = AGY_TOOL.lines().flat_map(parse_agy_line).collect();
+        let tu = msgs.iter().find(|m| m.kind == AgentKind::ToolUse).unwrap();
+        assert_eq!(tu.tool.as_deref(), Some("run_command"));
+        assert_eq!(tu.tool_id.as_deref(), Some("agy-step-2"));
+        assert_eq!(
+            tu.tool_input
+                .as_ref()
+                .and_then(|v| v.get("CommandLine"))
+                .and_then(|v| v.as_str()),
+            Some("ls -la")
+        );
+
+        let tr = msgs
+            .iter()
+            .find(|m| m.kind == AgentKind::ToolResult)
+            .unwrap();
+        assert_eq!(tr.tool.as_deref(), Some("run_command"));
+        assert_eq!(tr.tool_id.as_deref(), Some("agy-step-2"));
+        assert!(!tr.tool_is_error);
+        assert_eq!(
+            tr.tool_result.as_ref().and_then(|v| v.as_str()),
+            Some("README.md\n")
+        );
+    }
+
+    #[test]
+    fn parse_agy_error_result_tool_error_subagent_and_malformed_lines() {
+        let err_res = r#"{"event":"result","result":{"conversation_id":"c1","status":"ERROR","error":"model not found","response":""}}"#;
+        let msgs = parse_agy_line(err_res);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].kind, AgentKind::Result);
+        assert_eq!(msgs[0].error.as_deref(), Some("model not found"));
+        assert_eq!(msgs[0].text, None);
+
+        let tool_err = r#"{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"tool","tool_name":"view_file","tool_info":{"name":"view_file","error":{"type":"NOT_FOUND","message":"no such file"}}}}"#;
+        let msgs = parse_agy_line(tool_err);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].kind, AgentKind::ToolResult);
+        assert!(msgs[0].tool_is_error);
+        assert!(msgs[0].tool_result.is_some());
+
+        let sub = r#"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"subagent","subagent_info":{"subagents":[{"type_name":"explore","role":"search","conversation_id":"sub-1"}]}}}"#;
+        let msgs = parse_agy_line(sub);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].kind, AgentKind::ToolUse);
+        assert_eq!(msgs[0].tool.as_deref(), Some("sub_agent_activity"));
+
+        assert!(parse_agy_line("not json").is_empty());
+        assert!(parse_agy_line(r#"{"event":"unknown"}"#).is_empty());
+    }
+
+    #[test]
+    fn parse_agy_deltas_preserve_repeated_tokens_and_spaces_through_segment_projection() {
+        use crate::messaging::segment::{
+            push_segment_with_source_item, SegKind, SourceItemSegments, SourceItemUpdate,
+            TurnSegment,
+        };
+        let lines = [
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"a"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"a"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":" "}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"b"}}"#,
+        ];
+        let mut segs = Vec::new();
+        let mut sources = SourceItemSegments::default();
+        for line in lines {
+            for msg in parse_agy_line(line) {
+                assert_eq!(msg.stream_source, Some(ContentStreamSource::AgyStreamDelta));
+                let item = msg.source_item_id.as_deref().expect("step item id");
+                push_segment_with_source_item(
+                    &mut segs,
+                    &mut sources,
+                    SegKind::Reply,
+                    msg.text.as_deref().unwrap(),
+                    msg.partial,
+                    Some(SourceItemUpdate::Delta(item)),
+                );
+            }
+        }
+        assert_eq!(segs, vec![TurnSegment::Reply("aa b".to_string())]);
     }
 }

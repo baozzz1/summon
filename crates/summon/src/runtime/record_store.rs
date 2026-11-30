@@ -44,6 +44,8 @@ pub enum SessionCli {
     /// cursor:`~/.cursor/chats/<chat-hex>/…`,无 sid→路径确定映射,录制侧暂不快照(回放退化为
     /// 转录解析层或 stdout 级回放足够;cursor resume 文件按需在 owner 真录时补)。
     Cursor,
+    /// agy:`~/.gemini/antigravity-cli/conversations`,内部格式非公开契约,录制侧暂不快照。
+    Agy,
 }
 
 /// cassette 仓:持 raw 根目录,提供「起一轮 → 写 spawn / 拿 stdout 写句柄 → 读回」的最小面。
@@ -188,7 +190,7 @@ impl RecordStore {
                 ".trae/cli/sessions",
                 "traex",
             ),
-            SessionCli::Cursor => Ok(0),
+            SessionCli::Cursor | SessionCli::Agy => Ok(0),
         }
     }
 

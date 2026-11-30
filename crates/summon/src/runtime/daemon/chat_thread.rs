@@ -7615,7 +7615,9 @@ pub(super) fn source_item_update(
 
     let item_id = ev.source_item_id.as_deref().filter(|id| !id.is_empty())?;
     match ev.stream_source? {
-        ContentStreamSource::CodexRpcDelta => Some(SourceItemUpdate::Delta(item_id)),
+        ContentStreamSource::CodexRpcDelta | ContentStreamSource::AgyStreamDelta => {
+            Some(SourceItemUpdate::Delta(item_id))
+        }
         ContentStreamSource::CodexRpcCompleted => Some(SourceItemUpdate::Completed(item_id)),
         ContentStreamSource::CodexRpcSummaryDelta => Some(SourceItemUpdate::GroupedDelta {
             group_id: summon_core::segment::CODEX_REASONING_SUMMARY_GROUP,
@@ -10403,7 +10405,7 @@ fn handle_rpc_slash(
 ///   只有新建会话才换得掉。
 fn primer_reinject_for(agent: &Agent) -> summon_core::settings::PrimerReinject {
     match CliDriver::from_kind(agent.cli_kind()) {
-        CliDriver::Cursor => summon_core::settings::PrimerReinject::ColdStartOnly,
+        CliDriver::Cursor | CliDriver::Agy => summon_core::settings::PrimerReinject::ColdStartOnly,
         _ => summon_core::settings::PrimerReinject::EveryStart,
     }
 }
@@ -12066,7 +12068,10 @@ pub(super) fn run_headless_interruptible(
         None, // 无头路的子线程生命周期来自协议事件
     )
     .with_cot_visible(show_cot)
-    .with_child_summary_only(matches!(driver, CliDriver::Codex | CliDriver::Cursor));
+    .with_child_summary_only(matches!(
+        driver,
+        CliDriver::Codex | CliDriver::Cursor | CliDriver::Agy
+    ));
     let mut activity = super::headless_activity::HeadlessActivity::default();
     let mut subagent_card = super::subagent_card::SubagentCard::new(show_cot);
     let mut killer: Option<crate::capture::TurnStopper> = None;
@@ -12947,7 +12952,7 @@ pub(super) fn cursor_cli_steer_supported(
     shape: crate::runtime::inflight::TurnShape,
 ) -> bool {
     enabled
-        && driver == CliDriver::Cursor
+        && matches!(driver, CliDriver::Cursor | CliDriver::Agy)
         && shape == crate::runtime::inflight::TurnShape::OwnedProcess
 }
 
@@ -19830,10 +19835,13 @@ mod tests {
         let agent_with = |cli: &str| -> Agent {
             serde_yaml::from_str(&format!("name: a\nruntime:\n  cli: {cli}\n")).unwrap()
         };
-        assert_eq!(
-            primer_reinject_for(&agent_with("cursor")),
-            PrimerReinject::ColdStartOnly
-        );
+        for cli in ["cursor", "agy"] {
+            assert_eq!(
+                primer_reinject_for(&agent_with(cli)),
+                PrimerReinject::ColdStartOnly,
+                "{cli} 的 PRIMER 只在冷启前置进首条消息"
+            );
+        }
         for cli in ["claude", "codex", "traex"] {
             assert_eq!(
                 primer_reinject_for(&agent_with(cli)),

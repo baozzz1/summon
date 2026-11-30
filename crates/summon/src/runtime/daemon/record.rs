@@ -149,6 +149,7 @@ pub(super) fn record_session_snapshot(agent: &Agent, session_id: Option<&str>) {
         CliDriver::Codex => SessionCli::Codex,
         CliDriver::Traex => SessionCli::Traex,
         CliDriver::Cursor => SessionCli::Cursor,
+        CliDriver::Agy => SessionCli::Agy,
         _ => return, // Other:无会话文件可快照
     };
     let store = crate::runtime::record_store::RecordStore::new(summon_home().join("raw"));

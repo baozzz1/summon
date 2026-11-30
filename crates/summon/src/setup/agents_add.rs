@@ -31,7 +31,7 @@ struct EntrySpec {
     display: Option<String>,
     /// 一句话职责,写进 agent.yaml 的 `# 职责:` 注释;缺省「TODO 待 owner 定位」
     role: Option<String>,
-    /// 启动 cli;缺省 claude。合法值:claude / codex / cursor / traex
+    /// 启动 cli;缺省 claude。合法值:claude / codex / cursor / traex / agy
     cli: Option<String>,
     /// 启动模型;缺省按 cli 取候选桶首项(见 messaging.default.yaml)
     model: Option<String>,
@@ -179,7 +179,7 @@ fn create_one(
     // 这里 fail-closed 拦在创建前。
     if !matches!(
         cli,
-        "claude" | "codex" | "cursor" | "agent" | "traex" | "traecli"
+        "claude" | "codex" | "cursor" | "agent" | "traex" | "traecli" | "agy" | "antigravity"
     ) {
         bail!(summon_i18n::format!("ra2803cf6e0"));
     }

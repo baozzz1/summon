@@ -93,6 +93,8 @@ pub fn resolve_primary(
 pub enum Unsupported {
     /// cursor 的 Ask / 一次性运行关不掉用户、企业与团队的 hooks。
     Cursor,
+    /// agy 尚无可靠的纯只读零工具一次性运行模式。
+    Agy,
     /// 不认识的 CLI。
     UnknownCli,
 }
@@ -102,6 +104,7 @@ pub fn support(driver: CliDriver) -> Result<(), Unsupported> {
     match driver {
         CliDriver::Claude | CliDriver::Codex | CliDriver::Traex => Ok(()),
         CliDriver::Cursor => Err(Unsupported::Cursor),
+        CliDriver::Agy => Err(Unsupported::Agy),
         CliDriver::Other => Err(Unsupported::UnknownCli),
     }
 }
@@ -363,5 +366,10 @@ mod tests {
         }
         assert_eq!(base.canonical(), base.clone().canonical());
         assert_eq!(base.slot_canonical(), base.clone().slot_canonical());
+    }
+
+    #[test]
+    fn agy_is_explicitly_marked_unsupported_for_insights_analysis() {
+        assert_eq!(support(CliDriver::Agy), Err(Unsupported::Agy));
     }
 }

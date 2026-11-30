@@ -112,7 +112,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 
 ## 模型
 
-- 面板候选来自各 backend 自报的目录(codex/traex 的 `model/list`、cursor 的 `availableModels`),
+- 面板候选来自各 backend 自报的目录(codex/traex 的 `model/list`、cursor 的 `availableModels` / `cursor-agent models`、agy 的 `agy models`),
   上游加了新模型不用改配置就能点到。飞书里 `/model <id>` 只认候选目录里的 id(claude 另认它内置的
   别名与当前配置的模型),对不上就不改、回几个最接近的候选按钮;目录之外的 id 用本机
   `summon agents model <agent> <id>` 设。
@@ -273,7 +273,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 | `execution_targets` | 远程工具目标表，每项 `provider: claude-code`；默认空 |
 | `services` | 整机共享前置依赖服务表（见下文）；默认空 |
 
-`tools` 可配 `tmux`、`lark_cli`、`claude`、`codex`、`traex`、`cursor_agent`、`git`、`ssh`、`npx`、
+`tools` 可配 `tmux`、`lark_cli`、`claude`、`codex`、`traex`、`cursor_agent`、`agy`、`git`、`ssh`、`npx`、
 `pkill`、`open`、`xdg_open`、`launchctl`、`systemctl`、`loginctl`、`pbcopy`、`osascript`。
 `tmux_bin` 与 `sentinel.lark_cli_path` 是兼容字段，优先使用 `tools`。
 

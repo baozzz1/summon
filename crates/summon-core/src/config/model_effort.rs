@@ -258,6 +258,7 @@ pub fn channel_label(cli: &str, mode: CaptureMode) -> &'static str {
         CaptureMode::Transcript => summon_i18n::text!("rbf8a617f0e"),
         CaptureMode::CliSession => match CliDriver::from_kind(cli) {
             CliDriver::Cursor => summon_i18n::text!("r20b1f1c199"),
+            CliDriver::Agy => summon_i18n::text!("agy.channel_cli_session"),
             _ => summon_i18n::text!("r84201ec7ea"),
         },
         CaptureMode::Rpc => match CliDriver::from_kind(cli) {
@@ -954,5 +955,24 @@ mod tests {
             "RPC · app-server 常驻"
         );
         assert_eq!(channel_label("nonesuch", CaptureMode::Rpc), "RPC 常驻");
+    }
+
+    #[test]
+    fn agy_channel_label_and_effort_resolution() {
+        assert_eq!(
+            channel_label("agy", CaptureMode::CliSession),
+            "无头 · agy -p"
+        );
+        assert_eq!(
+            channel_label("antigravity", CaptureMode::CliSession),
+            "无头 · agy -p"
+        );
+        assert_eq!(
+            resolve_effort("agy", Some("xhigh")),
+            ResolvedEffort {
+                value: Some("xhigh".to_string()),
+                source: EffortSource::AgentConfig,
+            }
+        );
     }
 }

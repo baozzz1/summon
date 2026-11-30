@@ -221,6 +221,7 @@ pub struct SlashBlacklist {
     pub claude: Vec<String>,
     pub codex: Vec<String>,
     pub cursor: Vec<String>,
+    pub agy: Vec<String>,
 }
 
 impl SlashBlacklist {
@@ -234,6 +235,7 @@ impl SlashBlacklist {
             // traex 是 codex fork,slash 命令面同构,黑名单复用 codex 段。
             CliDriver::Codex | CliDriver::Traex => &self.codex,
             CliDriver::Cursor => &self.cursor,
+            CliDriver::Agy => &self.agy,
             // 未知后端只吃 default 段:给它一个专属段等于凭空发明一个 backend 名。
             CliDriver::Other => &[],
         };
@@ -265,6 +267,7 @@ pub struct SlashBlacklistOverride {
     pub claude: Option<Vec<String>>,
     pub codex: Option<Vec<String>>,
     pub cursor: Option<Vec<String>>,
+    pub agy: Option<Vec<String>>,
 }
 
 impl SlashBlacklistOverride {
@@ -281,6 +284,9 @@ impl SlashBlacklistOverride {
         }
         if let Some(v) = &self.cursor {
             b.cursor = v.clone();
+        }
+        if let Some(v) = &self.agy {
+            b.agy = v.clone();
         }
     }
 }
@@ -1727,6 +1733,7 @@ mod tests {
             claude: vec!["/login".into()],
             codex: vec!["/only-codex".into()],
             cursor: vec![],
+            agy: vec![],
         };
         let plan = |cli: CliDriver, text: &str| {
             plan_slash(

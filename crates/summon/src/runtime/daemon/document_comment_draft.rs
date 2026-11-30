@@ -80,18 +80,50 @@ pub(crate) fn backend_env(agent: &Agent, driver: CliDriver) -> Vec<(String, Stri
             continue;
         }
         let foreign = match driver {
-            CliDriver::Claude => ["OPENAI_", "CODEX_", "CURSOR_", "TRAE_"]
+            CliDriver::Claude => ["OPENAI_", "CODEX_", "CURSOR_", "TRAE_", "GEMINI_", "AGY_"]
                 .iter()
                 .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Codex => ["ANTHROPIC_", "CLAUDE_", "CURSOR_", "TRAE_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Traex => ["ANTHROPIC_", "CLAUDE_", "CURSOR_", "CODEX_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Cursor => ["ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "TRAE_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
+            CliDriver::Codex => [
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "CURSOR_",
+                "TRAE_",
+                "GEMINI_",
+                "AGY_",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix)),
+            CliDriver::Traex => [
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "CURSOR_",
+                "CODEX_",
+                "GEMINI_",
+                "AGY_",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix)),
+            CliDriver::Cursor => [
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "OPENAI_",
+                "CODEX_",
+                "TRAE_",
+                "GEMINI_",
+                "AGY_",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix)),
+            CliDriver::Agy => [
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "OPENAI_",
+                "CODEX_",
+                "CURSOR_",
+                "TRAE_",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix)),
             CliDriver::Other => true,
         };
         if !foreign {
@@ -218,6 +250,10 @@ fn generate_for_backend(
     anyhow::ensure!(
         driver != CliDriver::Cursor,
         summon_i18n::format!("r94aea73818")
+    );
+    anyhow::ensure!(
+        driver != CliDriver::Agy,
+        summon_i18n::format!("agy.comment_draft_unsupported")
     );
     let temp = tempfile::tempdir()?;
     let reader_agent = agent.clone();

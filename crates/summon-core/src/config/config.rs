@@ -176,6 +176,8 @@ pub struct Tools {
     /// traex(traecli):codex 的 fork 的可执行路径,缺省走 PATH 解析。
     pub traex: Option<PathBuf>,
     pub cursor_agent: Option<PathBuf>,
+    /// Google Antigravity CLI (`agy`) 的可执行路径,缺省走 PATH 解析。
+    pub agy: Option<PathBuf>,
     pub git: Option<PathBuf>,
     pub ssh: Option<PathBuf>,
     pub npx: Option<PathBuf>,
@@ -1394,6 +1396,11 @@ impl Messaging {
     pub fn models_for_cli(&self, cli: &str) -> &[String] {
         self.models_by_cli
             .get(cli)
+            .or_else(|| {
+                (crate::driver::CliDriver::from_kind(cli) == crate::driver::CliDriver::Agy)
+                    .then(|| self.models_by_cli.get("agy"))
+                    .flatten()
+            })
             .map(Vec::as_slice)
             .unwrap_or(&self.models)
     }

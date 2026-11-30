@@ -153,6 +153,7 @@ impl EventRecord {
         let delta_source = self.stream_source.as_deref().is_some_and(|source| {
             source == ContentStreamSource::CodexRpcDelta.as_str()
                 || source == ContentStreamSource::CodexRpcSummaryDelta.as_str()
+                || source == ContentStreamSource::AgyStreamDelta.as_str()
         });
         self.partial == Some(true)
             && matches!(self.kind.as_str(), "assistant" | "thinking")
@@ -750,7 +751,13 @@ impl TailGrouper {
     }
 
     pub fn for_driver(driver: crate::driver::CliDriver, color: bool) -> Self {
-        let mut grouper = Self::new(driver == crate::driver::CliDriver::Cursor, color);
+        let mut grouper = Self::new(
+            matches!(
+                driver,
+                crate::driver::CliDriver::Cursor | crate::driver::CliDriver::Agy
+            ),
+            color,
+        );
         grouper.merge_unmarked_reply |= driver == crate::driver::CliDriver::Codex;
         grouper
     }

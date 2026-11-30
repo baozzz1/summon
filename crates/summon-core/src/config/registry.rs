@@ -586,7 +586,7 @@ impl Agent {
         }
         matches!(
             CliDriver::from_kind(self.cli_kind()),
-            CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex
+            CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex | CliDriver::Agy
         )
     }
 
@@ -604,6 +604,8 @@ impl Agent {
     pub fn resume_cli_kind(&self) -> String {
         match (CliDriver::from_kind(self.cli_kind()), self.capture_mode()) {
             (CliDriver::Cursor, CaptureMode::Rpc) => "cursor-acp".to_string(),
+            // 把别名 "antigravity" 归一到 "agy",避免改写别名时丢弃同一会话。
+            (CliDriver::Agy, _) => "agy".to_string(),
             _ => self.cli_kind().to_string(),
         }
     }
@@ -645,6 +647,8 @@ impl Agent {
                 Some(CaptureOverride::Cli) => CaptureMode::CliSession,
                 Some(CaptureOverride::Rpc) | None => CaptureMode::Rpc,
             },
+            // agy 走无头 `agy -p --output-format stream-json` 通道。
+            CliDriver::Agy => CaptureMode::CliSession,
             _ => CaptureMode::Transcript,
         }
     }

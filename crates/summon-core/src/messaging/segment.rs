@@ -402,10 +402,17 @@ fn merge_extension(buf: &mut String, t: &str) -> PushOutcome {
 /// 未识别名原样返回(不丢信息);**只接受工具名,绝不接受入参**(指示行只显工具,不暴露 tool_input)。
 pub fn tool_label(name: &str) -> String {
     match name {
-        "command_execution" | "shell" | "Bash" => summon_i18n::text!("r928f87d450"),
-        "read" | "Read" => summon_i18n::text!("r534cb3fa8f"),
-        "edit" | "Edit" | "file_change" => summon_i18n::text!("r1d5b437a3b"),
-        "search" | "Search" => summon_i18n::text!("r44ce7ae909"),
+        "command_execution" | "shell" | "Bash" | "run_command" => summon_i18n::text!("r928f87d450"),
+        "read" | "Read" | "view_file" | "read_file" => summon_i18n::text!("r534cb3fa8f"),
+        "edit"
+        | "Edit"
+        | "file_change"
+        | "write_to_file"
+        | "replace_file_content"
+        | "multi_replace_file_content" => summon_i18n::text!("r1d5b437a3b"),
+        "search" | "Search" | "grep_search" | "find_by_name" | "list_dir" => {
+            summon_i18n::text!("r44ce7ae909")
+        }
         // 以下几种是 codex app-server 的 item.type。它们不是「工具」,但走同一条工具项通道,
         // 没有条目就会原样漏成英文,卡上读作「🔧 执行 plan 中…」—— 既像出错又没信息。
         "plan" => summon_i18n::text!("ra2fdfd0e8f"),
@@ -475,6 +482,8 @@ fn tool_target(tool: &str, input: Option<&serde_json::Value>) -> Option<String> 
         "SendMessage" => text("to"),
         "Agent" | "Task" => text("subagent_type"),
         "Grep" | "grep" | "Glob" => text("pattern"),
+        "grep_search" => text("Query"),
+        "find_by_name" => text("Pattern"),
         "glob" => text("globPattern"),
         "getMcpTools" => text("server"),
         "file_change" => changed_files(input.get("changes")?),
@@ -490,10 +499,18 @@ fn tool_target(tool: &str, input: Option<&serde_json::Value>) -> Option<String> 
 }
 
 fn path_target(input: &serde_json::Value) -> Option<String> {
-    ["file_path", "path", "notebook_path"]
-        .into_iter()
-        .find_map(|key| input_text(input, key))
-        .and_then(file_name)
+    [
+        "file_path",
+        "path",
+        "notebook_path",
+        "TargetFile",
+        "AbsolutePath",
+        "DirectoryPath",
+        "SearchPath",
+    ]
+    .into_iter()
+    .find_map(|key| input_text(input, key))
+    .and_then(file_name)
 }
 
 fn file_name(path: &str) -> Option<String> {

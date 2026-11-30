@@ -17,6 +17,7 @@ pub enum Tool {
     Codex,
     Traex,
     CursorAgent,
+    Agy,
     Git,
     Ssh,
     Npx,
@@ -31,13 +32,14 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Tmux,
         Self::LarkCli,
         Self::Claude,
         Self::Codex,
         Self::Traex,
         Self::CursorAgent,
+        Self::Agy,
         Self::Git,
         Self::Ssh,
         Self::Npx,
@@ -59,6 +61,7 @@ impl Tool {
             Self::Codex => "codex",
             Self::Traex => "traex",
             Self::CursorAgent => "cursor_agent",
+            Self::Agy => "agy",
             Self::Git => "git",
             Self::Ssh => "ssh",
             Self::Npx => "npx",
@@ -88,6 +91,7 @@ impl Tool {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "cursor" | "agent" => Some(Self::CursorAgent),
+            "agy" | "antigravity" => Some(Self::Agy),
             _ => None,
         }
     }
@@ -99,6 +103,7 @@ impl Tool {
             // traex 是独立二进制(不是 codex),可用性检查必须查 traex 本身。
             crate::driver::CliDriver::Traex => Some(Self::Traex),
             crate::driver::CliDriver::Cursor => Some(Self::CursorAgent),
+            crate::driver::CliDriver::Agy => Some(Self::Agy),
             crate::driver::CliDriver::Other => None,
         }
     }
@@ -112,6 +117,7 @@ impl Tool {
             Self::Claude,
             Self::Codex,
             Self::CursorAgent,
+            Self::Agy,
             Self::Git,
             Self::Ssh,
             Self::Npx,
@@ -393,6 +399,7 @@ fn configured(tools: &Tools, tool: Tool) -> Option<PathBuf> {
         Tool::Codex => tools.codex.clone(),
         Tool::Traex => tools.traex.clone(),
         Tool::CursorAgent => tools.cursor_agent.clone(),
+        Tool::Agy => tools.agy.clone(),
         Tool::Git => tools.git.clone(),
         Tool::Ssh => tools.ssh.clone(),
         Tool::Npx => tools.npx.clone(),

@@ -87,7 +87,7 @@
 ## 斜杠透传
 
 以上是 summon 自有命令。**其余斜杠命令**(如 `/compact`)会透传给你背后的 CLI
-(claude / codex / cursor)按它们自己的语义执行;不认识的命令 summon 会安全拒绝,不会瞎执行。
+(claude / codex / cursor / agy)按它们自己的语义执行;不认识的命令 summon 会安全拒绝,不会瞎执行。
 
 ## 卡片上的按钮
 
