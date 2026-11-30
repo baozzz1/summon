@@ -146,9 +146,12 @@ impl EventRecord {
         self
     }
 
-    /// 可与同段后续增量合并落盘的记录:带 provider item 的 codex 流式增量(`*_delta`),只带正文。
-    /// 这类增量的读侧语义是按 item 原样拼接,合成一条与逐条读等价。无 item 的增量(cursor、
-    /// 旧版 codex)逐条另有含义(快照重发、独立 summary),不合并。
+    /// 可与同段后续增量合并落盘的记录:带 provider item 的 codex RPC 增量(`*_delta`)与
+    /// agy stream-json 增量(`agy_stream_delta`),只带正文。这类增量的读侧语义是按 item
+    /// 原样拼接,合成一条与逐条读等价;其中 agy 增量可携带或不携带 `session_id`,相邻记录仅在
+    /// `kind`、`stream_source`、`source_item_id`、`session_id`(同为 `None` 或相同 `Some`)、
+    /// `agent`、`model`、`turn` 全部一致时合并。无 item 的增量(cursor、旧版 codex)逐条另有
+    /// 含义(快照重发、独立 summary),不合并。
     pub fn is_mergeable_delta(&self) -> bool {
         let is_agy_delta =
             self.stream_source.as_deref() == Some(ContentStreamSource::AgyStreamDelta.as_str());
@@ -166,7 +169,7 @@ impl EventRecord {
             && self.tool_id.is_none()
             && self.tool_input.is_none()
             && self.tool_result.is_none()
-            // agy 每条 step_update 都带 conversation_id;同会话的纯增量允许合并并保留该 session_id。
+            // agy 增量可选携带 session_id(conversation_id);同 session_id(含同为 None)的纯增量允许合并并保留原值。
             && (self.session_id.is_none() || is_agy_delta)
             && self.usage.is_none()
             && self.stop_reason.is_none()

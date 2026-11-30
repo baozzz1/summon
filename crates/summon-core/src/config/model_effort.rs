@@ -86,16 +86,19 @@ pub fn default_model_for(
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     }
-    let pinned = messaging
-        .default_model_by_cli
-        .get(cli)
-        .or_else(|| {
-            (CliDriver::from_kind(cli) == CliDriver::Agy)
-                .then(|| messaging.default_model_by_cli.get("agy"))
-                .flatten()
-        })
-        .map(String::as_str);
-    if let Some(pinned) = clean(pinned) {
+    let pinned = clean(messaging.default_model_by_cli.get(cli).map(String::as_str)).or_else(|| {
+        (CliDriver::from_kind(cli) == CliDriver::Agy)
+            .then(|| {
+                clean(
+                    messaging
+                        .default_model_by_cli
+                        .get("agy")
+                        .map(String::as_str),
+                )
+            })
+            .flatten()
+    });
+    if let Some(pinned) = pinned {
         return DefaultModel::from_config(Some(pinned));
     }
     if let Some(upstream) = clean(upstream_default) {
@@ -1002,6 +1005,16 @@ mod tests {
         let def = default_model_for(&m, "antigravity", None);
         assert_eq!(def.value.as_deref(), Some("gemini-4-hydrogen-high"));
         assert!(!def.from_backend);
+
+        // 别名键存在但值为空白时仍回退规范键 `agy`,不被空白遮蔽。
+        m.default_model_by_cli
+            .insert("antigravity".into(), "   ".into());
+        let def_blank_alias = default_model_for(&m, "antigravity", Some("upstream-model"));
+        assert_eq!(
+            def_blank_alias.value.as_deref(),
+            Some("gemini-4-hydrogen-high")
+        );
+        assert!(!def_blank_alias.from_backend);
 
         let opts = options_for(&m, "antigravity");
         assert_eq!(

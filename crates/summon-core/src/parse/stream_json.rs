@@ -582,7 +582,7 @@ pub fn parse_agy_line(line: &str) -> Vec<AgentMessage> {
                     .or_else(|| status.map(|s| format!("agy stream-json result status: {s}")));
             }
             if let Some(resp) = res.get("response").and_then(Value::as_str) {
-                if !resp.is_empty() {
+                if !resp.trim().is_empty() {
                     m.text = Some(resp.to_string());
                 }
             }
@@ -1104,11 +1104,20 @@ mod tests {
 
     #[test]
     fn parse_agy_empty_success_response_leaves_text_none() {
-        let line = r#"{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":""}}"#;
-        let msgs = parse_agy_line(line);
+        for blank in ["", "   ", r"\n\t "] {
+            let line = format!(
+                r#"{{"event":"result","result":{{"conversation_id":"c1","status":"SUCCESS","response":"{blank}"}}}}"#
+            );
+            let msgs = parse_agy_line(&line);
+            assert_eq!(msgs.len(), 1);
+            assert_eq!(msgs[0].kind, AgentKind::Result);
+            assert_eq!(msgs[0].error, None);
+            assert_eq!(msgs[0].text, None);
+        }
+        // 非空白正文应原样保留前后空白。
+        let non_blank = r#"{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"  pong\n"}}"#;
+        let msgs = parse_agy_line(non_blank);
         assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0].kind, AgentKind::Result);
-        assert_eq!(msgs[0].error, None);
-        assert_eq!(msgs[0].text, None);
+        assert_eq!(msgs[0].text.as_deref(), Some("  pong\n"));
     }
 }

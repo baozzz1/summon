@@ -112,8 +112,10 @@ chat operation permission.
 
 ## Other slash commands
 
-Other slash commands such as /compact are handled by the backend CLI through the
-configured safe command route. Unavailable/unsafe forms are rejected rather than guessed.
+Other slash commands such as /compact depend on the session channel: interactive
+tmux sessions (claude / cursor) pass them through to the backend CLI, codex RPC maps
+only supported commands, and headless CliSession sessions (such as agy) as well as
+unsupported or unknown commands are safely rejected rather than guessed.
 
 ## Card buttons
 

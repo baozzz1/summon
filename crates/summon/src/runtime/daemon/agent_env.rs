@@ -361,18 +361,23 @@ pub fn resolve_extra_env(agent: &Agent) -> Vec<(String, String)> {
         }
     };
 
+    let global_cfg_res = agent.load_global_config();
+    let mut agents_dirs: Vec<&std::path::Path> = Vec::new();
+    if let Ok(cfg) = global_cfg_res.as_ref() {
+        agents_dirs.push(cfg.agents_dir.as_path());
+    }
+    if let Some(parent) = agent.dir.parent() {
+        agents_dirs.push(parent);
+    }
+    let registered_identity_keys =
+        crate::runtime::services::blocked_identity_keys_for_agents_dirs(&agents_dirs);
+
     // 前置依赖服务的 `agent_env`（按 `runtime.requires` 顺序合并，优先级低于本 agent 的 `runtime.env`）。
     if !agent.required_services().is_empty() {
         let cfg_path = agent.effective_global_config_path();
         let global_env = crate::runtime::services::global_dotenv(cfg_path.as_deref());
-        match agent.load_global_config() {
+        match global_cfg_res {
             Ok(cfg) => {
-                let mut agents_dirs: Vec<&std::path::Path> = vec![cfg.agents_dir.as_path()];
-                if let Some(parent) = agent.dir.parent() {
-                    agents_dirs.push(parent);
-                }
-                let registered_identity_keys =
-                    crate::runtime::services::blocked_identity_keys_for_agents_dirs(&agents_dirs);
                 // 共享服务 agent_env 的 `${VAR}` 展开禁止引用任何 runtime/飞书凭据键（含兄弟 agent
                 // 自定义名称的 `app_id_env`/`app_secret_env`），防止凭据被换名注入。
                 let service_lookup = |name: &str| -> Option<String> {
@@ -435,7 +440,16 @@ pub fn resolve_extra_env(agent: &Agent) -> Vec<(String, String)> {
         }
     }
 
+    // `runtime.env` 的 `${VAR}` 展开禁止引用任何飞书凭据键（含在册兄弟 agent 自定义
+    // `app_id_env`/`app_secret_env`）及运行时会话身份三键，防止 daemon 持有其他 agent
+    // 凭据时被换名注入子进程；本 agent 自己的飞书凭据由 `agent_identity_env` 单独注入。
     let lookup = |name: &str| -> Option<String> {
+        if summon_core::agent_identity::is_feishu_identity_key(name)
+            || registered_identity_keys.contains(name)
+            || is_runtime_identity_env(name)
+        {
+            return None;
+        }
         envfile
             .get(name)
             .filter(|v| !v.is_empty())
@@ -443,6 +457,12 @@ pub fn resolve_extra_env(agent: &Agent) -> Vec<(String, String)> {
             .or_else(|| std::env::var(name).ok().filter(|v| !v.is_empty()))
     };
     for (k, raw) in agent.extra_env() {
+        if summon_core::agent_identity::is_feishu_identity_key(&k)
+            || registered_identity_keys.contains(&k)
+        {
+            log(&summon_i18n::format!("rd52f71ac16", agent.name));
+            continue;
+        }
         match expand_env_value(&raw, &lookup) {
             Some(v) => upsert(&mut merged, k, v),
             None => {
@@ -767,6 +787,55 @@ pub fn agent_identity_env(agent: &Agent) -> Vec<(String, String)> {
     // lark-cli 身份隔离:内部 fail-closed(对不上账就禁掉 lark-cli),但不阻断本轮会话。
     env.extend(agent_lark_cli_env(agent));
     env
+}
+
+/// 将 `agent_identity_env` 叠加到已合成的基础环境 `base` 之上:
+/// - 身份凭据键覆盖 `base` 中同名键并去重;
+/// - 若两边都含 `PATH`,保留 `base` 中的用户工具目录,并把本 agent 的 lark-cli wrapper 目录
+///   固定在最终 `PATH` 首位(同时剔除 `base` 中可能残留的其它 wrapper 目录),防止 `runtime.env`
+///   或服务 `agent_env` 覆盖 `PATH` 导致 lark-cli 身份隔离失效。
+pub fn merge_identity_env(
+    mut base: Vec<(String, String)>,
+    identity: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    for (k, v) in identity {
+        if k == "PATH" {
+            let mut configured_path: Option<String> = None;
+            base.retain(|(bk, bv)| {
+                if bk == "PATH" {
+                    configured_path = Some(bv.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            let merged_path = match configured_path.as_deref() {
+                Some(cfg_path) if !cfg_path.trim().is_empty() => {
+                    let wrapper_dir = v.split(':').next().unwrap_or("");
+                    if wrapper_dir.is_empty() {
+                        cfg_path.to_string()
+                    } else {
+                        let mut parts = vec![wrapper_dir];
+                        for seg in cfg_path.split(':') {
+                            if !seg.is_empty()
+                                && seg != wrapper_dir
+                                && !is_lark_cli_wrapper_path(seg)
+                            {
+                                parts.push(seg);
+                            }
+                        }
+                        parts.join(":")
+                    }
+                }
+                _ => v,
+            };
+            base.push(("PATH".to_string(), merged_path));
+        } else {
+            base.retain(|(bk, _)| bk != &k);
+            base.push((k, v));
+        }
+    }
+    base
 }
 
 /// lark-cli 身份隔离:为 agent 备好一个「app_id 与它自己凭据逐字符一致」的 profile + wrapper 脚本,

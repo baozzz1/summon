@@ -86,8 +86,9 @@
 
 ## 斜杠透传
 
-以上是 summon 自有命令。**其余斜杠命令**(如 `/compact`)会透传给你背后的 CLI
-(claude / codex / cursor)按它们自己的语义执行;不认识的命令 summon 会安全拒绝,不会瞎执行。
+以上是 summon 自有命令。**其余斜杠命令**(如 `/compact`)按会话通道决定是否支持:
+`claude` / `cursor` 的 tmux 交互会话支持透传给底层 CLI,`codex` RPC 仅映射受支持的命令,
+无头 `CliSession`(如 `agy`)与未支持或不认识的命令会安全拒绝,不会瞎执行。
 
 ## 卡片上的按钮
 

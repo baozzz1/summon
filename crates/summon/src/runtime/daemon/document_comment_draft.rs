@@ -1238,7 +1238,7 @@ runtime:
         ] {
             assert!(
                 !agy_env.iter().any(|(k, _)| k == foreign),
-                "agy 不应继承 {foreign}: {agy_env:?}"
+                "driver=Agy 不应继承外部凭据键 {foreign}"
             );
         }
 
@@ -1249,10 +1249,14 @@ runtime:
             CliDriver::Cursor,
         ] {
             let env = backend_env(&agent, other);
+            let leaked: Vec<&str> = env
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .filter(|k| k.starts_with("GEMINI_") || k.starts_with("AGY_"))
+                .collect();
             assert!(
-                !env.iter()
-                    .any(|(k, _)| k.starts_with("GEMINI_") || k.starts_with("AGY_")),
-                "{other:?} 不应继承 GEMINI_/AGY_: {env:?}"
+                leaked.is_empty(),
+                "driver={other:?} 不应继承 GEMINI_/AGY_ 键: {leaked:?}"
             );
         }
     }

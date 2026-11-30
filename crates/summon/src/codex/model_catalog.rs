@@ -90,9 +90,10 @@ pub(crate) fn parse_cursor_models_output(out: &str) -> CodexModelCatalog {
     catalog
 }
 
-/// 解析 `agy models` 的输出:每行以 Tab 或至少两个空格分隔两列(`<slug>\t<Display Name>` 或
-/// `<slug>  <Display Name>`,如实测输出 `gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)`)。
-/// 跳过空行、单空格英文提示/页脚行、报错行、大写开头的表头行以及不满足 `check_model_id` 的首列。
+/// 解析 `agy models` 的输出:支持两列制表/多空格分隔(`<slug>\t<Display Name>` /
+/// `<slug>  <Display Name>`)以及单空格分隔的模型行(`<slug> <Display Name>`,要求首列含
+/// `-`/`.`/`/` 或数字且显示名以大写字母或数字开头),同时跳过空行、英文提示/页脚行、
+/// 报错行、表头行以及不满足 `check_model_id` 的首列。
 pub(crate) fn parse_agy_models_output(out: &str) -> CodexModelCatalog {
     let mut catalog = CodexModelCatalog::default();
     for raw in out.lines() {
@@ -100,9 +101,14 @@ pub(crate) fn parse_agy_models_output(out: &str) -> CodexModelCatalog {
         if line.is_empty() {
             continue;
         }
-        let Some((id, rest)) = line.split_once('\t').or_else(|| line.split_once("  ")) else {
-            continue;
-        };
+        let (tabular, id, rest) =
+            if let Some((a, b)) = line.split_once('\t').or_else(|| line.split_once("  ")) {
+                (true, a, b)
+            } else if let Some((a, b)) = line.split_once(char::is_whitespace) {
+                (false, a, b)
+            } else {
+                continue;
+            };
         let id = id.trim();
         let display = rest.trim();
         if id.is_empty()
@@ -116,6 +122,19 @@ pub(crate) fn parse_agy_models_output(out: &str) -> CodexModelCatalog {
             || summon_core::model_effort::check_model_id(id).is_err()
         {
             continue;
+        }
+        if !tabular {
+            let looks_like_slug = id.contains('-')
+                || id.contains('.')
+                || id.contains('/')
+                || id.chars().any(|c| c.is_ascii_digit());
+            let looks_like_display_name = display
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+            if !looks_like_slug || !looks_like_display_name {
+                continue;
+            }
         }
         if catalog.default_model.is_none() && display.to_ascii_lowercase().contains("(default)") {
             catalog.default_model = Some(id.to_string());
@@ -1053,7 +1072,7 @@ Fetching available models...\n\
 \n\
 gemini-4-neon-high\tGemini 4 Neon (High) (default)\n\
 gemini-4-neon-low          Gemini 4 Neon (Low)\n\
-claude-sonnet-4-6-thinking\tClaude Sonnet 4.6 (Thinking)\n\
+claude-sonnet-4-6-thinking Claude Sonnet 4.6 (Thinking)\n\
 \n\
 use --model <id> to switch\n\
 run agy login first\n\
