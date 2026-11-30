@@ -2994,6 +2994,7 @@ pub(super) fn five_hour_quota_shared(
         summon_core::driver::CliDriver::Codex => "codex",
         summon_core::driver::CliDriver::Traex => "traex",
         summon_core::driver::CliDriver::Cursor => "cursor",
+        summon_core::driver::CliDriver::Agy => "agy",
         summon_core::driver::CliDriver::Other => "",
     };
     let bucket = crate::capture::rpc_pool::QuotaBucket::for_cli(cli, false)?;
@@ -3338,7 +3339,7 @@ impl LayerTarget {
 fn inherit_to_cli_default_note(agent: &Agent, what: &str) -> String {
     match CliDriver::from_kind(agent.cli_kind()) {
         CliDriver::Codex | CliDriver::Traex => summon_i18n::format!("r766089f8d9"),
-        CliDriver::Cursor => summon_i18n::format!("rbfd3250023"),
+        CliDriver::Cursor | CliDriver::Agy => summon_i18n::format!("rbfd3250023"),
         _ => summon_i18n::format!("r0026cc7753"),
     }
 }

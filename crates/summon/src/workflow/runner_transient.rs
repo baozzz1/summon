@@ -374,8 +374,9 @@ fn headless_capture_once(
         }
     };
     let result = Subprocess::new(LocalExecutor)
-        .drive(
+        .drive_with_mode(
             spec,
+            crate::capture::AssistantTextMode::for_driver(driver),
             &|l| driver.parse_headless_line(l),
             on_message,
             on_tool,

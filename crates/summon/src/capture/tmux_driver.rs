@@ -28,7 +28,9 @@ impl TmuxDriver {
         match self.0 {
             CliDriver::Claude => claude::ready_timeout(),
             CliDriver::Cursor => cursor::ready_timeout(),
-            CliDriver::Codex | CliDriver::Traex | CliDriver::Other => common::ready_timeout(),
+            CliDriver::Codex | CliDriver::Traex | CliDriver::Agy | CliDriver::Other => {
+                common::ready_timeout()
+            }
         }
     }
 
@@ -36,7 +38,9 @@ impl TmuxDriver {
         match self.0 {
             CliDriver::Claude => claude::seed_stall_window(),
             CliDriver::Cursor => cursor::seed_stall_window(),
-            CliDriver::Codex | CliDriver::Traex | CliDriver::Other => common::seed_stall_window(),
+            CliDriver::Codex | CliDriver::Traex | CliDriver::Agy | CliDriver::Other => {
+                common::seed_stall_window()
+            }
         }
     }
 
@@ -45,7 +49,7 @@ impl TmuxDriver {
             CliDriver::Claude => claude::snapshot(pane),
             CliDriver::Cursor => cursor::snapshot(pane),
             CliDriver::Codex | CliDriver::Traex => codex::snapshot(pane),
-            CliDriver::Other => common::snapshot(pane),
+            CliDriver::Agy | CliDriver::Other => common::snapshot(pane),
         }
     }
 
@@ -53,7 +57,9 @@ impl TmuxDriver {
         match self.0 {
             CliDriver::Claude => claude::done_count(pane),
             CliDriver::Cursor => cursor::done_count(pane),
-            CliDriver::Codex | CliDriver::Traex | CliDriver::Other => common::done_count(pane),
+            CliDriver::Codex | CliDriver::Traex | CliDriver::Agy | CliDriver::Other => {
+                common::done_count(pane)
+            }
         }
     }
 
@@ -61,7 +67,7 @@ impl TmuxDriver {
         match self.0 {
             CliDriver::Claude => claude::is_turn_ready(pane, prev_done),
             CliDriver::Cursor => cursor::is_turn_ready(pane, prev_done),
-            CliDriver::Codex | CliDriver::Traex | CliDriver::Other => {
+            CliDriver::Codex | CliDriver::Traex | CliDriver::Agy | CliDriver::Other => {
                 common::is_turn_ready(pane, prev_done)
             }
         }
@@ -73,9 +79,11 @@ impl TmuxDriver {
     pub fn is_command_done(self, pane: &str, prev_done: usize) -> bool {
         match self.0 {
             CliDriver::Claude => claude::is_command_done(pane, prev_done),
-            CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex | CliDriver::Other => {
-                self.is_turn_ready(pane, prev_done)
-            }
+            CliDriver::Cursor
+            | CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Agy
+            | CliDriver::Other => self.is_turn_ready(pane, prev_done),
         }
     }
 
@@ -83,7 +91,7 @@ impl TmuxDriver {
         match self.0 {
             CliDriver::Claude => claude::is_startup_ready(pane),
             CliDriver::Cursor => cursor::is_startup_ready(pane),
-            CliDriver::Codex | CliDriver::Traex | CliDriver::Other => {
+            CliDriver::Codex | CliDriver::Traex | CliDriver::Agy | CliDriver::Other => {
                 common::is_startup_ready(pane)
             }
         }

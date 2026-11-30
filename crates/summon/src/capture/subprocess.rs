@@ -155,6 +155,32 @@ impl<E: Executor> Subprocess<E> {
         // session_id 首次出现即回传(cursor ~20s、codex 立即):支持「被打断仍能 resume」的增量落盘。
         on_session_id: &mut dyn FnMut(&str),
     ) -> anyhow::Result<TurnOutcome> {
+        self.drive_with_mode(
+            spec,
+            AssistantTextMode::MixedSnapshots,
+            parse,
+            on_message,
+            on_tool,
+            on_stream,
+            on_event,
+            on_spawn,
+            on_session_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drive_with_mode(
+        &mut self,
+        spec: SpawnSpec,
+        text_mode: AssistantTextMode,
+        parse: &dyn Fn(&str) -> Vec<AgentMessage>,
+        on_message: &mut dyn FnMut(&str),
+        on_tool: &mut dyn FnMut(&str),
+        on_stream: &mut dyn FnMut(&str),
+        on_event: &mut dyn FnMut(&AgentMessage),
+        on_spawn: &mut dyn FnMut(&ChildKiller),
+        on_session_id: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<TurnOutcome> {
         let started = std::time::SystemTime::now();
         let mut child = self.exec.spawn(&spec)?;
         // pgid:因 own_process_group,leader==child pid;非进程组场景退化为单 pid(killpg(-pid) 仍只命中它)。
@@ -192,7 +218,7 @@ impl<E: Executor> Subprocess<E> {
                 let had_sid = outcome.session_id.is_some();
                 apply(
                     &msg,
-                    AssistantTextMode::MixedSnapshots,
+                    text_mode,
                     &mut outcome,
                     &mut accumulated_assistant,
                     &mut stream_buf,
@@ -319,9 +345,11 @@ impl<E: Executor> Subprocess<E> {
             }
             on_session_id(sid);
         };
+        let text_mode = AssistantTextMode::for_driver(driver);
         let mut previous_killer = None;
-        let result = self.drive(
+        let result = self.drive_with_mode(
             spec.clone(),
+            text_mode,
             &|l| driver.parse_headless_line(l),
             on_message,
             on_tool,
@@ -442,10 +470,21 @@ fn merge_segment(buf: &mut String, t: &str) {
 #[derive(Clone, Copy)]
 pub(crate) enum AssistantTextMode {
     Delta,
+    /// 纯 token 增量流（如 `agy -p --output-format stream-json`）：每条 `text_delta` 都是真增量，
+    /// 必须无损追加，不能走 `merge_segment`（会把相同前缀的短 token 误判为重发吃掉），也不能在
+    /// `partial=false` 时清空缓冲。
+    AppendDelta,
     MixedSnapshots,
 }
 
 impl AssistantTextMode {
+    pub(crate) fn for_driver(driver: CliDriver) -> Self {
+        match driver {
+            CliDriver::Agy => Self::AppendDelta,
+            _ => Self::MixedSnapshots,
+        }
+    }
+
     fn merge(self, buf: &mut String, text: &str, partial: bool) {
         match self {
             Self::Delta => {
@@ -455,6 +494,7 @@ impl AssistantTextMode {
                 }
                 buf.push_str(text);
             }
+            Self::AppendDelta => buf.push_str(text),
             Self::MixedSnapshots => merge_segment(buf, text),
         }
     }
@@ -513,7 +553,10 @@ pub(crate) fn apply(
         AgentKind::Assistant => {
             if let Some(t) = &msg.text {
                 text_mode.merge(stream_buf, t, msg.partial);
-                if !msg.partial {
+                if !msg.partial
+                    && (!matches!(text_mode, AssistantTextMode::AppendDelta)
+                        || !stream_buf.is_empty())
+                {
                     // `partial=false` 是该段的权威终止行:定稿当前段、清 buf 起下一段。
                     // claude/codex 各 assistant 块均 partial=false → 每块自成一段(buf 始终空进空出)。
                     accumulated_assistant.push(std::mem::take(stream_buf));
@@ -1759,6 +1802,163 @@ mod tests {
             )
             .unwrap();
         assert!(out.session_id.is_some(), "应捕获 session_id");
+        assert!(
+            got.to_lowercase().contains("pong"),
+            "回复含 pong, 实得: {got}"
+        );
+    }
+
+    struct ScriptedExecutor {
+        script: &'static str,
+    }
+
+    impl Executor for ScriptedExecutor {
+        fn spawn(&self, spec: &SpawnSpec) -> anyhow::Result<std::process::Child> {
+            let mut stub = spec.clone();
+            stub.program = "/bin/sh".into();
+            stub.args = vec!["-c".into(), self.script.into()];
+            LocalExecutor.spawn(&stub)
+        }
+
+        fn read_file_tail(
+            &self,
+            path: &std::path::Path,
+            from_byte: u64,
+        ) -> anyhow::Result<Vec<u8>> {
+            LocalExecutor.read_file_tail(path, from_byte)
+        }
+
+        fn tmux(&self, args: &[&str]) -> anyhow::Result<String> {
+            LocalExecutor.tmux(args)
+        }
+    }
+
+    #[test]
+    fn agy_append_delta_preserves_repeated_short_deltas_and_tool_segments() {
+        // 经 run_turn_with_hooks(CliDriver::Agy, ...) 走生产接线,同时锁定 AssistantTextMode::for_driver(Agy)。
+        // 连续相同短 token ("a", "a", "a") 绝不能被 MixedSnapshots 的 merge_segment 误判重发吞掉。
+        let script = r#"
+printf '%s\n' '{"event":"init","conversation_id":"agy-sid-1","init":{"model":"gemini-4-neon-high"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"a"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"a"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"a"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"echo ok"}}}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","output":"ok\n"}}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"done"}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-sid-1","status":"SUCCESS","response":"","usage":{"input_tokens":500,"output_tokens":12,"cache_read_tokens":300}}}'
+"#;
+        let mut sub = Subprocess::new(ScriptedExecutor { script });
+        let mut streams = Vec::new();
+        let mut tools = Vec::new();
+        let mut seen_sid = None;
+        let mut final_msg = None;
+        let mut seen_usage = None;
+        let out = sub
+            .run_turn_with_hooks(
+                CliDriver::Agy,
+                "ping",
+                &TurnCtx::default(),
+                &mut |m| final_msg = Some(m.to_string()),
+                &mut |s| streams.push(s.to_string()),
+                &mut |t| tools.push(t.to_string()),
+                &mut |ev| {
+                    if let Some(u) = &ev.usage {
+                        seen_usage = Some(u.clone());
+                    }
+                },
+                &mut |_| {},
+                &mut |sid| seen_sid = Some(sid.to_string()),
+            )
+            .unwrap();
+        assert_eq!(seen_sid.as_deref(), Some("agy-sid-1"));
+        assert_eq!(out.session_id.as_deref(), Some("agy-sid-1"));
+        assert_eq!(tools, vec!["run_command"]);
+        assert_eq!(streams, vec!["a", "aa", "aaa", "aaa\n\ndone"]);
+        // result.response 为空串时必须保留已流式累积的 last_assistant,不得抹空。
+        assert_eq!(out.reply.as_deref(), Some("aaa\n\ndone"));
+        assert_eq!(final_msg.as_deref(), Some("aaa\n\ndone"));
+        let usage = seen_usage.expect("usage 透传");
+        assert_eq!(usage.input_tokens, 500);
+        assert_eq!(usage.output_tokens, 12);
+        assert_eq!(usage.cache_read, 300);
+    }
+
+    #[test]
+    fn agy_whitespace_only_success_result_preserves_streamed_reply() {
+        let script = r#"
+printf '%s\n' '{"event":"init","conversation_id":"agy-sid-ws","init":{"model":"gemini-4-neon-high"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"streamed "}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"body"}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-sid-ws","status":"SUCCESS","response":"  \n\t  "}}'
+"#;
+        let mut sub = Subprocess::new(ScriptedExecutor { script });
+        let mut final_msg = None;
+        let out = sub
+            .run_turn_with_hooks(
+                CliDriver::Agy,
+                "ping",
+                &TurnCtx::default(),
+                &mut |m| final_msg = Some(m.to_string()),
+                &mut |_| {},
+                &mut |_| {},
+                &mut |_| {},
+                &mut |_| {},
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(out.reply.as_deref(), Some("streamed body"));
+        assert_eq!(final_msg.as_deref(), Some("streamed body"));
+    }
+
+    #[test]
+    fn agy_error_result_sets_api_error() {
+        let mut sub = Subprocess::new(LocalExecutor);
+        let script = r#"
+printf '%s\n' '{"event":"init","conversation_id":"agy-err-1"}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-err-1","status":"ERROR","error":"Unknown model: bad-model","response":""}}'
+"#;
+        let spec = SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            work_dir: None,
+            stdin_null: true,
+            env: vec![],
+            own_process_group: true,
+        };
+        let out = sub
+            .drive_with_mode(
+                spec,
+                AssistantTextMode::AppendDelta,
+                &|l| CliDriver::Agy.parse_headless_line(l),
+                &mut |_| {},
+                &mut |_| {},
+                &mut |_| {},
+                &mut |_| {},
+                &mut |_| {},
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(out.api_error.as_deref(), Some("Unknown model: bad-model"));
+    }
+
+    #[test]
+    #[ignore = "需要本机已安装并登录 agy (Antigravity CLI), 会发起真实 API 请求"]
+    fn real_agy_pong() {
+        let mut sub = Subprocess::new(LocalExecutor);
+        let ctx = TurnCtx::default();
+        let mut got = String::new();
+        let out = sub
+            .run_turn(
+                CliDriver::Agy,
+                "reply with exactly the single word: pong",
+                &ctx,
+                &mut |body| got = body.to_string(),
+                &mut |_a| {},
+                &mut |_t| {},
+                &mut |_e| {},
+            )
+            .unwrap();
+        assert!(out.session_id.is_some(), "应捕获 conversation_id");
         assert!(
             got.to_lowercase().contains("pong"),
             "回复含 pong, 实得: {got}"

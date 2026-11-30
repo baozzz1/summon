@@ -10,6 +10,10 @@
 发版时把条目移到新的版本节，写明版本号和日期，再保留空的「未发布」节；发版步骤见 CLAUDE.md。
 每条说明用户能做什么或哪个问题得到修复；有配置开关、默认值变化、兼容限制时一并写明。 -->
 
+### 新增
+
+- 支持 Google Antigravity CLI（`agy`）作为 agent 后端：在 `agent.yaml` 中设置 `runtime.cli: agy`（兼容别名 `antigravity`），通过无头 `agy -p --output-format stream-json --dangerously-skip-permissions`（`CliSession`）运行，支持 `--conversation <id>` 原生会话续接、`--model` 与 `--effort`（`low/medium/high/xhigh/max`）独立切换、纯增量流式输出与工具步骤投影、轮内打断续跑、`agy models` 后台模型目录刷新、`tools.agy` 路径配置与 `summon doctor` / `summon onboard` / `summon bind` / `summon agents add` 接入。
+
 ## 0.7.6 · 2026-11-26
 
 ### 新增

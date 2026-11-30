@@ -1406,6 +1406,7 @@ pub const FIELDS: &[FieldDecl] = &[
     tool("tools.codex", "codex"),
     tool("tools.traex", "traex"),
     tool("tools.cursor_agent", "cursor-agent"),
+    tool("tools.agy", "agy"),
     tool("tools.git", "git"),
     tool("tools.ssh", "ssh"),
     tool("tools.npx", "npx"),
@@ -1601,6 +1602,7 @@ pub const FIELDS: &[FieldDecl] = &[
         ("codex", "Codex"),
         ("cursor", "Cursor"),
         ("traex", "traex"),
+        ("agy", "Antigravity"),
     ]),
     FieldDecl::new(
         "runtime.capture",

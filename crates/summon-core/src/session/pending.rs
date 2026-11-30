@@ -165,7 +165,7 @@ pub fn resume_decision(cli: CliDriver, has_session_id: bool) -> ResumeDecision {
                 ResumeDecision::Drop
             }
         }
-        CliDriver::Cursor => {
+        CliDriver::Cursor | CliDriver::Agy => {
             if has_session_id {
                 ResumeDecision::CursorResume
             } else {
@@ -316,5 +316,18 @@ mod tests {
             resume_decision(CliDriver::Claude, true),
             ResumeDecision::Drop
         );
+    }
+
+    #[test]
+    fn agy_matches_cli_session_resume_and_cold_start_semantics() {
+        let with_sid = resume_decision(CliDriver::Agy, true);
+        assert_eq!(with_sid, ResumeDecision::CursorResume);
+        assert!(with_sid.is_resume());
+        assert!(with_sid.restates_original());
+
+        let without_sid = resume_decision(CliDriver::Agy, false);
+        assert_eq!(without_sid, ResumeDecision::CursorColdStart);
+        assert!(!without_sid.is_resume());
+        assert!(without_sid.restates_original());
     }
 }

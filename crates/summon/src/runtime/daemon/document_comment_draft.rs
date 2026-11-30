@@ -80,18 +80,50 @@ pub(crate) fn backend_env(agent: &Agent, driver: CliDriver) -> Vec<(String, Stri
             continue;
         }
         let foreign = match driver {
-            CliDriver::Claude => ["OPENAI_", "CODEX_", "CURSOR_", "TRAE_"]
+            CliDriver::Claude => ["OPENAI_", "CODEX_", "CURSOR_", "TRAE_", "GEMINI_", "AGY_"]
                 .iter()
                 .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Codex => ["ANTHROPIC_", "CLAUDE_", "CURSOR_", "TRAE_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Traex => ["ANTHROPIC_", "CLAUDE_", "CURSOR_", "CODEX_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Cursor => ["ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "TRAE_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
+            CliDriver::Codex => [
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "CURSOR_",
+                "TRAE_",
+                "GEMINI_",
+                "AGY_",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix)),
+            CliDriver::Traex => [
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "CURSOR_",
+                "CODEX_",
+                "GEMINI_",
+                "AGY_",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix)),
+            CliDriver::Cursor => [
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "OPENAI_",
+                "CODEX_",
+                "TRAE_",
+                "GEMINI_",
+                "AGY_",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix)),
+            CliDriver::Agy => [
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "OPENAI_",
+                "CODEX_",
+                "CURSOR_",
+                "TRAE_",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix)),
             CliDriver::Other => true,
         };
         if !foreign {
@@ -218,6 +250,10 @@ fn generate_for_backend(
     anyhow::ensure!(
         driver != CliDriver::Cursor,
         summon_i18n::format!("r94aea73818")
+    );
+    anyhow::ensure!(
+        driver != CliDriver::Agy,
+        summon_i18n::format!("agy.comment_draft_unsupported")
     );
     let temp = tempfile::tempdir()?;
     let reader_agent = agent.clone();
@@ -1152,6 +1188,76 @@ printf '{"id":%s,"result":{"config":{"mcp_servers":%s}}}\n' "$id" "$servers" ;;
             r#"{"type":"result","subtype":"success","is_error":false,"result":" "}"#,
         ] {
             assert!(completed_text(raw).is_err());
+        }
+    }
+
+    #[test]
+    fn agy_refuses_drafting_before_any_backend_process() {
+        let bin = tempfile::tempdir().unwrap();
+        let script = bin.path().join("backend.sh");
+        crate::test_support::write_test_executable(
+            &script,
+            "#!/bin/sh\nprintf called > \"${0%/*}/called\"\nexit 1\n",
+        );
+        let (agent, dir) = configured_agent("agy", &script);
+        let record = record(&agent, dir.path());
+        let error = generate(&agent, &record, &AtomicBool::new(false)).unwrap_err();
+        assert!(error.to_string().contains("无法可靠限制工具与 hooks"));
+        assert!(!bin.path().join("called").exists());
+    }
+
+    #[test]
+    fn agy_backend_env_isolates_foreign_credentials_bidirectionally() {
+        let tmp = tempfile::tempdir().unwrap();
+        let yaml = r#"
+name: iso-test
+status: active
+runtime:
+  cli: agy
+  env:
+    GEMINI_API_KEY: "gem-secret"
+    AGY_ADC_AUTH: "1"
+    ANTHROPIC_AUTH_TOKEN: "claude-secret"
+    OPENAI_API_KEY: "codex-secret"
+    CURSOR_API_KEY: "cursor-secret"
+    TRAE_TOKEN: "trae-secret"
+"#;
+        let mut agent: Agent = serde_yaml::from_str(yaml).unwrap();
+        agent.dir = tmp.path().to_path_buf();
+
+        let agy_env = backend_env(&agent, CliDriver::Agy);
+        assert!(agy_env
+            .iter()
+            .any(|(k, v)| k == "GEMINI_API_KEY" && v == "gem-secret"));
+        assert!(agy_env.iter().any(|(k, v)| k == "AGY_ADC_AUTH" && v == "1"));
+        for foreign in [
+            "ANTHROPIC_AUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "CURSOR_API_KEY",
+            "TRAE_TOKEN",
+        ] {
+            assert!(
+                !agy_env.iter().any(|(k, _)| k == foreign),
+                "driver=Agy 不应继承外部凭据键 {foreign}"
+            );
+        }
+
+        for other in [
+            CliDriver::Claude,
+            CliDriver::Codex,
+            CliDriver::Traex,
+            CliDriver::Cursor,
+        ] {
+            let env = backend_env(&agent, other);
+            let leaked: Vec<&str> = env
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .filter(|k| k.starts_with("GEMINI_") || k.starts_with("AGY_"))
+                .collect();
+            assert!(
+                leaked.is_empty(),
+                "driver={other:?} 不应继承 GEMINI_/AGY_ 键: {leaked:?}"
+            );
         }
     }
 }

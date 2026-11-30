@@ -61,7 +61,7 @@ impl ForkRefusal {
 pub fn provider_can_fork(driver: CliDriver) -> bool {
     match driver {
         CliDriver::Claude | CliDriver::Codex | CliDriver::Traex => true,
-        CliDriver::Cursor | CliDriver::Other => false,
+        CliDriver::Cursor | CliDriver::Agy | CliDriver::Other => false,
     }
 }
 
@@ -215,6 +215,7 @@ fn driver_name(driver: CliDriver) -> &'static str {
     match driver {
         CliDriver::Claude => "claude",
         CliDriver::Cursor => "cursor",
+        CliDriver::Agy => "agy",
         CliDriver::Codex => "codex",
         CliDriver::Traex => "traex",
         CliDriver::Other => summon_i18n::text!("rba5582ede4"),

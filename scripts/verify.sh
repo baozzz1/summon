@@ -68,5 +68,6 @@ cat <<'EOF'
   cargo test -p summon -- --ignored real_claude
   cargo test -p summon -- --ignored real_cursor
   cargo test -p summon -- --ignored real_codex
+  cargo test -p summon -- --ignored real_agy
   cargo test -p summon -- --ignored claude_transient_worker_runs_and_tears_down_session
 EOF

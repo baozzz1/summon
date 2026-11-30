@@ -161,6 +161,7 @@ pub(crate) fn plan(primary: Option<&PrimaryAgent>, req: Request) -> Plan {
     if let Err(why) = core::support(CliDriver::from_kind(cli)) {
         return Plan::Unsupported(with_language(lang, || match why {
             Unsupported::Cursor => summon_i18n::format!("r3d73b2606b"),
+            Unsupported::Agy => summon_i18n::format!("agy.insights_unsupported"),
             Unsupported::UnknownCli => summon_i18n::format!("r8e5390eaee"),
         }));
     }

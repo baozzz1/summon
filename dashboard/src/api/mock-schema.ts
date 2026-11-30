@@ -84,6 +84,7 @@ export const BUILTIN: Record<string, unknown> = {
   "tools.codex": "",
   "tools.traex": "",
   "tools.cursor_agent": "",
+  "tools.agy": "",
   "tools.git": "",
   "tools.ssh": "",
   "tools.npx": "",

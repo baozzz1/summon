@@ -673,7 +673,7 @@ impl QuotaBucket {
                 Some(Self::Codex)
             }
             summon_core::driver::CliDriver::Cursor => Some(Self::Cursor),
-            summon_core::driver::CliDriver::Other => None,
+            summon_core::driver::CliDriver::Agy | summon_core::driver::CliDriver::Other => None,
         }
     }
 

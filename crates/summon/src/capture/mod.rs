@@ -27,7 +27,7 @@ pub use rpc::{RpcTurnSpec, TurnStopper};
 // record/replay 框架起一次性子进程的执行器 —— 那两条路与飞书轮的捕获分流无关。
 pub use subprocess::Subprocess;
 // codex reasoning 摘要注入值解析(chat 热路径 chat_thread.rs / run.rs 共用同一 IO 半)。
-pub(crate) use subprocess::codex_reasoning_summary_arg;
+pub(crate) use subprocess::{codex_reasoning_summary_arg, AssistantTextMode};
 pub use transcript::{SubagentTail, Transcript};
 // 冷启 seed 等待复用转录 tail(`session.rs::cold_seed_wait` 调用,取代抓屏看门狗)。
 pub(crate) use transcript::{

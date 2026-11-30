@@ -1,0 +1,8 @@
+{"event":"init","conversation_id":"agy-conv-002","init":{"cwd":"/tmp/ws","tools":["run_command","view_file"],"permission_mode":"dangerously-skip-permissions","model":"gemini-4-neon-high"}}
+{"event":"step_update","step_update":{"conversation_id":"agy-conv-002","step_index":0,"state":"DONE","step_type":"user_input","duration_seconds":0.0}}
+{"event":"step_update","step_update":{"conversation_id":"agy-conv-002","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Checking files"}}
+{"event":"step_update","step_update":{"conversation_id":"agy-conv-002","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls -la"}}}}
+{"event":"step_update","step_update":{"conversation_id":"agy-conv-002","step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.08,"tool_info":{"name":"run_command","parameters":{"CommandLine":"ls -la"},"output":"README.md\n"}}}
+{"event":"step_update","step_update":{"conversation_id":"agy-conv-002","step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"Found README.md"}}
+{"event":"step_update","step_update":{"conversation_id":"agy-conv-002","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"."}}
+{"event":"result","result":{"conversation_id":"agy-conv-002","status":"SUCCESS","response":"Found README.md.","duration_seconds":1.2,"num_turns":2,"usage":{"input_tokens":2400,"output_tokens":45,"thinking_tokens":20,"cache_read_tokens":1500,"total_tokens":2445}}}

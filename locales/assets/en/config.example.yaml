@@ -51,6 +51,7 @@
 #   claude: ~/.local/bin/claude
 #   codex: ~/.local/bin/codex
 #   cursor_agent: ~/.local/bin/cursor-agent
+#   agy: /opt/homebrew/bin/agy
 #   git: /usr/bin/git
 #   ssh: /usr/bin/ssh
 #

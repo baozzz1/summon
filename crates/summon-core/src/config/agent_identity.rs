@@ -27,9 +27,19 @@ pub fn is_runtime_owned_env_key(key: &str) -> bool {
     key.starts_with("SUMMON_") || is_feishu_identity_key(key)
 }
 
+/// 判断配置在 `feishu.app_id_env` / `feishu.app_secret_env` 中的别名是否允许注入子进程。
+/// 拒绝 `SUMMON_*`、`PATH` 以及与规范飞书键重名的别名，防止凭据别名覆盖会话身份或 `PATH`。
+fn is_safe_feishu_alias(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with("SUMMON_")
+        && name != "PATH"
+        && name != FEISHU_CANONICAL_ID
+        && name != FEISHU_CANONICAL_SECRET
+}
+
 /// 本 agent 子进程要**注入**的飞书身份环境:规范名 + 它自己的 alias 名,值取本 agent 自己的凭据。
 /// 值为 `None`(未配/缺凭据)的项跳过——隔离后宁可「没有飞书身份」(fail-closed)也不给错的。
-/// alias 名与规范名重名时(理论上不会)不重复加。规范名在前,便于下游优先命中。
+/// alias 名与规范名重名或落入 `SUMMON_*` / `PATH` 保留键时跳过。规范名在前,便于下游优先命中。
 pub fn feishu_self_inject(
     id_env_name: Option<&str>,
     id_val: Option<&str>,
@@ -40,7 +50,7 @@ pub fn feishu_self_inject(
     if let Some(v) = id_val {
         out.push((FEISHU_CANONICAL_ID.to_string(), v.to_string()));
         if let Some(n) = id_env_name {
-            if n != FEISHU_CANONICAL_ID {
+            if is_safe_feishu_alias(n) {
                 out.push((n.to_string(), v.to_string()));
             }
         }
@@ -48,7 +58,7 @@ pub fn feishu_self_inject(
     if let Some(v) = secret_val {
         out.push((FEISHU_CANONICAL_SECRET.to_string(), v.to_string()));
         if let Some(n) = secret_env_name {
-            if n != FEISHU_CANONICAL_SECRET {
+            if is_safe_feishu_alias(n) && id_env_name != Some(n) {
                 out.push((n.to_string(), v.to_string()));
             }
         }
@@ -140,6 +150,42 @@ mod tests {
     fn self_inject_no_dup_when_name_is_canonical() {
         let got = feishu_self_inject(Some("FEISHU_APP_ID"), Some("v"), None, None);
         assert_eq!(got, vec![("FEISHU_APP_ID".to_string(), "v".to_string())]);
+    }
+
+    #[test]
+    fn self_inject_rejects_reserved_session_and_path_aliases() {
+        let got = feishu_self_inject(
+            Some("SUMMON_CHAT_ID"),
+            Some("cli_synth_id"),
+            Some("PATH"),
+            Some("sec_synth_secret"),
+        );
+        assert_eq!(
+            got,
+            vec![
+                ("FEISHU_APP_ID".to_string(), "cli_synth_id".to_string()),
+                (
+                    "FEISHU_APP_SECRET".to_string(),
+                    "sec_synth_secret".to_string(),
+                ),
+            ]
+        );
+        let cross = feishu_self_inject(
+            Some("FEISHU_APP_SECRET"),
+            Some("cli_synth_id"),
+            Some("FEISHU_APP_ID"),
+            Some("sec_synth_secret"),
+        );
+        assert_eq!(
+            cross,
+            vec![
+                ("FEISHU_APP_ID".to_string(), "cli_synth_id".to_string()),
+                (
+                    "FEISHU_APP_SECRET".to_string(),
+                    "sec_synth_secret".to_string(),
+                ),
+            ]
+        );
     }
 
     #[test]

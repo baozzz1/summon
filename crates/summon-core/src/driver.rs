@@ -1,3 +1,4 @@
+mod agy;
 mod bang;
 mod claude;
 mod codex;
@@ -29,6 +30,9 @@ pub enum CliDriver {
     /// 故全部分派复用 codex 模块;差异只有四点,收在本枚举:二进制名、家目录、配置文件名、
     /// rollout 子目录(见 `private_home` / `config_filename` / `sessions_subdir`)。
     Traex,
+    /// Google Antigravity CLI (`agy`):以无头 `agy -p --output-format stream-json`
+    /// (`CliSession`) 运行,按 `--conversation <id>` 续接原生会话。
+    Agy,
     Other,
 }
 
@@ -131,6 +135,7 @@ impl CliDriver {
             "codex" => CliDriver::Codex,
             // traecli 是安装脚本的别名入口,同认。
             "traex" | "traecli" => CliDriver::Traex,
+            "agy" | "antigravity" => CliDriver::Agy,
             _ => CliDriver::Other,
         }
     }
@@ -177,6 +182,7 @@ impl CliDriver {
             CliDriver::Cursor => cursor::default_cmd(),
             CliDriver::Codex => codex::default_cmd(),
             CliDriver::Traex => "traex",
+            CliDriver::Agy => agy::default_cmd(),
             CliDriver::Other => common::default_cmd(),
         }
     }
@@ -203,9 +209,11 @@ impl CliDriver {
         }
         match self {
             CliDriver::Claude if prefer_file => (true, prompt.to_string()),
-            CliDriver::Claude | CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex => {
-                (false, format!("{}\n\n{prompt}", primer.unwrap()))
-            }
+            CliDriver::Claude
+            | CliDriver::Cursor
+            | CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Agy => (false, format!("{}\n\n{prompt}", primer.unwrap())),
             CliDriver::Other => (false, prompt.to_string()),
         }
     }
@@ -244,6 +252,7 @@ impl CliDriver {
         match self {
             CliDriver::Claude => claude::captures(),
             CliDriver::Cursor => cursor::captures(),
+            CliDriver::Agy => agy::captures(),
             CliDriver::Codex | CliDriver::Traex | CliDriver::Other => common::captures(),
         }
     }
@@ -260,7 +269,7 @@ impl CliDriver {
         match self {
             CliDriver::Claude => IdAcquire::PreMintUuid,
             CliDriver::Cursor => IdAcquire::CreateChat,
-            CliDriver::Codex | CliDriver::Traex => IdAcquire::CaptureRollout,
+            CliDriver::Codex | CliDriver::Traex | CliDriver::Agy => IdAcquire::CaptureRollout,
             CliDriver::Other => IdAcquire::Unsupported,
         }
     }
@@ -282,6 +291,7 @@ impl CliDriver {
             CliDriver::Claude => claude::resume_cmd(base, id),
             CliDriver::Cursor => cursor::resume_cmd(base, id),
             CliDriver::Codex | CliDriver::Traex => codex::resume_cmd(base, id),
+            CliDriver::Agy => agy::resume_cmd(base, id),
             CliDriver::Other => base.to_string(),
         }
     }
@@ -291,7 +301,7 @@ impl CliDriver {
         match self {
             CliDriver::Claude => Some(claude::fresh_cmd_with_id(base, id)),
             CliDriver::Cursor => Some(cursor::fresh_cmd_with_id(base, id)),
-            CliDriver::Codex | CliDriver::Traex | CliDriver::Other => None,
+            CliDriver::Codex | CliDriver::Traex | CliDriver::Agy | CliDriver::Other => None,
         }
     }
 
@@ -303,7 +313,11 @@ impl CliDriver {
     pub fn fork_cmd_with_id(self, base: &str, parent: &str, new_id: &str) -> Option<String> {
         match self {
             CliDriver::Claude => Some(claude::fork_cmd_with_id(base, parent, new_id)),
-            CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex | CliDriver::Other => None,
+            CliDriver::Cursor
+            | CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Agy
+            | CliDriver::Other => None,
         }
     }
 
@@ -311,9 +325,11 @@ impl CliDriver {
     pub fn system_prompt_file_flag(self) -> Option<&'static str> {
         match self {
             CliDriver::Claude => claude::system_prompt_file_flag(),
-            CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex | CliDriver::Other => {
-                common::system_prompt_file_flag()
-            }
+            CliDriver::Cursor
+            | CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Agy
+            | CliDriver::Other => common::system_prompt_file_flag(),
         }
     }
 
@@ -321,9 +337,11 @@ impl CliDriver {
     pub fn model_flag(self) -> Option<&'static str> {
         match self {
             CliDriver::Cursor => cursor::model_flag(),
-            CliDriver::Claude | CliDriver::Codex | CliDriver::Traex | CliDriver::Other => {
-                common::supports_model()
-            }
+            CliDriver::Claude
+            | CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Agy
+            | CliDriver::Other => common::supports_model(),
         }
     }
 
@@ -352,6 +370,7 @@ impl CliDriver {
                 }
                 other => other,
             }),
+            CliDriver::Agy => agy::resolve_launch(model, effort),
             CliDriver::Other => common::resolve_launch(model, effort),
         }
     }
@@ -382,7 +401,11 @@ impl CliDriver {
     pub fn model_aliases(self) -> &'static [&'static str] {
         match self {
             CliDriver::Claude => claude::MODEL_ALIASES,
-            CliDriver::Codex | CliDriver::Traex | CliDriver::Cursor | CliDriver::Other => &[],
+            CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Cursor
+            | CliDriver::Agy
+            | CliDriver::Other => &[],
         }
     }
 
@@ -391,6 +414,7 @@ impl CliDriver {
         match self {
             CliDriver::Claude => claude::EFFORTS,
             CliDriver::Codex | CliDriver::Traex => codex::EFFORTS,
+            CliDriver::Agy => agy::EFFORTS,
             CliDriver::Cursor | CliDriver::Other => &[],
         }
     }
@@ -414,9 +438,11 @@ impl CliDriver {
     pub fn clear_input_before_send(self) -> bool {
         match self {
             CliDriver::Cursor => cursor::clear_input_before_send(),
-            CliDriver::Claude | CliDriver::Codex | CliDriver::Traex | CliDriver::Other => {
-                common::clear_input_before_send()
-            }
+            CliDriver::Claude
+            | CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Agy
+            | CliDriver::Other => common::clear_input_before_send(),
         }
     }
 
@@ -425,9 +451,11 @@ impl CliDriver {
     pub fn injects_by_paste(self) -> bool {
         match self {
             CliDriver::Claude => claude::injects_by_paste(),
-            CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex | CliDriver::Other => {
-                common::injects_by_paste()
-            }
+            CliDriver::Cursor
+            | CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Agy
+            | CliDriver::Other => common::injects_by_paste(),
         }
     }
 
@@ -442,6 +470,7 @@ impl CliDriver {
             | CliDriver::Cursor
             | CliDriver::Codex
             | CliDriver::Traex
+            | CliDriver::Agy
             | CliDriver::Other => common::interrupt_key(),
         }
     }
@@ -451,7 +480,11 @@ impl CliDriver {
     pub fn supports_headless_interrupt(self) -> bool {
         matches!(
             self,
-            CliDriver::Claude | CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex
+            CliDriver::Claude
+                | CliDriver::Cursor
+                | CliDriver::Codex
+                | CliDriver::Traex
+                | CliDriver::Agy
         )
     }
 
@@ -461,6 +494,7 @@ impl CliDriver {
             CliDriver::Claude => claude::interrupts_followup(),
             CliDriver::Cursor => cursor::interrupts_followup(),
             CliDriver::Codex | CliDriver::Traex => codex::interrupts_followup(),
+            CliDriver::Agy => agy::interrupts_followup(),
             CliDriver::Other => false,
         }
     }
@@ -473,9 +507,11 @@ impl CliDriver {
     pub fn startup_grace(self) -> std::time::Duration {
         match self {
             CliDriver::Cursor => cursor::startup_grace(),
-            CliDriver::Claude | CliDriver::Codex | CliDriver::Traex | CliDriver::Other => {
-                common::startup_grace()
-            }
+            CliDriver::Claude
+            | CliDriver::Codex
+            | CliDriver::Traex
+            | CliDriver::Agy
+            | CliDriver::Other => common::startup_grace(),
         }
     }
 
@@ -488,6 +524,7 @@ impl CliDriver {
         match self {
             CliDriver::Claude => Some(claude::headless_args(resume, sys_prompt_file)),
             CliDriver::Cursor => Some(cursor::headless_args(resume, sys_prompt_file)),
+            CliDriver::Agy => Some(agy::headless_args(resume, sys_prompt_file)),
             CliDriver::Codex | CliDriver::Traex | CliDriver::Other => None,
         }
     }
@@ -508,7 +545,7 @@ impl CliDriver {
     ) -> Option<(String, Vec<String>)> {
         let (model_args, _dropped) = self.resolve_launch_lenient(opts.model, opts.effort);
         match self {
-            CliDriver::Claude | CliDriver::Cursor => {
+            CliDriver::Claude | CliDriver::Cursor | CliDriver::Agy => {
                 let mut args = vec!["-p".to_string(), prompt.to_string()];
                 args.extend(self.headless_args(opts.resume, opts.sys_prompt_file)?);
                 args.extend(model_args);
@@ -546,6 +583,7 @@ impl CliDriver {
             CliDriver::Codex | CliDriver::Traex => {
                 crate::parse::stream_json::parse_codex_line(line)
             }
+            CliDriver::Agy => crate::parse::stream_json::parse_agy_line(line),
             CliDriver::Other => vec![],
         }
     }
@@ -1660,5 +1698,69 @@ Tip: You can start the Cursor CLI with `agent` (same as `cursor-agent`).\n\
         assert!(!scrubbed.contains("Auto-run"));
         assert!(!scrubbed.contains("Cursor Agent"));
         assert!(!scrubbed.contains("▄▄"));
+    }
+
+    #[test]
+    fn agy_driver_contract_flags_and_capabilities() {
+        assert_eq!(CliDriver::from_kind("agy"), CliDriver::Agy);
+        assert_eq!(CliDriver::from_kind("antigravity"), CliDriver::Agy);
+        assert_eq!(CliDriver::Agy.default_cmd(), "agy");
+        assert!(!CliDriver::Agy.captures());
+        assert!(CliDriver::Agy.auto_captures());
+        assert!(CliDriver::Agy.supports_resume());
+        assert!(CliDriver::Agy.supports_headless_interrupt());
+        assert_eq!(
+            CliDriver::Agy.legal_efforts(),
+            &["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            CliDriver::Agy.compact_spec(CaptureMode::CliSession),
+            CompactSpec::Unsupported
+        );
+        assert_eq!(
+            CliDriver::Agy.model_switch_spec(CaptureMode::CliSession),
+            ModelSwitchSpec::NextTurn
+        );
+        assert_eq!(
+            CliDriver::Agy.effort_switch_spec(CaptureMode::CliSession),
+            ModelSwitchSpec::NextTurn
+        );
+        assert_eq!(
+            CliDriver::Agy.compose_first_prompt(Some("PRIMER"), "hi", false, true),
+            (false, "PRIMER\n\nhi".to_string())
+        );
+        assert_eq!(
+            CliDriver::Agy.compose_first_prompt(Some("PRIMER"), "hi", true, true),
+            (false, "hi".to_string())
+        );
+
+        let (prog, args) = CliDriver::Agy
+            .headless_command(
+                "ping",
+                &LaunchOpts {
+                    resume: Some("conv-9"),
+                    model: Some("gemini-4-neon-high"),
+                    effort: Some("max"),
+                    ..LaunchOpts::default()
+                },
+            )
+            .expect("agy supports headless");
+        assert_eq!(prog, "agy");
+        assert_eq!(
+            args,
+            vec![
+                "-p",
+                "ping",
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+                "--conversation",
+                "conv-9",
+                "--model",
+                "gemini-4-neon-high",
+                "--effort",
+                "max",
+            ]
+        );
     }
 }

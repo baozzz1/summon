@@ -61,7 +61,7 @@ pub fn merge_followup(cli: CliDriver, t: &InterruptedTurn) -> String {
             summon_i18n::format!("rbb0979ac5c")
         }
         // cursor:CLI 不保留被打断那轮,必须把原 prompt(+ partial)重喂回去。
-        CliDriver::Cursor => {
+        CliDriver::Cursor | CliDriver::Agy => {
             let partial_note = if t.partial_reply.trim().is_empty() {
                 String::new()
             } else {
@@ -180,5 +180,14 @@ mod tests {
             merge_followup(CliDriver::Other, &turn("x", "y", &app)),
             "补充"
         );
+    }
+
+    #[test]
+    fn agy_restates_original_prompt_and_partial_like_cli_session() {
+        let app = vec!["改一下".to_string()];
+        let merged = merge_followup(CliDriver::Agy, &turn("原任务", "已写一半", &app));
+        assert!(merged.contains("原任务"));
+        assert!(merged.contains("已写一半"));
+        assert!(merged.contains("改一下"));
     }
 }

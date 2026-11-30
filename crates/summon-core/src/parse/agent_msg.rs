@@ -56,6 +56,8 @@ pub enum ContentStreamSource {
     CodexRpcSummaryDelta,
     /// `item/completed(reasoning).summary`：摘要的完成快照。
     CodexRpcSummaryCompleted,
+    /// `agy -p --output-format stream-json` 的 `step_update.text_delta` 纯增量片段。
+    AgyStreamDelta,
 }
 
 impl ContentStreamSource {
@@ -65,6 +67,7 @@ impl ContentStreamSource {
             Self::CodexRpcCompleted => "codex_rpc_completed",
             Self::CodexRpcSummaryDelta => "codex_rpc_summary_delta",
             Self::CodexRpcSummaryCompleted => "codex_rpc_summary_completed",
+            Self::AgyStreamDelta => "agy_stream_delta",
         }
     }
 

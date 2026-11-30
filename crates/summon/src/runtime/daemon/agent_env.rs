@@ -351,6 +351,12 @@ pub(crate) fn expand_env_value(
 /// 从而整个 `~/.summon` 仓可以安全推到远端备份。所有注入 agent 进程的地方都应
 /// 走本函数,不要直接用 `Agent::extra_env()`(那是未展开的原始配置)。
 pub fn resolve_extra_env(agent: &Agent) -> Vec<(String, String)> {
+    let has_required_services = !agent.required_services().is_empty();
+    let extra_env = agent.extra_env();
+    if !has_required_services && extra_env.is_empty() {
+        return Vec::new();
+    }
+
     let envfile = env_from_file(&agent.dir.join(".env"));
     let mut merged: Vec<(String, String)> = Vec::new();
     let upsert = |list: &mut Vec<(String, String)>, key: String, val: String| {
@@ -361,20 +367,31 @@ pub fn resolve_extra_env(agent: &Agent) -> Vec<(String, String)> {
         }
     };
 
+    let global_cfg_res = agent.load_global_config();
+    let mut agents_dirs: Vec<&std::path::Path> = Vec::new();
+    let mut registry_complete = true;
+    match global_cfg_res.as_ref() {
+        Ok(cfg) => agents_dirs.push(cfg.agents_dir.as_path()),
+        Err(_) => registry_complete = false,
+    }
+    match agent.dir.parent() {
+        Some(parent) => agents_dirs.push(parent),
+        None => registry_complete = false,
+    }
+    let identity_scan =
+        crate::runtime::services::scan_blocked_identity_keys_for_agents_dirs(&agents_dirs);
+    let registered_identity_keys = identity_scan.keys;
+    let allow_daemon_env_fallback = registry_complete && identity_scan.complete;
+
     // 前置依赖服务的 `agent_env`（按 `runtime.requires` 顺序合并，优先级低于本 agent 的 `runtime.env`）。
-    if !agent.required_services().is_empty() {
+    if has_required_services {
         let cfg_path = agent.effective_global_config_path();
         let global_env = crate::runtime::services::global_dotenv(cfg_path.as_deref());
-        match agent.load_global_config() {
+        match global_cfg_res {
             Ok(cfg) => {
-                let mut agents_dirs: Vec<&std::path::Path> = vec![cfg.agents_dir.as_path()];
-                if let Some(parent) = agent.dir.parent() {
-                    agents_dirs.push(parent);
-                }
-                let registered_identity_keys =
-                    crate::runtime::services::blocked_identity_keys_for_agents_dirs(&agents_dirs);
                 // 共享服务 agent_env 的 `${VAR}` 展开禁止引用任何 runtime/飞书凭据键（含兄弟 agent
                 // 自定义名称的 `app_id_env`/`app_secret_env`），防止凭据被换名注入。
+                // 若凭据登记表扫描不完整，则停止回退到全局/daemon 环境读取未经确认归属的键。
                 let service_lookup = |name: &str| -> Option<String> {
                     if summon_core::agent_identity::is_runtime_owned_env_key(name)
                         || registered_identity_keys.contains(name)
@@ -385,8 +402,19 @@ pub fn resolve_extra_env(agent: &Agent) -> Vec<(String, String)> {
                         .get(name)
                         .filter(|v| !v.is_empty())
                         .cloned()
-                        .or_else(|| global_env.get(name).filter(|v| !v.is_empty()).cloned())
-                        .or_else(|| std::env::var(name).ok().filter(|v| !v.is_empty()))
+                        .or_else(|| {
+                            allow_daemon_env_fallback
+                                .then(|| {
+                                    global_env
+                                        .get(name)
+                                        .filter(|v| !v.is_empty())
+                                        .cloned()
+                                        .or_else(|| {
+                                            std::env::var(name).ok().filter(|v| !v.is_empty())
+                                        })
+                                })
+                                .flatten()
+                        })
                 };
                 let mut seen = std::collections::HashSet::new();
                 for raw_svc in agent.required_services() {
@@ -435,14 +463,37 @@ pub fn resolve_extra_env(agent: &Agent) -> Vec<(String, String)> {
         }
     }
 
+    // `runtime.env` 的 `${VAR}` 展开禁止引用任何飞书凭据键（含在册兄弟 agent 自定义
+    // `app_id_env`/`app_secret_env`）及运行时会话身份三键，防止 daemon 持有其他 agent
+    // 凭据时被换名注入子进程；本 agent 自己的飞书凭据由 `agent_identity_env` 单独注入。
     let lookup = |name: &str| -> Option<String> {
+        if summon_core::agent_identity::is_feishu_identity_key(name)
+            || registered_identity_keys.contains(name)
+            || is_runtime_identity_env(name)
+        {
+            return None;
+        }
         envfile
             .get(name)
             .filter(|v| !v.is_empty())
             .cloned()
-            .or_else(|| std::env::var(name).ok().filter(|v| !v.is_empty()))
+            .or_else(|| {
+                allow_daemon_env_fallback
+                    .then(|| std::env::var(name).ok().filter(|v| !v.is_empty()))
+                    .flatten()
+            })
     };
-    for (k, raw) in agent.extra_env() {
+    for (k, raw) in extra_env {
+        if summon_core::agent_identity::is_feishu_identity_key(&k)
+            || registered_identity_keys.contains(&k)
+        {
+            log(&summon_i18n::format!(
+                "agent_env.skip_reserved_key",
+                agent = agent.name,
+                key = k
+            ));
+            continue;
+        }
         match expand_env_value(&raw, &lookup) {
             Some(v) => upsert(&mut merged, k, v),
             None => {
@@ -752,10 +803,19 @@ pub fn build_alias_name_map() -> HashMap<String, String> {
 /// 每个 agent 子进程(无头 / tmux)起前都要叠加它,配合 spawn 的 `FEISHU_*` 清理,保证进程里只有
 /// 自己的凭据、绝不串到兄弟身份。缺凭据则空(fail-closed)。
 ///
-/// 同时叠加 lark-cli 身份隔离(见 `agent_lark_cli_env`):lark-cli 不读 `FEISHU_APP_ID` 环境变量、
+/// 同时叠加 lark-cli 身份隔离(见 `agent_lark_cli_env_for_path`):lark-cli 不读 `FEISHU_APP_ID` 环境变量、
 /// 只读自己的 `~/.lark-cli/config.json`,故需为每个 agent 备一个 app_id 对得上的 profile + wrapper
 /// 脚本、把 wrapper 目录前置 PATH,让 agent 会话里的 `lark-cli` 自动 pin 到它自己的 app 身份。
 pub fn agent_identity_env(agent: &Agent) -> Vec<(String, String)> {
+    agent_identity_env_for_base(agent, None)
+}
+
+/// 同 `agent_identity_env`，但按子进程有效 `base_path`（若 `runtime.env` 或前置服务配置了
+/// 自定义 `PATH`）判断 `lark-cli` 是否可达，并在 wrapper 落盘失败时 fail-closed 关闭该通路。
+pub fn agent_identity_env_for_base(
+    agent: &Agent,
+    base_path: Option<&str>,
+) -> Vec<(String, String)> {
     let (id, sec) = resolve_creds(agent);
     let f = agent.feishu.as_ref();
     let mut env = summon_core::config::agent_identity::feishu_self_inject(
@@ -765,8 +825,75 @@ pub fn agent_identity_env(agent: &Agent) -> Vec<(String, String)> {
         sec.as_deref(),
     );
     // lark-cli 身份隔离:内部 fail-closed(对不上账就禁掉 lark-cli),但不阻断本轮会话。
-    env.extend(agent_lark_cli_env(agent));
+    env.extend(agent_lark_cli_env_for_path(agent, base_path));
     env
+}
+
+/// 将 `agent_identity_env` 叠加到已合成的基础环境 `base` 之上:
+/// - 先无条件净化 `base` 中的所有 `PATH` 条目，剔除任何外来 `lark-cli-wrappers` 目录
+///   （即使 `identity` 未产出 `PATH`，也不允许保留兄弟 wrapper 目录）；
+/// - 身份凭据键覆盖 `base` 中同名键并去重，但绝不允许覆盖 `SUMMON_*` 运行时会话身份键;
+/// - 若 `identity` 含 wrapper 前置 `PATH`，保留 `base` 中已净化的用户工具目录并把本 agent 的
+///   lark-cli wrapper 目录固定在最终 `PATH` 首位；
+/// - 若 `identity` 含 fail-closed 净化后的 `PATH`（非 wrapper 前置），直接覆盖 `base` 的
+///   `PATH`，避免刚剔除的 `lark-cli` 目录被重新拼回。
+pub fn merge_identity_env(
+    mut base: Vec<(String, String)>,
+    identity: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    for (bk, bv) in &mut base {
+        if bk == "PATH" {
+            let sanitized =
+                crate::setup::env::path_without_lark_cli_wrappers(std::ffi::OsStr::new(bv));
+            let kept: Vec<PathBuf> = std::env::split_paths(&sanitized)
+                .filter(|dir| {
+                    let s = dir.to_string_lossy();
+                    !s.is_empty() && !is_lark_cli_wrapper_path(&s)
+                })
+                .collect();
+            *bv = std::env::join_paths(kept)
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+    }
+    for (k, v) in identity {
+        if k == "PATH" {
+            let mut configured_path: Option<String> = None;
+            base.retain(|(bk, bv)| {
+                if bk == "PATH" {
+                    configured_path = Some(bv.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            let first_seg = v.split(':').next().unwrap_or("");
+            let merged_path = if !first_seg.is_empty() && is_lark_cli_wrapper_path(first_seg) {
+                match configured_path.as_deref() {
+                    Some(cfg_path) if !cfg_path.trim().is_empty() => {
+                        let mut parts = vec![first_seg];
+                        for seg in cfg_path.split(':') {
+                            if !seg.is_empty() && seg != first_seg && !is_lark_cli_wrapper_path(seg)
+                            {
+                                parts.push(seg);
+                            }
+                        }
+                        parts.join(":")
+                    }
+                    _ => v,
+                }
+            } else {
+                v
+            };
+            base.push(("PATH".to_string(), merged_path));
+        } else if k.starts_with("SUMMON_") {
+            continue;
+        } else {
+            base.retain(|(bk, _)| bk != &k);
+            base.push((k, v));
+        }
+    }
+    base
 }
 
 /// lark-cli 身份隔离:为 agent 备好一个「app_id 与它自己凭据逐字符一致」的 profile + wrapper 脚本,
@@ -781,13 +908,15 @@ pub fn agent_identity_env(agent: &Agent) -> Vec<(String, String)> {
 ///
 /// 返回要注入的环境变量(目前只有 PATH 前置)。只有两种情况完全不介入:agent 没有自己的飞书凭据
 /// (没有可 pin 的身份),或本机根本没装 lark-cli(无从串身份)。
-pub fn agent_lark_cli_env(agent: &Agent) -> Vec<(String, String)> {
+/// 按子进程有效搜索 `PATH` 执行 lark-cli 身份隔离：
+/// - 若 `base_path` 非空，按 `base_path` 探测 `lark-cli`（覆盖仅在 agent 配置工具目录中出现的情形）；
+/// - 若 wrapper 写盘失败，fail-closed 从有效 `PATH` 中剔除包含可执行 `lark-cli` 的目录，
+///   阻断回落到全局默认 profile 的通路。
+pub fn agent_lark_cli_env_for_path(
+    agent: &Agent,
+    base_path: Option<&str>,
+) -> Vec<(String, String)> {
     let Some(alias) = agent_alias(agent) else {
-        return Vec::new();
-    };
-    // lark-cli 没装:既没有可串的身份,也写不出 wrapper —— wrapper 只能 exec 裸名 `lark-cli`,
-    // 而 wrapper 目录就在 PATH 最前,会解析回自己变成无限 exec。
-    let Some(real_lark_cli) = which_lark_cli() else {
         return Vec::new();
     };
     // 非受管 agent(单测用 tmp 目录伪造的那种)不该在真实 home 下落 wrapper,也没有真身份要隔离。
@@ -796,6 +925,16 @@ pub fn agent_lark_cli_env(agent: &Agent) -> Vec<(String, String)> {
     }
     // 没配飞书凭据的 agent 没有"自己的"身份可 pin,维持现状不介入。
     let (Some(app_id), Some(app_secret)) = resolve_creds(agent) else {
+        return Vec::new();
+    };
+    let effective_path_os = match base_path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => std::ffi::OsString::from(p),
+        None => std::env::var_os("PATH").unwrap_or_default(),
+    };
+    let sanitized_path = crate::setup::env::path_without_lark_cli_wrappers(&effective_path_os);
+    // lark-cli 没装:既没有可串的身份,也写不出 wrapper —— wrapper 只能 exec 裸名 `lark-cli`,
+    // 而 wrapper 目录就在 PATH 最前,会解析回自己变成无限 exec。
+    let Some(real_lark_cli) = which_lark_cli_in_sanitized(&sanitized_path) else {
         return Vec::new();
     };
     // ① 对账 + 修复,拿到该 pin 的 profile 名
@@ -817,15 +956,20 @@ pub fn agent_lark_cli_env(agent: &Agent) -> Vec<(String, String)> {
     let wrapper_dir = match write_lark_cli_wrapper(&alias, &wrapper) {
         Ok(dir) => dir,
         Err(e) => {
-            // 落盘失败就无法施加隔离。这里只能放弃 PATH 前置(下游会回落到全局 profile),
-            // 故必须留下明确日志,而不是静默。
+            // fail-closed：落盘失败无法安装固定身份或拒绝执行的 wrapper，
+            // 从子进程有效 PATH 中剔除包含 lark-cli 的目录，防止回落到全局默认 profile。
             log(&summon_i18n::format!("r63627414a0"));
-            return Vec::new();
+            let stripped = strip_lark_cli_dirs_from_path(&sanitized_path, &real_lark_cli);
+            return vec![("PATH".to_string(), stripped)];
         }
     };
-    // ③ 把 wrapper 目录前置到 PATH(daemon 当前 PATH;agent 子进程会从 essential_system_env 继承)
-    let current_path = std::env::var("PATH").unwrap_or_default();
-    let new_path = format!("{}:{}", wrapper_dir.display(), current_path);
+    // ③ 把 wrapper 目录前置到有效 PATH
+    let sanitized_str = sanitized_path.to_string_lossy();
+    let new_path = if sanitized_str.is_empty() {
+        wrapper_dir.display().to_string()
+    } else {
+        format!("{}:{}", wrapper_dir.display(), sanitized_str)
+    };
     vec![("PATH".to_string(), new_path)]
 }
 
@@ -880,10 +1024,43 @@ pub(super) fn which_lark_cli() -> Option<String> {
     let sanitized = crate::setup::env::path_without_lark_cli_wrappers(
         &std::env::var_os("PATH").unwrap_or_default(),
     );
+    which_lark_cli_in_sanitized(&sanitized)
+}
+
+fn which_lark_cli_in_sanitized(sanitized: &std::ffi::OsStr) -> Option<String> {
     let requested = summon_core::tools::resolve(summon_core::tools::Tool::LarkCli);
-    summon_core::tools::find_executable(&requested, &sanitized)
+    summon_core::tools::find_executable(&requested, sanitized)
         .filter(|path| !is_lark_cli_wrapper_path(&path.to_string_lossy()))
         .map(|path| path.to_string_lossy().to_string())
+}
+
+fn strip_lark_cli_dirs_from_path(sanitized: &std::ffi::OsStr, real_lark_cli: &str) -> String {
+    let real_path = std::path::Path::new(real_lark_cli);
+    let real_parent = real_path.parent();
+    let real_name = real_path.file_name();
+    let kept: Vec<PathBuf> = std::env::split_paths(sanitized)
+        .filter(|dir| {
+            let dir_str = dir.to_string_lossy();
+            if dir_str.is_empty() || is_lark_cli_wrapper_path(&dir_str) {
+                return false;
+            }
+            if real_parent.is_some_and(|p| p == dir.as_path()) {
+                return false;
+            }
+            if summon_core::tools::is_executable(&dir.join("lark-cli")) {
+                return false;
+            }
+            if let Some(name) = real_name {
+                if summon_core::tools::is_executable(&dir.join(name)) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    std::env::join_paths(kept)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// 「本 agent 的飞书身份」与 lark-cli profile 的对账结论。
@@ -1113,25 +1290,50 @@ fn shell_escape(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// 收集 `agents_dir` 下所有在册 agent 配置中声明的飞书凭据键名（含非 `FEISHU_*` 自定义键名），
-/// 用于共享服务环境隔离与 `agent_env` 展开时拦截兄弟凭据换名引用。
-pub fn registered_feishu_identity_keys(
-    agents_dir: &std::path::Path,
-) -> std::collections::HashSet<String> {
-    let mut keys = std::collections::HashSet::new();
-    if let Ok((reg, _warnings)) = summon_core::registry::Registry::load_tolerant(agents_dir) {
-        for a in &reg.agents {
-            if let Some(f) = a.feishu.as_ref() {
-                if let Some(n) = f.app_id_env.as_deref() {
-                    keys.insert(n.to_string());
-                }
-                if let Some(n) = f.app_secret_env.as_deref() {
-                    keys.insert(n.to_string());
+/// 在册 agent 飞书凭据键名扫描结果。
+/// `complete == false` 表示扫描期间遇到目录读取失败或清单解析失败，无法确认全部兄弟凭据键归属；
+/// 调用方应停止从 daemon/全局环境回退读取未确认归属的变量。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityKeyScan {
+    pub keys: std::collections::HashSet<String>,
+    pub complete: bool,
+}
+
+/// 扫描 `agents_dir` 下所有在册 agent 配置中声明的飞书凭据键名，并携带完整性状态。
+pub fn scan_registered_feishu_identity_keys(agents_dir: &std::path::Path) -> IdentityKeyScan {
+    match summon_core::registry::Registry::load_tolerant(agents_dir) {
+        Ok((reg, warnings)) => {
+            let mut keys = std::collections::HashSet::new();
+            for a in &reg.agents {
+                if let Some(f) = a.feishu.as_ref() {
+                    if let Some(n) = f.app_id_env.as_deref() {
+                        keys.insert(n.to_string());
+                    }
+                    if let Some(n) = f.app_secret_env.as_deref() {
+                        keys.insert(n.to_string());
+                    }
                 }
             }
+            IdentityKeyScan {
+                keys,
+                complete: warnings.is_empty(),
+            }
         }
+        Err(summon_core::registry::RegistryError::NoDir(_)) => {
+            let missing_on_disk = matches!(
+                std::fs::symlink_metadata(agents_dir),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound
+            );
+            IdentityKeyScan {
+                keys: std::collections::HashSet::new(),
+                complete: missing_on_disk,
+            }
+        }
+        Err(_) => IdentityKeyScan {
+            keys: std::collections::HashSet::new(),
+            complete: false,
+        },
     }
-    keys
 }
 
 /// tmux 路径的飞书身份隔离材料:`(要 env -u 清掉的全部身份键, 要设回的本 agent 自己凭据)`。

@@ -602,7 +602,7 @@
         "write": "form"
       },
       {
-        "description": "键为 CLI（claude / codex / cursor / traex），值为该 CLI 支持的模型 id。未指定的 CLI 使用其自报的默认模型。",
+        "description": "键为 CLI（claude / codex / cursor / traex / agy），值为该 CLI 支持的模型 id。未指定的 CLI 使用其自报的默认模型。",
         "effect": "next_turn",
         "group": "models",
         "key": "messaging.default_model_by_cli",
@@ -1197,6 +1197,20 @@
         "description": "可执行文件的绝对路径（支持 ~/）。留空时按命令名在 PATH 中查找。",
         "effect": "next_turn",
         "group": "tools",
+        "key": "tools.agy",
+        "kind": "path",
+        "label": "agy",
+        "layers": [
+          "global"
+        ],
+        "preview": false,
+        "sensitive": false,
+        "write": "form"
+      },
+      {
+        "description": "可执行文件的绝对路径（支持 ~/）。留空时按命令名在 PATH 中查找。",
+        "effect": "next_turn",
+        "group": "tools",
         "key": "tools.git",
         "kind": "path",
         "label": "git",
@@ -1643,6 +1657,10 @@
           {
             "label": "traex",
             "value": "traex"
+          },
+          {
+            "label": "Antigravity",
+            "value": "agy"
           }
         ],
         "preview": false,

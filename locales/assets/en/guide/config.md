@@ -307,7 +307,7 @@ Top-level global config.yaml, outside messaging:
 | execution_targets | empty; remote targets with provider: claude-code |
 | services | empty; shared local prerequisite services (see below) |
 
-Tools: tmux, lark_cli, claude, codex, traex, cursor_agent, git, ssh, npx, pkill, open,
+Tools: tmux, lark_cli, claude, codex, traex, cursor_agent, agy, git, ssh, npx, pkill, open,
 xdg_open, launchctl, systemctl, loginctl, pbcopy, osascript. tools takes precedence over
 legacy tmux_bin and sentinel.lark_cli_path.
 

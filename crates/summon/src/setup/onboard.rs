@@ -762,6 +762,10 @@ pub(crate) fn install_hint(tool: summon_core::tools::Tool, pm: PackageManager) -
         Tool::Claude => "npm install -g @anthropic-ai/claude-code".to_string(),
         Tool::Codex => "npm install -g @openai/codex".to_string(),
         Tool::CursorAgent => "curl https://cursor.com/install -fsS | bash".to_string(),
+        Tool::Agy => match pm {
+            PackageManager::Brew => "brew install --cask antigravity-cli".to_string(),
+            _ => "curl -fsSL https://antigravity.google/cli/install.sh | bash".to_string(),
+        },
         Tool::LarkCli => "npx @larksuite/cli@latest install".to_string(),
         other => pm.install(other.command()),
     }

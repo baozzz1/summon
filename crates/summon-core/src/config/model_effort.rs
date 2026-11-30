@@ -86,7 +86,19 @@ pub fn default_model_for(
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     }
-    if let Some(pinned) = clean(messaging.default_model_by_cli.get(cli).map(String::as_str)) {
+    let pinned = clean(messaging.default_model_by_cli.get(cli).map(String::as_str)).or_else(|| {
+        (CliDriver::from_kind(cli) == CliDriver::Agy)
+            .then(|| {
+                clean(
+                    messaging
+                        .default_model_by_cli
+                        .get("agy")
+                        .map(String::as_str),
+                )
+            })
+            .flatten()
+    });
+    if let Some(pinned) = pinned {
         return DefaultModel::from_config(Some(pinned));
     }
     if let Some(upstream) = clean(upstream_default) {
@@ -258,6 +270,7 @@ pub fn channel_label(cli: &str, mode: CaptureMode) -> &'static str {
         CaptureMode::Transcript => summon_i18n::text!("rbf8a617f0e"),
         CaptureMode::CliSession => match CliDriver::from_kind(cli) {
             CliDriver::Cursor => summon_i18n::text!("r20b1f1c199"),
+            CliDriver::Agy => summon_i18n::text!("agy.channel_cli_session"),
             _ => summon_i18n::text!("r84201ec7ea"),
         },
         CaptureMode::Rpc => match CliDriver::from_kind(cli) {
@@ -954,5 +967,59 @@ mod tests {
             "RPC · app-server 常驻"
         );
         assert_eq!(channel_label("nonesuch", CaptureMode::Rpc), "RPC 常驻");
+    }
+
+    #[test]
+    fn agy_channel_label_and_effort_resolution() {
+        assert_eq!(
+            channel_label("agy", CaptureMode::CliSession),
+            "无头 · agy -p"
+        );
+        assert_eq!(
+            channel_label("antigravity", CaptureMode::CliSession),
+            "无头 · agy -p"
+        );
+        assert_eq!(
+            resolve_effort("agy", Some("xhigh")),
+            ResolvedEffort {
+                value: Some("xhigh".to_string()),
+                source: EffortSource::AgentConfig,
+            }
+        );
+    }
+
+    #[test]
+    fn antigravity_alias_falls_back_to_agy_default_and_model_bucket() {
+        let mut m = messaging_with(&[], &[]);
+        m.default_model_by_cli.clear();
+        m.models_by_cli.insert(
+            "agy".into(),
+            vec![
+                "gemini-4-hydrogen-high".into(),
+                "gemini-3.8-flash-medium".into(),
+            ],
+        );
+        m.default_model_by_cli
+            .insert("agy".into(), "gemini-4-hydrogen-high".into());
+
+        let def = default_model_for(&m, "antigravity", None);
+        assert_eq!(def.value.as_deref(), Some("gemini-4-hydrogen-high"));
+        assert!(!def.from_backend);
+
+        // 别名键存在但值为空白时仍回退规范键 `agy`,不被空白遮蔽。
+        m.default_model_by_cli
+            .insert("antigravity".into(), "   ".into());
+        let def_blank_alias = default_model_for(&m, "antigravity", Some("upstream-model"));
+        assert_eq!(
+            def_blank_alias.value.as_deref(),
+            Some("gemini-4-hydrogen-high")
+        );
+        assert!(!def_blank_alias.from_backend);
+
+        let opts = options_for(&m, "antigravity");
+        assert_eq!(
+            opts.models,
+            vec!["gemini-4-hydrogen-high", "gemini-3.8-flash-medium"]
+        );
     }
 }
