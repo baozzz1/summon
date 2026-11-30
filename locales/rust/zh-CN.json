@@ -3336,7 +3336,7 @@
   "r07f9d7fec5": "读 agents 目录失败:{e}",
   "r2c70695a4b": "alias→name 映射跳过损坏 agent 配置:{warning}",
   "rf2ff3d10c4": "[lark-cli] {alias} 身份对账未通过,已禁用其 lark-cli(fail-closed): {e}",
-  "r63627414a0": "[lark-cli] {alias} wrapper 写入失败,隔离未生效: {e}",
+  "r63627414a0": "[lark-cli] {alias} wrapper 写入失败,已从子进程 PATH 移除 lark-cli 目录(fail-closed): {e}",
   "r6f3787014f": "agent 没有可用的 app_id",
   "rf2cb32ffd6": "profile list 输出不是 JSON: {e}",
   "r924d93c1d0": "profile list 输出不是 JSON 数组",

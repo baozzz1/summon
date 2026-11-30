@@ -26196,6 +26196,100 @@ runtime:
                     "canonical FEISHU_APP_SECRET must still be injected"
                 );
             }
+            "foreign_lark_wrapper_in_path_stripped_without_real_lark_cli" => {
+                let sibling_wrapper_dir = summon_dir
+                    .join("runtime")
+                    .join("lark-cli-wrappers")
+                    .join("sibling-b");
+                std::fs::create_dir_all(&sibling_wrapper_dir).unwrap();
+                crate::test_support::write_test_executable(
+                    &sibling_wrapper_dir.join("lark-cli"),
+                    "#!/bin/sh\nexit 0\n",
+                );
+                let safe_bin = home.join("safe-tools").join("bin");
+                std::fs::create_dir_all(&safe_bin).unwrap();
+
+                // Case A: agent has Feishu creds, but sanitized PATH has no real lark-cli.
+                let yaml_with_creds = format!(
+                    r#"name: agy-a
+status: active
+feishu:
+  app_id_env: SYNTH_AGY_A_APP_ID
+  app_secret_env: SYNTH_AGY_A_APP_SECRET
+runtime:
+  cli: agy
+  env:
+    PATH: "{}:{}:/usr/bin"
+"#,
+                    sibling_wrapper_dir.display(),
+                    safe_bin.display()
+                );
+                std::fs::write(agy_dir.join("agent.yaml"), &yaml_with_creds).unwrap();
+                std::fs::write(
+                    agy_dir.join(".env"),
+                    "SYNTH_AGY_A_APP_ID=cli_synth_agy_a\nSYNTH_AGY_A_APP_SECRET=sec_synth_agy_a\n",
+                )
+                .unwrap();
+
+                let mut agent_with_creds: Agent = serde_yaml::from_str(&yaml_with_creds).unwrap();
+                agent_with_creds.dir = agy_dir.clone();
+
+                let env_a =
+                    headless_run_env(CliDriver::Agy, &agent_with_creds, "oc_real_chat", "g1234");
+                let path_a = env_a
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == "PATH")
+                    .map(|(_, v)| v.as_str())
+                    .expect("final env must include sanitized PATH");
+                assert!(
+                    !path_a.contains("lark-cli-wrappers"),
+                    "foreign sibling lark-cli wrapper must be stripped when sanitized PATH has no real lark-cli"
+                );
+                assert!(
+                    path_a
+                        .split(':')
+                        .any(|seg| seg == safe_bin.to_string_lossy()),
+                    "safe user tool dir must remain in sanitized PATH"
+                );
+                assert_session_keys(&env_a, "agy-a", "oc_real_chat", "g1234");
+
+                // Case B: agent has no Feishu creds at all, foreign wrapper in runtime.env.PATH must still be stripped.
+                let yaml_no_creds = format!(
+                    r#"name: agy-no-feishu
+status: active
+runtime:
+  cli: agy
+  env:
+    PATH: "{}:{}:/usr/bin"
+"#,
+                    sibling_wrapper_dir.display(),
+                    safe_bin.display()
+                );
+                let no_creds_dir = agents_dir.join("agy-no-feishu");
+                std::fs::create_dir_all(&no_creds_dir).unwrap();
+                std::fs::write(no_creds_dir.join("agent.yaml"), &yaml_no_creds).unwrap();
+                let mut agent_no_creds: Agent = serde_yaml::from_str(&yaml_no_creds).unwrap();
+                agent_no_creds.dir = no_creds_dir;
+
+                let env_b =
+                    headless_run_env(CliDriver::Agy, &agent_no_creds, "oc_real_chat", "g1234");
+                let path_b = env_b
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == "PATH")
+                    .map(|(_, v)| v.as_str())
+                    .expect("final env must include sanitized PATH");
+                assert!(
+                    !path_b.contains("lark-cli-wrappers"),
+                    "foreign sibling lark-cli wrapper must be stripped even when agent has no Feishu creds"
+                );
+                assert!(
+                    path_b.split(':').any(|seg| seg == safe_bin.to_string_lossy()),
+                    "safe user tool dir must remain in sanitized PATH for agent without Feishu creds"
+                );
+                assert_session_keys(&env_b, "agy-no-feishu", "oc_real_chat", "g1234");
+            }
             other => panic!("unknown subprocess test case: {other}"),
         }
         println!("HEADLESS_SUBPROC_CASE_OK:{case}");
@@ -26230,5 +26324,13 @@ runtime:
     #[test]
     fn agy_headless_run_env_prevents_feishu_alias_from_overriding_session_identity() {
         run_headless_run_env_subproc_case("feishu_alias_cannot_override_session_identity", &[]);
+    }
+
+    #[test]
+    fn agy_headless_run_env_strips_foreign_lark_wrapper_without_real_lark_cli() {
+        run_headless_run_env_subproc_case(
+            "foreign_lark_wrapper_in_path_stripped_without_real_lark_cli",
+            &[],
+        );
     }
 }

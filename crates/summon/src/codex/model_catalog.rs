@@ -110,11 +110,10 @@ pub(crate) fn parse_agy_models_output(out: &str) -> CodexModelCatalog {
             .find(|c: char| !c.is_whitespace())
             .unwrap_or(after_id.len());
         let sep = &after_id[..ws_len];
-        let tabular = sep.contains('\t') || sep.len() >= 2;
+        let tabular = sep.contains('\t') || sep.chars().count() >= 2;
         let display = after_id[ws_len..].trim();
         if id.is_empty()
             || display.is_empty()
-            || id.contains(' ')
             || id.chars().any(|c| c.is_ascii_uppercase())
             || id.ends_with(':')
             || id.ends_with('.')

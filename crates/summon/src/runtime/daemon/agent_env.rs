@@ -803,7 +803,7 @@ pub fn build_alias_name_map() -> HashMap<String, String> {
 /// 每个 agent 子进程(无头 / tmux)起前都要叠加它,配合 spawn 的 `FEISHU_*` 清理,保证进程里只有
 /// 自己的凭据、绝不串到兄弟身份。缺凭据则空(fail-closed)。
 ///
-/// 同时叠加 lark-cli 身份隔离(见 `agent_lark_cli_env`):lark-cli 不读 `FEISHU_APP_ID` 环境变量、
+/// 同时叠加 lark-cli 身份隔离(见 `agent_lark_cli_env_for_path`):lark-cli 不读 `FEISHU_APP_ID` 环境变量、
 /// 只读自己的 `~/.lark-cli/config.json`,故需为每个 agent 备一个 app_id 对得上的 profile + wrapper
 /// 脚本、把 wrapper 目录前置 PATH,让 agent 会话里的 `lark-cli` 自动 pin 到它自己的 app 身份。
 pub fn agent_identity_env(agent: &Agent) -> Vec<(String, String)> {
@@ -830,15 +830,32 @@ pub fn agent_identity_env_for_base(
 }
 
 /// 将 `agent_identity_env` 叠加到已合成的基础环境 `base` 之上:
+/// - 先无条件净化 `base` 中的所有 `PATH` 条目，剔除任何外来 `lark-cli-wrappers` 目录
+///   （即使 `identity` 未产出 `PATH`，也不允许保留兄弟 wrapper 目录）；
 /// - 身份凭据键覆盖 `base` 中同名键并去重，但绝不允许覆盖 `SUMMON_*` 运行时会话身份键;
-/// - 若 `identity` 含 wrapper 前置 `PATH`，保留 `base` 中的用户工具目录并把本 agent 的
-///   lark-cli wrapper 目录固定在最终 `PATH` 首位（同时剔除其它 wrapper 目录）；
+/// - 若 `identity` 含 wrapper 前置 `PATH`，保留 `base` 中已净化的用户工具目录并把本 agent 的
+///   lark-cli wrapper 目录固定在最终 `PATH` 首位；
 /// - 若 `identity` 含 fail-closed 净化后的 `PATH`（非 wrapper 前置），直接覆盖 `base` 的
 ///   `PATH`，避免刚剔除的 `lark-cli` 目录被重新拼回。
 pub fn merge_identity_env(
     mut base: Vec<(String, String)>,
     identity: Vec<(String, String)>,
 ) -> Vec<(String, String)> {
+    for (bk, bv) in &mut base {
+        if bk == "PATH" {
+            let sanitized =
+                crate::setup::env::path_without_lark_cli_wrappers(std::ffi::OsStr::new(bv));
+            let kept: Vec<PathBuf> = std::env::split_paths(&sanitized)
+                .filter(|dir| {
+                    let s = dir.to_string_lossy();
+                    !s.is_empty() && !is_lark_cli_wrapper_path(&s)
+                })
+                .collect();
+            *bv = std::env::join_paths(kept)
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+    }
     for (k, v) in identity {
         if k == "PATH" {
             let mut configured_path: Option<String> = None;

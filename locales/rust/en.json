@@ -3336,7 +3336,7 @@
   "r07f9d7fec5": "Failed to read agents directory: {e}",
   "r2c70695a4b": "Alias→name mapping skipped damaged agent configuration: {warning}",
   "rf2ff3d10c4": "[lark-cli] {alias} identity reconciliation failed; its lark-cli disabled (fail-closed): {e}",
-  "r63627414a0": "[lark-cli] {alias} wrapper write failed; isolation not effective: {e}",
+  "r63627414a0": "[lark-cli] {alias} wrapper write failed; stripped lark-cli directories from child PATH (fail-closed): {e}",
   "r6f3787014f": "Agent has no usable app_id",
   "rf2cb32ffd6": "profile list output is not JSON: {e}",
   "r924d93c1d0": "profile list output is not a JSON array",
