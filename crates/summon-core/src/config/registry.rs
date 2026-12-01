@@ -584,10 +584,9 @@ impl Agent {
         if let Some(explicit) = self.runtime.as_ref().and_then(|r| r.headless) {
             return explicit;
         }
-        matches!(
-            CliDriver::from_kind(self.cli_kind()),
-            CliDriver::Cursor | CliDriver::Codex | CliDriver::Traex | CliDriver::Agy
-        )
+        CliDriver::from_kind(self.cli_kind())
+            .capabilities()
+            .default_headless
     }
 
     /// resume 记录里 `cli` 字段该写什么。**它是「通道」标识,不等于 `cli_kind()`**。
@@ -640,16 +639,18 @@ impl Agent {
         if !self.headless() {
             return CaptureMode::Transcript;
         }
-        let driver = CliDriver::from_kind(self.cli_kind());
-        match driver {
-            CliDriver::Codex | CliDriver::Traex => CaptureMode::Rpc,
-            CliDriver::Cursor => match self.capture_override() {
+        use crate::driver::HeadlessCapturePolicy;
+        match CliDriver::from_kind(self.cli_kind())
+            .capabilities()
+            .headless_capture
+        {
+            HeadlessCapturePolicy::RpcOnly => CaptureMode::Rpc,
+            HeadlessCapturePolicy::CliSessionOnly => CaptureMode::CliSession,
+            HeadlessCapturePolicy::RpcOrCliSession => match self.capture_override() {
                 Some(CaptureOverride::Cli) => CaptureMode::CliSession,
                 Some(CaptureOverride::Rpc) | None => CaptureMode::Rpc,
             },
-            // agy 走无头 `agy -p --output-format stream-json` 通道。
-            CliDriver::Agy => CaptureMode::CliSession,
-            _ => CaptureMode::Transcript,
+            HeadlessCapturePolicy::None => CaptureMode::Transcript,
         }
     }
 

@@ -157,23 +157,28 @@ impl ResumeDecision {
 /// - cursor:有 sid → `CursorResume`(resume + 重喂);无 sid → `CursorColdStart`(冷启 + 重喂)。
 /// - 其他:`Drop`。
 pub fn resume_decision(cli: CliDriver, has_session_id: bool) -> ResumeDecision {
-    match cli {
-        CliDriver::Codex => {
+    use crate::driver::InterruptedTurnPolicy;
+    match cli.capabilities().interrupted_turn {
+        InterruptedTurnPolicy::RetainedByCli {
+            headless_resume_with_sid: true,
+        } => {
             if has_session_id {
                 ResumeDecision::CodexResume
             } else {
                 ResumeDecision::Drop
             }
         }
-        CliDriver::Cursor | CliDriver::Agy => {
+        InterruptedTurnPolicy::ReplayPromptAndPartial => {
             if has_session_id {
                 ResumeDecision::CursorResume
             } else {
                 ResumeDecision::CursorColdStart
             }
         }
-        // claude(Transcript)本轮不走 headless pending;Other 无捕获路径。
-        _ => ResumeDecision::Drop,
+        InterruptedTurnPolicy::RetainedByCli {
+            headless_resume_with_sid: false,
+        }
+        | InterruptedTurnPolicy::AppendOnlyNoResume => ResumeDecision::Drop,
     }
 }
 

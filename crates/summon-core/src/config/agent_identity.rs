@@ -66,21 +66,6 @@ pub fn feishu_self_inject(
     out
 }
 
-/// 要从子进程环境里**清掉**的全部飞书身份键(tmux 路径用 `env -u` 显式清:它继承的是 tmux server
-/// 的环境,无法在 Rust 里按前缀枚举,故按「所有已知 agent 的身份键名」精确清)。入参是所有 agent 的
-/// `app_id_env`/`app_secret_env` 名(含本 agent 自己,清掉后会再注入回来);输出去重 + 排序(稳定,
-/// 便于断言),并保证含规范名 `FEISHU_APP_ID`/`FEISHU_APP_SECRET`(防有人手动 export 了规范名)。
-pub fn feishu_unset_keys(all_identity_names: &[String]) -> Vec<String> {
-    let mut set: std::collections::BTreeSet<String> = all_identity_names
-        .iter()
-        .filter(|n| !n.is_empty())
-        .cloned()
-        .collect();
-    set.insert(FEISHU_CANONICAL_ID.to_string());
-    set.insert(FEISHU_CANONICAL_SECRET.to_string());
-    set.into_iter().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,28 +169,6 @@ mod tests {
                     "FEISHU_APP_SECRET".to_string(),
                     "sec_synth_secret".to_string(),
                 ),
-            ]
-        );
-    }
-
-    #[test]
-    fn unset_keys_dedup_sorted_with_canonical() {
-        let names = vec![
-            "FEISHU_AMBROSE_APP_ID".to_string(),
-            "FEISHU_AMBROSE_APP_SECRET".to_string(),
-            "FEISHU_STARLIGHT_APP_ID".to_string(),
-            "FEISHU_AMBROSE_APP_ID".to_string(), // 重复
-            "".to_string(),                      // 空跳过
-        ];
-        let got = feishu_unset_keys(&names);
-        assert_eq!(
-            got,
-            vec![
-                "FEISHU_AMBROSE_APP_ID".to_string(),
-                "FEISHU_AMBROSE_APP_SECRET".to_string(),
-                "FEISHU_APP_ID".to_string(),     // 规范名恒含
-                "FEISHU_APP_SECRET".to_string(), // 规范名恒含
-                "FEISHU_STARLIGHT_APP_ID".to_string(),
             ]
         );
     }

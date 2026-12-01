@@ -261,10 +261,12 @@ fn headless_capture_once(
     // Worker 是临时 run,不产孤儿文件、不误报停机通知。
     pending_kind: summon_core::pending::PendingTurnKind,
 ) -> anyhow::Result<crate::capture::TurnOutcome> {
-    // 飞书身份隔离:叠加本 agent 自己的凭据(规范名 + alias 名);spawn 已先清继承的 FEISHU_*,
-    // 故子进程里只剩自己的身份。放在传入 env(SUMMON_* 等)之后,FEISHU 键以自己的为准。
-    let mut env = env;
-    env.extend(crate::runtime::daemon::agent_identity_env(agent));
+    // 经 `ChildEnvBuilder` 叠加本 agent 自己的飞书凭据与 lark-cli 隔离，净化外来 wrapper，
+    // 且保证传入的 `SUMMON_*` 会话身份键不可被覆盖。
+    let env = crate::runtime::daemon::ChildEnvBuilder::new()
+        .with_base_entries(env)
+        .with_agent_identity(agent)
+        .build();
     let driver = summon_core::driver::CliDriver::from_kind(agent.cli_kind());
     // codex reasoning 摘要注入值(仅 codex 非 None;优先级解析见 capture helper)。
     let codex_summary = crate::capture::codex_reasoning_summary_arg(agent);

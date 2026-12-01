@@ -43,30 +43,35 @@ const CURSOR_MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 /// (真机 46 个模型约 70s),跟平铺目录同频会让 cursor-agent acp 几乎常驻。
 const PARAMETER_REFRESH_FACTOR: u32 = 10;
 
-/// 这个 CLI 的模型目录是否由 backend 自报。traex 是 codex 的 fork,协议同构,走同一条路。
+/// 这个 CLI 的模型目录是否由 app-server 主动上报。
 pub fn reports_catalog(cli: &str) -> bool {
     matches!(
-        CliDriver::from_kind(cli),
-        CliDriver::Codex | CliDriver::Traex
+        CliDriver::from_kind(cli).capabilities().model_catalog,
+        summon_core::driver::ModelCatalogSource::AppServer
     )
 }
 
-/// 这个 agent 的目录由谁报:codex / traex 走 app-server,走 CLI 的 cursor 读 `cursor-agent models`。
+/// 这个 agent 的目录由谁报:app-server 后端始终上报,走 CLI 子命令的后端仅在 `CliSession` 通道下刷新。
 /// 走 ACP 的 cursor 目录随会话下发(见 `rpc_pool`),不在这里。
 fn agent_reports_catalog(agent: &Agent) -> bool {
-    match CliDriver::from_kind(agent.cli_kind()) {
-        CliDriver::Codex | CliDriver::Traex => true,
-        CliDriver::Cursor | CliDriver::Agy => agent.capture_mode() == CaptureMode::CliSession,
-        _ => false,
+    match CliDriver::from_kind(agent.cli_kind())
+        .capabilities()
+        .model_catalog
+    {
+        summon_core::driver::ModelCatalogSource::AppServer => true,
+        summon_core::driver::ModelCatalogSource::CliSubcommandInCliSession => {
+            agent.capture_mode() == CaptureMode::CliSession
+        }
+        summon_core::driver::ModelCatalogSource::None => false,
     }
 }
 
-/// 后台刷新线程起不起:cursor 无论眼下走哪条通道都起,agent.yaml 热改成 CLI 后不用重启就有目录;
+/// 后台刷新线程起不起:任何具备目录探测能力的后端都起,热改通道后无需重启即可刷新;
 /// 每次刷新前再按 [`agent_reports_catalog`] 判一遍。
 fn may_report_catalog(cli: &str) -> bool {
-    matches!(
-        CliDriver::from_kind(cli),
-        CliDriver::Codex | CliDriver::Traex | CliDriver::Cursor | CliDriver::Agy
+    !matches!(
+        CliDriver::from_kind(cli).capabilities().model_catalog,
+        summon_core::driver::ModelCatalogSource::None
     )
 }
 
@@ -207,19 +212,14 @@ pub fn cached_for_agent(agent: &Agent) -> Option<CodexModelCatalog> {
 }
 
 fn agent_probe_config(agent: &Agent) -> CodexAppServerConfig {
-    let mut env: std::collections::BTreeMap<_, _> = crate::runtime::daemon::essential_system_env()
-        .into_iter()
-        .filter(|(key, _)| !summon_core::agent_identity::is_runtime_owned_env_key(key))
-        .collect();
-    for (key, value) in crate::runtime::daemon::resolve_extra_env(agent) {
-        if !summon_core::agent_identity::is_runtime_owned_env_key(&key) {
-            env.insert(key, value);
-        }
-    }
+    let env = crate::runtime::daemon::ChildEnvBuilder::new()
+        .with_essential_system_env_filtered()
+        .with_agent_extra_env(agent)
+        .build_sorted();
     CodexAppServerConfig {
         program: agent.cli_cmd(),
         args: vec!["app-server".into(), "--listen".into(), "stdio://".into()],
-        env: env.into_iter().collect(),
+        env,
         request_timeout: PROBE_TIMEOUT,
         client_name: "summon-model-catalog".into(),
         client_title: "Summon Model Catalog".into(),

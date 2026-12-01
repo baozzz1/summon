@@ -588,59 +588,30 @@ fn render_session_panel_card(
 }
 
 fn chat_runtime_env(agent: &Agent, chat_id: &str, conversation_tag: &str) -> Vec<(String, String)> {
-    let mut env: Vec<_> = resolve_extra_env(agent)
-        .into_iter()
-        .filter(|(key, _)| !summon_core::config::agent_identity::is_runtime_owned_env_key(key))
-        .collect();
-    env.extend([
-        ("SUMMON_AGENT".to_string(), agent.name.clone()),
-        ("SUMMON_CHAT_ID".to_string(), chat_id.to_string()),
-        (
-            "SUMMON_CONVERSATION_TAG".to_string(),
-            conversation_tag.to_string(),
-        ),
-    ]);
-    env
+    super::ChildEnvBuilder::new()
+        .with_agent_extra_env(agent)
+        .with_session_identity(&agent.name, chat_id, conversation_tag)
+        .build()
 }
 
-/// 构造无头单轮子进程(`CliSession` / 无头运行)的 `TurnCtx.run_env`:
-/// - Cursor / agy 先展开 `agent.yaml` 的 `runtime.env`、`.env` 与 `runtime.requires` 服务的
-///   `agent_env`（已过滤 runtime 保留键与跨 agent 凭据引用）;
-/// - 再按子进程有效 `PATH` 经 `agent_identity_env_for_base` + `merge_identity_env` 叠加本
-///   agent 自己的飞书凭据与 lark-cli 隔离 `PATH`（wrapper 前置或写盘失败时 fail-closed 净化）;
-/// - 最后写入 `SUMMON_AGENT` / `SUMMON_CHAT_ID` / `SUMMON_CONVERSATION_TAG` 三件套，确保会话身份
-///   不可被任何凭据别名或配置覆盖。
+/// 构造无头单轮子进程(`CliSession` / 无头运行)的 `TurnCtx.run_env`。
+///
+/// 统一经 `ChildEnvBuilder` 管线合成：按驱动能力决定是否转发 `runtime.env` / 服务 `agent_env`，
+/// 再无条件净化外来 `lark-cli-wrappers`、叠加本 agent 身份与 `lark-cli` 隔离，最后写入
+/// `SUMMON_AGENT` / `SUMMON_CHAT_ID` / `SUMMON_CONVERSATION_TAG` 三件套。
 fn headless_run_env(
     driver: CliDriver,
     agent: &Agent,
     chat: &str,
     tag: &str,
 ) -> Vec<(String, String)> {
-    let base = if matches!(driver, CliDriver::Cursor | CliDriver::Agy) {
-        resolve_extra_env(agent)
-            .into_iter()
-            .filter(|(key, _)| !summon_core::config::agent_identity::is_runtime_owned_env_key(key))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let base_path = base
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.as_str());
-    let identity = super::agent_env::agent_identity_env_for_base(agent, base_path);
-    let mut env = super::agent_env::merge_identity_env(base, identity);
-    let session_keys = [
-        ("SUMMON_AGENT", agent.name.as_str()),
-        ("SUMMON_CHAT_ID", chat),
-        ("SUMMON_CONVERSATION_TAG", tag),
-    ];
-    env.retain(|(k, _)| !session_keys.iter().any(|(sk, _)| sk == k));
-    for (k, v) in session_keys {
-        env.push((k.to_string(), v.to_string()));
+    let mut builder = super::ChildEnvBuilder::new()
+        .with_agent_identity(agent)
+        .with_session_identity(&agent.name, chat, tag);
+    if driver.capabilities().headless_forwards_extra_env {
+        builder = builder.with_agent_extra_env(agent);
     }
-    env
+    builder.build()
 }
 
 /// 自动退出(idle_retired)动手前的最后确认:队列里有排队任务或活跃 subagent → 本次跳过拆除。
@@ -7650,21 +7621,19 @@ pub(super) fn rpc_content_observation(
 pub(super) fn source_item_update(
     ev: &summon_core::agent_msg::AgentMessage,
 ) -> Option<summon_core::segment::SourceItemUpdate<'_>> {
-    use summon_core::agent_msg::ContentStreamSource;
+    use summon_core::agent_msg::StreamItemKind;
     use summon_core::segment::SourceItemUpdate;
 
     let item_id = ev.source_item_id.as_deref().filter(|id| !id.is_empty())?;
-    match ev.stream_source? {
-        ContentStreamSource::CodexRpcDelta | ContentStreamSource::AgyStreamDelta => {
-            Some(SourceItemUpdate::Delta(item_id))
-        }
-        ContentStreamSource::CodexRpcCompleted => Some(SourceItemUpdate::Completed(item_id)),
-        ContentStreamSource::CodexRpcSummaryDelta => Some(SourceItemUpdate::GroupedDelta {
+    match ev.stream_source?.item_kind() {
+        StreamItemKind::PlainDelta => Some(SourceItemUpdate::Delta(item_id)),
+        StreamItemKind::Completed => Some(SourceItemUpdate::Completed(item_id)),
+        StreamItemKind::SummaryDelta => Some(SourceItemUpdate::GroupedDelta {
             group_id: summon_core::segment::CODEX_REASONING_SUMMARY_GROUP,
             item_id,
             separator: summon_core::segment::CODEX_REASONING_SUMMARY_SEPARATOR,
         }),
-        ContentStreamSource::CodexRpcSummaryCompleted => Some(SourceItemUpdate::GroupedCompleted {
+        StreamItemKind::SummaryCompleted => Some(SourceItemUpdate::GroupedCompleted {
             group_id: summon_core::segment::CODEX_REASONING_SUMMARY_GROUP,
             item_id,
             separator: summon_core::segment::CODEX_REASONING_SUMMARY_SEPARATOR,
@@ -10444,10 +10413,9 @@ fn handle_rpc_slash(
 ///   **绝不重注**(见 `cursor_resumed_turn_does_not_reinject_the_primer`)。旧约定焊在上下文里,
 ///   只有新建会话才换得掉。
 fn primer_reinject_for(agent: &Agent) -> summon_core::settings::PrimerReinject {
-    match CliDriver::from_kind(agent.cli_kind()) {
-        CliDriver::Cursor | CliDriver::Agy => summon_core::settings::PrimerReinject::ColdStartOnly,
-        _ => summon_core::settings::PrimerReinject::EveryStart,
-    }
+    CliDriver::from_kind(agent.cli_kind())
+        .capabilities()
+        .primer_reinject
 }
 
 /// 兑现一封指向本群的 fork 邀请。
@@ -12108,10 +12076,7 @@ pub(super) fn run_headless_interruptible(
         None, // 无头路的子线程生命周期来自协议事件
     )
     .with_cot_visible(show_cot)
-    .with_child_summary_only(matches!(
-        driver,
-        CliDriver::Codex | CliDriver::Cursor | CliDriver::Agy
-    ));
+    .with_child_summary_only(driver.capabilities().child_summary_only);
     let mut activity = super::headless_activity::HeadlessActivity::default();
     let mut subagent_card = super::subagent_card::SubagentCard::new(show_cot);
     let mut killer: Option<crate::capture::TurnStopper> = None;
@@ -12992,7 +12957,7 @@ pub(super) fn cursor_cli_steer_supported(
     shape: crate::runtime::inflight::TurnShape,
 ) -> bool {
     enabled
-        && matches!(driver, CliDriver::Cursor | CliDriver::Agy)
+        && driver.capabilities().supports_owned_process_steer
         && shape == crate::runtime::inflight::TurnShape::OwnedProcess
 }
 

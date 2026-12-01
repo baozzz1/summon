@@ -153,24 +153,24 @@ impl EventRecord {
     /// `agent`、`model`、`turn` 全部一致时合并。无 item 的增量(cursor、旧版 codex)逐条另有
     /// 含义(快照重发、独立 summary),不合并。
     pub fn is_mergeable_delta(&self) -> bool {
-        let is_agy_delta =
-            self.stream_source.as_deref() == Some(ContentStreamSource::AgyStreamDelta.as_str());
-        let delta_source = is_agy_delta
-            || self.stream_source.as_deref().is_some_and(|source| {
-                source == ContentStreamSource::CodexRpcDelta.as_str()
-                    || source == ContentStreamSource::CodexRpcSummaryDelta.as_str()
-            });
+        let Some(source) = self
+            .stream_source
+            .as_deref()
+            .and_then(ContentStreamSource::parse)
+            .filter(|s| s.is_delta())
+        else {
+            return false;
+        };
         self.partial == Some(true)
             && matches!(self.kind.as_str(), "assistant" | "thinking")
-            && delta_source
             && self.source_item_id.is_some()
             && self.text.is_some()
             && self.tool.is_none()
             && self.tool_id.is_none()
             && self.tool_input.is_none()
             && self.tool_result.is_none()
-            // agy 增量可选携带 session_id(conversation_id);同 session_id(含同为 None)的纯增量允许合并并保留原值。
-            && (self.session_id.is_none() || is_agy_delta)
+            // 允许带 session_id 的纯增量来源（如 agy stream-json）保留原值参与同会话合并。
+            && (self.session_id.is_none() || source.allows_session_id_on_delta())
             && self.usage.is_none()
             && self.stop_reason.is_none()
     }
@@ -758,14 +758,9 @@ impl TailGrouper {
     }
 
     pub fn for_driver(driver: crate::driver::CliDriver, color: bool) -> Self {
-        let mut grouper = Self::new(
-            matches!(
-                driver,
-                crate::driver::CliDriver::Cursor | crate::driver::CliDriver::Agy
-            ),
-            color,
-        );
-        grouper.merge_unmarked_reply |= driver == crate::driver::CliDriver::Codex;
+        let caps = driver.capabilities();
+        let mut grouper = Self::new(caps.merge_unmarked_stream, color);
+        grouper.merge_unmarked_reply |= caps.merge_unmarked_reply;
         grouper
     }
 

@@ -3351,8 +3351,6 @@
   "r6df2331e44": "lark-cli profile remove 退出码 {:?}",
   "rb0b456a021": "lark-cli profile add 退出码 {:?}",
   "rea24696fa4": "summon: lark-cli 身份对账未通过,已禁用 {alias} 的 lark-cli(详见 summon 日志)",
-  "rdf1d6dce89": "身份隔离:跳过损坏 agent 配置:{warning}",
-  "r867714299a": "身份隔离:读 agents 目录失败,只按规范名 + 环境前缀清:{e}",
   "r5e3d8a06b3": "还没有配置任何 agent({} 不存在),不启动 daemon;先运行 summon onboard <别名>,向导最后会启动它",
   "rbcb872c170": "events accept 错误: {e}",
   "reb50ed4ae0": "warn: 入站消息正文为空且无附件(疑似消息类型未被 sidecar 解析): message_id={message_id} chat={chat_id} sender={sender} type={}",

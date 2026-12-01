@@ -155,15 +155,11 @@ fn detach(sources: &Mutex<QuotaSources>, agent: &str, write: &dyn Fn(&str, Sourc
 /// agent 的 `runtime.env`(它声明的就是「在我的环境里这样取」;runtime-owned 的身份键照旧挡掉)。
 /// 全局命令与钥匙串读的是默认登录态,只给基础变量。
 fn command_env(source: &TokenSource, agent: &Agent) -> Vec<(String, String)> {
-    let mut env = crate::runtime::daemon::essential_system_env();
+    let mut builder = crate::runtime::daemon::ChildEnvBuilder::new().with_essential_system_env();
     if matches!(source, TokenSource::AgentCommand { .. }) {
-        env.extend(
-            crate::runtime::daemon::resolve_extra_env(agent)
-                .into_iter()
-                .filter(|(key, _)| !summon_core::agent_identity::is_runtime_owned_env_key(key)),
-        );
+        builder = builder.with_agent_extra_env(agent);
     }
-    env
+    builder.build()
 }
 
 fn query(

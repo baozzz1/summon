@@ -160,6 +160,7 @@ mod bridge;
 mod cards;
 mod chat_meta;
 mod chat_thread;
+mod child_env;
 /// summon 自己处理的指令回执:纯确认在群里贴完成表情,不为它开话题。
 mod command_ack;
 /// 压缩后上下文长度卡的去重:summon 发起的压缩在途登记 + 每份转录已报告到哪条边界。
@@ -230,6 +231,7 @@ pub(crate) use cards::model_candidates;
 use cards::*;
 pub(crate) use chat_meta::*;
 use chat_thread::*;
+pub(crate) use child_env::ChildEnvBuilder;
 use command_ack::*;
 pub(crate) use crash_guard::{last_refusal, write_start_request, write_stop_request};
 pub(crate) use crash_guard::{left_unfinished, stop_requested};

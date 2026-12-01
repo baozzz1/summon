@@ -131,13 +131,18 @@ impl HandoffTargetProfile {
                 .iter()
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         );
-        let mut env = std::collections::BTreeMap::new();
-        env.extend(crate::runtime::daemon::essential_system_env());
-        env.extend(extra_env);
-        let (_, feishu) = crate::runtime::daemon::agent_feishu_isolation_tmux(agent);
-        env.extend(feishu);
-        env.insert("SUMMON_AGENT".into(), agent.name.clone());
-        env.insert("SUMMON_CHAT_ID".into(), chat_id.to_string());
+        let env: std::collections::BTreeMap<String, String> =
+            crate::runtime::daemon::ChildEnvBuilder::new()
+                .with_essential_system_env()
+                .with_base_entries(extra_env)
+                .with_agent_identity(agent)
+                .with_reserved_entries([
+                    ("SUMMON_AGENT", agent.name.as_str()),
+                    ("SUMMON_CHAT_ID", chat_id),
+                ])
+                .build_sorted()
+                .into_iter()
+                .collect();
         for (key, value) in &env {
             validate_env_pair(key, value)?;
         }
@@ -2796,7 +2801,7 @@ mod tests {
         let source = include_str!("handoff.rs");
         let body = &source[source.find("pub fn for_agent(").unwrap()..];
         let body = &body[..body.find("\n    }\n").unwrap()];
-        let env_built = body.find("env.extend(extra_env);").unwrap();
+        let env_built = body.find(".with_base_entries(extra_env)").unwrap();
         let resolved = body
             .find("resolve_standard_claude_in_path(path)")
             .expect("按启动时的解析取程序");
