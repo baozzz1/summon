@@ -260,7 +260,7 @@ impl Executor for LocalExecutor {
         }
         // 干净启动(fail-closed):清空全部继承环境,只显式注入系统基础变量 + spec.env。
         // 避免 ANTHROPIC_* 等 daemon 环境变量泄漏到无头子进程——agent 需要的在 spec.env 里
-        // (agent 身份由 agent_identity_env 注入、task run env 由 build_run_env 注入)。
+        // (agent 身份由 ChildEnvBuilder 注入、task run env 由 build_run_env 注入)。
         cmd.env_clear();
         for (k, v) in &essentials {
             cmd.env(k, v);

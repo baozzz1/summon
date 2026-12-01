@@ -10,7 +10,7 @@ pub mod slash_pool;
 pub use bang::{bang_admission, bang_command, shell_passthrough_supported, BangAdmission};
 pub use capabilities::{
     CliDefaultInheritTiming, DriverCapabilities, HeadlessCapturePolicy, InterruptedTurnPolicy,
-    ModelCatalogSource, OneShotReadOnlySupport, TextStreamMode,
+    ModelCatalogSource, OneShotReadOnlyRefusal, OneShotReadOnlySupport, TextStreamMode,
 };
 pub use claude::fork_headless_command_args;
 

@@ -40,17 +40,24 @@ pub enum InterruptedTurnPolicy {
     AppendOnlyNoResume,
 }
 
+/// 一次性后台纯只读任务被拒绝的原因语义（不绑定具体驱动名）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneShotReadOnlyRefusal {
+    /// 一次性运行无法可靠关闭用户、企业或团队 hooks。
+    HooksCannotBeDisabled,
+    /// 后端尚无可靠的纯只读零工具一次性运行模式。
+    NoReadOnlyMode,
+    /// 未知 CLI。
+    UnknownCli,
+}
+
 /// 一次性后台纯只读任务（洞察分析 / 文档评论起草）的支持度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShotReadOnlySupport {
     /// 支持一次性只读运行（Claude `-p` / Codex & Traex 临时只读 thread）。
     Supported,
-    /// Cursor Ask / 一次性运行关不掉用户、企业与团队 hooks。
-    UnsupportedCursorHooks,
-    /// agy 尚无可靠的纯只读零工具一次性运行模式。
-    UnsupportedAgyNoReadOnly,
-    /// 未知 CLI。
-    UnsupportedUnknownCli,
+    /// 不支持一次性只读运行，并标明原因语义。
+    Unsupported(OneShotReadOnlyRefusal),
 }
 
 /// 清除群覆盖后回到 CLI 默认的生效时机。
@@ -189,7 +196,9 @@ const CURSOR_CAPS: DriverCapabilities = DriverCapabilities {
     headless_forwards_extra_env: true,
     primer_reinject: PrimerReinject::ColdStartOnly,
     supports_fork: false,
-    one_shot_read_only: OneShotReadOnlySupport::UnsupportedCursorHooks,
+    one_shot_read_only: OneShotReadOnlySupport::Unsupported(
+        OneShotReadOnlyRefusal::HooksCannotBeDisabled,
+    ),
     child_summary_only: true,
     supports_owned_process_steer: true,
     text_stream_mode: TextStreamMode::MixedSnapshots,
@@ -209,7 +218,7 @@ const AGY_CAPS: DriverCapabilities = DriverCapabilities {
     headless_forwards_extra_env: true,
     primer_reinject: PrimerReinject::ColdStartOnly,
     supports_fork: false,
-    one_shot_read_only: OneShotReadOnlySupport::UnsupportedAgyNoReadOnly,
+    one_shot_read_only: OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::NoReadOnlyMode),
     child_summary_only: true,
     supports_owned_process_steer: true,
     text_stream_mode: TextStreamMode::AppendDelta,
@@ -229,7 +238,7 @@ const OTHER_CAPS: DriverCapabilities = DriverCapabilities {
     headless_forwards_extra_env: false,
     primer_reinject: PrimerReinject::EveryStart,
     supports_fork: false,
-    one_shot_read_only: OneShotReadOnlySupport::UnsupportedUnknownCli,
+    one_shot_read_only: OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::UnknownCli),
     child_summary_only: false,
     supports_owned_process_steer: false,
     text_stream_mode: TextStreamMode::MixedSnapshots,
@@ -300,6 +309,30 @@ mod tests {
 
     #[test]
     fn known_drivers_have_non_empty_canonical_names_and_round_trip() {
+        // 穷举检查：新增 CliDriver 变体时此处编译报错，强制同步更新 CliDriver::KNOWN。
+        let all_variants = [
+            CliDriver::Claude,
+            CliDriver::Codex,
+            CliDriver::Traex,
+            CliDriver::Cursor,
+            CliDriver::Agy,
+            CliDriver::Other,
+        ];
+        for driver in all_variants {
+            let expected_in_known = match driver {
+                CliDriver::Claude
+                | CliDriver::Codex
+                | CliDriver::Traex
+                | CliDriver::Cursor
+                | CliDriver::Agy => true,
+                CliDriver::Other => false,
+            };
+            assert_eq!(
+                CliDriver::KNOWN.contains(&driver),
+                expected_in_known,
+                "CliDriver::KNOWN membership mismatch for {driver:?}"
+            );
+        }
         for &driver in CliDriver::KNOWN {
             let name = driver.canonical_name();
             assert!(!name.is_empty(), "{driver:?} must have canonical_name");

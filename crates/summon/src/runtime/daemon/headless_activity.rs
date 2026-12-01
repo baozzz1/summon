@@ -1,7 +1,7 @@
 //! 本轮无头执行的工作状态；生命周期事件决定存活，展示配置不参与判断。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use summon_core::agent_msg::{is_turn_end, AgentKind, AgentMessage, ContentStreamSource};
+use summon_core::agent_msg::{is_turn_end, AgentKind, AgentMessage, StreamItemKind};
 use summon_core::segment::{
     push_segment_with_source_item, PushOutcome, SegKind, SourceItemSegments, SourceItemUpdate,
     TurnSegment,
@@ -49,14 +49,11 @@ impl ChildWork {
             return;
         };
         let item = ev.source_item_id.as_deref().filter(|id| !id.is_empty());
-        let update = match (ev.stream_source, item) {
-            (Some(source), Some(id)) if source.is_plain_item_delta() => {
-                Some(SourceItemUpdate::Delta(id))
-            }
-            (Some(ContentStreamSource::CodexRpcCompleted), Some(id)) => {
-                Some(SourceItemUpdate::Completed(id))
-            }
-            _ => None,
+        let update = match (ev.stream_source.map(|s| s.item_kind()), item) {
+            (Some(StreamItemKind::PlainDelta), Some(id)) => Some(SourceItemUpdate::Delta(id)),
+            (Some(StreamItemKind::Completed), Some(id)) => Some(SourceItemUpdate::Completed(id)),
+            (Some(StreamItemKind::SummaryDelta | StreamItemKind::SummaryCompleted) | None, _)
+            | (_, None) => None,
         };
         let outcome = push_segment_with_source_item(
             &mut self.body_segments,

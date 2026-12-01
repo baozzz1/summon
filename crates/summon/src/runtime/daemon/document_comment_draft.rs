@@ -187,16 +187,17 @@ fn generate_for_backend(
 ) -> Result<String> {
     let cancelled = control.cancelled;
     let driver = CliDriver::from_kind(agent.cli_kind());
+    use summon_core::driver::{OneShotReadOnlyRefusal, OneShotReadOnlySupport};
     match driver.capabilities().one_shot_read_only {
-        summon_core::driver::OneShotReadOnlySupport::Supported => {}
-        summon_core::driver::OneShotReadOnlySupport::UnsupportedUnknownCli => {
+        OneShotReadOnlySupport::Supported => {}
+        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::UnknownCli) => {
             anyhow::bail!("{}", summon_i18n::format!("r7e507285a2"));
         }
-        // Cursor Ask 的权限不控制用户、Claude、企业和团队 hooks。
-        summon_core::driver::OneShotReadOnlySupport::UnsupportedCursorHooks => {
+        // 无法关闭用户、企业和团队 hooks 的后端不能用于受限只读评论起草。
+        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::HooksCannotBeDisabled) => {
             anyhow::bail!("{}", summon_i18n::format!("r94aea73818"));
         }
-        summon_core::driver::OneShotReadOnlySupport::UnsupportedAgyNoReadOnly => {
+        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::NoReadOnlyMode) => {
             anyhow::bail!("{}", summon_i18n::format!("agy.comment_draft_unsupported"));
         }
     }

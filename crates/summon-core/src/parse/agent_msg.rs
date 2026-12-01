@@ -97,15 +97,29 @@ impl ContentStreamSource {
         )
     }
 
-    /// 是否为非分组摘要的直接 item 正文/思考增量（对应 `SourceItemUpdate::Delta`）。
-    pub const fn is_plain_item_delta(self) -> bool {
-        matches!(self, Self::CodexRpcDelta | Self::AgyStreamDelta)
+    /// 归并投影用的协议无关流式项分类。
+    pub const fn item_kind(self) -> StreamItemKind {
+        match self {
+            Self::CodexRpcDelta | Self::AgyStreamDelta => StreamItemKind::PlainDelta,
+            Self::CodexRpcCompleted => StreamItemKind::Completed,
+            Self::CodexRpcSummaryDelta => StreamItemKind::SummaryDelta,
+            Self::CodexRpcSummaryCompleted => StreamItemKind::SummaryCompleted,
+        }
     }
 
     /// 该增量来源是否允许在落盘合并时携带非空 `session_id`。
     pub const fn allows_session_id_on_delta(self) -> bool {
         matches!(self, Self::AgyStreamDelta)
     }
+}
+
+/// 协议无关的流式段归并语义分类（由 [`ContentStreamSource::item_kind`] 穷举映射）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamItemKind {
+    PlainDelta,
+    Completed,
+    SummaryDelta,
+    SummaryCompleted,
 }
 
 /// 本轮/本子任务标识,并行扇出 demux 用。默认空字符串表示"未分配"。
@@ -271,39 +285,51 @@ pub fn is_turn_end(stop_reason: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod content_stream_source_tests {
-    use super::ContentStreamSource;
+    use super::{ContentStreamSource, StreamItemKind};
 
     #[test]
     fn content_stream_source_parse_and_semantics_round_trip() {
         let all = [
-            (ContentStreamSource::CodexRpcDelta, true, true, false, false),
+            (
+                ContentStreamSource::CodexRpcDelta,
+                true,
+                StreamItemKind::PlainDelta,
+                false,
+                false,
+            ),
             (
                 ContentStreamSource::CodexRpcCompleted,
                 false,
-                false,
+                StreamItemKind::Completed,
                 true,
                 false,
             ),
             (
                 ContentStreamSource::CodexRpcSummaryDelta,
                 true,
-                false,
+                StreamItemKind::SummaryDelta,
                 false,
                 false,
             ),
             (
                 ContentStreamSource::CodexRpcSummaryCompleted,
                 false,
-                false,
+                StreamItemKind::SummaryCompleted,
                 true,
                 false,
             ),
-            (ContentStreamSource::AgyStreamDelta, true, true, false, true),
+            (
+                ContentStreamSource::AgyStreamDelta,
+                true,
+                StreamItemKind::PlainDelta,
+                false,
+                true,
+            ),
         ];
-        for (src, is_delta, is_plain, is_completed, allows_sid) in all {
+        for (src, is_delta, kind, is_completed, allows_sid) in all {
             assert_eq!(ContentStreamSource::parse(src.as_str()), Some(src));
             assert_eq!(src.is_delta(), is_delta, "{src:?}");
-            assert_eq!(src.is_plain_item_delta(), is_plain, "{src:?}");
+            assert_eq!(src.item_kind(), kind, "{src:?}");
             assert_eq!(src.is_completed(), is_completed, "{src:?}");
             assert_eq!(src.allows_session_id_on_delta(), allows_sid, "{src:?}");
         }

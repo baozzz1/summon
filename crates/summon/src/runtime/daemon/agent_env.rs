@@ -465,7 +465,7 @@ pub fn resolve_extra_env(agent: &Agent) -> Vec<(String, String)> {
 
     // `runtime.env` 的 `${VAR}` 展开禁止引用任何飞书凭据键（含在册兄弟 agent 自定义
     // `app_id_env`/`app_secret_env`）及运行时会话身份三键，防止 daemon 持有其他 agent
-    // 凭据时被换名注入子进程；本 agent 自己的飞书凭据由 `agent_identity_env` 单独注入。
+    // 凭据时被换名注入子进程；本 agent 自己的飞书凭据由 `ChildEnvBuilder` 单独注入。
     let lookup = |name: &str| -> Option<String> {
         if summon_core::agent_identity::is_feishu_identity_key(name)
             || registered_identity_keys.contains(name)
@@ -799,15 +799,12 @@ pub fn build_alias_name_map() -> HashMap<String, String> {
     map
 }
 
-/// 注入子进程的「本 agent 自己」飞书身份环境(规范名 `FEISHU_APP_ID`/`SECRET` + 它自己的 alias 名)。
-/// 每个 agent 子进程(无头 / tmux)起前都要叠加它,配合 spawn 的 `FEISHU_*` 清理,保证进程里只有
-/// 自己的凭据、绝不串到兄弟身份。缺凭据则空(fail-closed)。
-///
-/// 构造本 agent 的飞书身份环境变量与 `lark-cli` 身份隔离（见 `agent_lark_cli_env_for_path`）。
+/// 构造本 agent 的飞书身份环境变量（规范名 `FEISHU_APP_ID`/`SECRET` + 合法 alias）与
+/// `lark-cli` 身份隔离（见 `agent_lark_cli_env_for_path`）；缺凭据则空（fail-closed）。
 ///
 /// 按子进程有效 `base_path`（若 `runtime.env` 或前置服务配置了自定义 `PATH`）判断 `lark-cli`
-/// 是否可达，并在 wrapper 落盘失败时 fail-closed 关闭该通路；统一经 `ChildEnvBuilder` 调用。
-pub fn agent_identity_env_for_base(
+/// 是否可达，并在 wrapper 落盘失败时 fail-closed 关闭该通路；仅经 `ChildEnvBuilder` 调用。
+pub(super) fn agent_identity_env_for_base(
     agent: &Agent,
     base_path: Option<&str>,
 ) -> Vec<(String, String)> {
@@ -851,7 +848,7 @@ pub(super) fn sanitize_path_entries(entries: &mut [(String, String)]) {
 ///   lark-cli wrapper 目录固定在最终 `PATH` 首位；
 /// - 若 `identity` 含 fail-closed 净化后的 `PATH`（非 wrapper 前置），直接覆盖 `base` 的
 ///   `PATH`，避免刚剔除的 `lark-cli` 目录被重新拼回。
-pub fn merge_identity_env(
+pub(super) fn merge_identity_env(
     mut base: Vec<(String, String)>,
     identity: Vec<(String, String)>,
 ) -> Vec<(String, String)> {
@@ -1403,6 +1400,8 @@ pub fn essential_system_env() -> Vec<(String, String)> {
             out.push((k, v));
         }
     }
+    // 净化继承自父进程的 PATH，防止非 daemon 入口把外来 lark-cli-wrappers 透传进子进程。
+    sanitize_path_entries(&mut out);
     out
 }
 

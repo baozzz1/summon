@@ -7621,27 +7621,23 @@ pub(super) fn rpc_content_observation(
 pub(super) fn source_item_update(
     ev: &summon_core::agent_msg::AgentMessage,
 ) -> Option<summon_core::segment::SourceItemUpdate<'_>> {
-    use summon_core::agent_msg::ContentStreamSource;
+    use summon_core::agent_msg::StreamItemKind;
     use summon_core::segment::SourceItemUpdate;
 
     let item_id = ev.source_item_id.as_deref().filter(|id| !id.is_empty())?;
-    let source = ev.stream_source?;
-    if source.is_plain_item_delta() {
-        return Some(SourceItemUpdate::Delta(item_id));
-    }
-    match source {
-        ContentStreamSource::CodexRpcCompleted => Some(SourceItemUpdate::Completed(item_id)),
-        ContentStreamSource::CodexRpcSummaryDelta => Some(SourceItemUpdate::GroupedDelta {
+    match ev.stream_source?.item_kind() {
+        StreamItemKind::PlainDelta => Some(SourceItemUpdate::Delta(item_id)),
+        StreamItemKind::Completed => Some(SourceItemUpdate::Completed(item_id)),
+        StreamItemKind::SummaryDelta => Some(SourceItemUpdate::GroupedDelta {
             group_id: summon_core::segment::CODEX_REASONING_SUMMARY_GROUP,
             item_id,
             separator: summon_core::segment::CODEX_REASONING_SUMMARY_SEPARATOR,
         }),
-        ContentStreamSource::CodexRpcSummaryCompleted => Some(SourceItemUpdate::GroupedCompleted {
+        StreamItemKind::SummaryCompleted => Some(SourceItemUpdate::GroupedCompleted {
             group_id: summon_core::segment::CODEX_REASONING_SUMMARY_GROUP,
             item_id,
             separator: summon_core::segment::CODEX_REASONING_SUMMARY_SEPARATOR,
         }),
-        _ => None,
     }
 }
 

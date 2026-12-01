@@ -1,9 +1,10 @@
 //! 统一的子进程环境装配管线（单一事实源，固定不可逆安全顺序）。
 //!
-//! 将无头单轮（`chat_thread`）、长连接 RPC/ACP（`rpc_pool`）、交互式 tmux（`session`）、
+//! 承载无头单轮（`chat_thread`）、长连接 RPC/ACP（`rpc_pool`）、交互式 tmux（`session`）、
 //! 严格 handoff（`bridge/handoff`）、临时无头 worker（`runner_transient`）、一次性只读分析与
-//! 文档评论起草（`document_comment_draft` / `insights_analysis`）以及模型目录探测
-//! （`model_catalog`）收口到同一条不可绕过的装配管线，消除各入口手工拼接带来的安全顺序回归。
+//! 文档评论起草（`document_comment_draft` / `insights_analysis`）、模型目录探测
+//! （`model_catalog`）以及额度命令（`cursor_quota`）的子进程环境变量装配，并统一强制执行
+//! 键去重、外来 `lark-cli-wrappers` 净化、身份隔离与保留键覆盖顺序。
 
 use summon_core::driver::CliDriver;
 use summon_core::registry::Agent;
@@ -14,22 +15,38 @@ use super::agent_env::{
 };
 use super::log;
 
+#[derive(Default, Clone, Copy)]
+enum EssentialEnvMode {
+    #[default]
+    None,
+    All,
+    FilterRuntimeOwned,
+}
+
+#[derive(Default, Clone, Copy)]
+enum ExtraEnvMode<'a> {
+    #[default]
+    None,
+    Agent {
+        agent: &'a Agent,
+        log_skipped_runtime_owned: bool,
+        foreign_credential_driver: Option<CliDriver>,
+    },
+}
+
 /// 子进程环境装配器。
 ///
 /// 无论调用方以何种顺序调用各 `with_*` 方法，`build` / `build_sorted` 始终按固定 6 阶段执行：
-/// 1. 可选系统白名单基线（`essential_system_env`）；
+/// 1. 可选系统白名单基线（`essential_system_env`，已净化 `PATH`）；
 /// 2. agent 扩展环境（`resolve_extra_env`，过滤 `runtime_owned` 键及可选的异类 CLI 凭据）与显式基础条目；
 /// 3. 无条件净化所有 `PATH` 条目，剥离任何外来 `lark-cli-wrappers` 目录；
 /// 4. 可选本 agent 飞书身份与 `lark-cli` 隔离（基于前 3 步最终生效的 `PATH` 计算并合并，绝不覆盖 `SUMMON_*`）；
-/// 5. 会话身份三件套与显式保留键去重后强制落位；
-/// 6. 托管会话标记（`SUMMON_MANAGED_SESSION` / `SUMMON_MANAGED_TAKEOVER`）去重后最后落位。
+/// 5. 显式 `SUMMON_*` 保留键与会话身份三件套去重后强制落位；
+/// 6. 托管会话标记（`MANAGED_SESSION_ENV` / `MANAGED_TAKEOVER_ENV`）去重后最后落位。
 #[derive(Default)]
 pub(crate) struct ChildEnvBuilder<'a> {
-    include_essential_system: bool,
-    filter_essential_runtime_owned: bool,
-    extra_env_agent: Option<&'a Agent>,
-    log_skipped_runtime_owned: bool,
-    foreign_credential_driver: Option<CliDriver>,
+    essential_mode: EssentialEnvMode,
+    extra_env_mode: ExtraEnvMode<'a>,
     base_entries: Vec<(String, String)>,
     identity_agent: Option<&'a Agent>,
     session_identity: Option<(String, String, String)>,
@@ -45,28 +62,34 @@ impl<'a> ChildEnvBuilder<'a> {
 
     /// 注入系统白名单基线（用于不经过 `LocalExecutor::spawn` 自动前置系统环境的子进程）。
     pub(crate) fn with_essential_system_env(mut self) -> Self {
-        self.include_essential_system = true;
+        self.essential_mode = EssentialEnvMode::All;
         self
     }
 
     /// 注入系统白名单基线，并额外剔除任何 `runtime_owned` 键（如只读模型目录探测）。
     pub(crate) fn with_essential_system_env_filtered(mut self) -> Self {
-        self.include_essential_system = true;
-        self.filter_essential_runtime_owned = true;
+        self.essential_mode = EssentialEnvMode::FilterRuntimeOwned;
         self
     }
 
     /// 展开 `agent.yaml` 的 `runtime.env`、`.env` 与 `runtime.requires` 服务的 `agent_env`，
     /// 并默认过滤全部 `runtime_owned` 键。
     pub(crate) fn with_agent_extra_env(mut self, agent: &'a Agent) -> Self {
-        self.extra_env_agent = Some(agent);
+        self.extra_env_mode = ExtraEnvMode::Agent {
+            agent,
+            log_skipped_runtime_owned: false,
+            foreign_credential_driver: None,
+        };
         self
     }
 
     /// 同 [`Self::with_agent_extra_env`]，过滤 `runtime_owned` 键时额外记录告警日志。
     pub(crate) fn with_agent_extra_env_logging_skipped(mut self, agent: &'a Agent) -> Self {
-        self.extra_env_agent = Some(agent);
-        self.log_skipped_runtime_owned = true;
+        self.extra_env_mode = ExtraEnvMode::Agent {
+            agent,
+            log_skipped_runtime_owned: true,
+            foreign_credential_driver: None,
+        };
         self
     }
 
@@ -77,12 +100,18 @@ impl<'a> ChildEnvBuilder<'a> {
         agent: &'a Agent,
         driver: CliDriver,
     ) -> Self {
-        self.extra_env_agent = Some(agent);
-        self.foreign_credential_driver = Some(driver);
+        self.extra_env_mode = ExtraEnvMode::Agent {
+            agent,
+            log_skipped_runtime_owned: false,
+            foreign_credential_driver: Some(driver),
+        };
         self
     }
 
     /// 追加显式基础环境变量（位于 `extra_env` 之后、身份隔离与保留键之前，同名键后写覆盖）。
+    ///
+    /// 调用方须保证不传入外部不可信的 `FEISHU_*` 键；`PATH` 会在 Stage 3 无条件净化外来
+    /// `lark-cli-wrappers`，`SUMMON_*` 会话身份与托管标记会在 Stage 5/6 强制覆写。
     pub(crate) fn with_base_entries<I>(mut self, entries: I) -> Self
     where
         I: IntoIterator<Item = (String, String)>,
@@ -108,7 +137,8 @@ impl<'a> ChildEnvBuilder<'a> {
         self
     }
 
-    /// 在身份隔离之后强制写入额外的运行时保留键（同名键去重覆盖）。
+    /// 在身份隔离之后强制写入额外的 `SUMMON_*` 运行时保留键（同名键去重覆盖，优先级低于
+    /// [`Self::with_session_identity`] 与托管标记；非 `SUMMON_*` 键会被忽略以防绕过 Stage 3/4）。
     pub(crate) fn with_reserved_entries<I, K, V>(mut self, entries: I) -> Self
     where
         I: IntoIterator<Item = (K, V)>,
@@ -137,28 +167,37 @@ impl<'a> ChildEnvBuilder<'a> {
         let mut env: Vec<(String, String)> = Vec::new();
 
         // 1. 系统白名单基线。
-        if self.include_essential_system {
-            for (key, value) in essential_system_env() {
-                if self.filter_essential_runtime_owned
-                    && summon_core::config::agent_identity::is_runtime_owned_env_key(&key)
-                {
-                    continue;
+        match self.essential_mode {
+            EssentialEnvMode::None => {}
+            EssentialEnvMode::All | EssentialEnvMode::FilterRuntimeOwned => {
+                let filter_runtime_owned =
+                    matches!(self.essential_mode, EssentialEnvMode::FilterRuntimeOwned);
+                for (key, value) in essential_system_env() {
+                    if filter_runtime_owned
+                        && summon_core::config::agent_identity::is_runtime_owned_env_key(&key)
+                    {
+                        continue;
+                    }
+                    upsert_env(&mut env, key, value);
                 }
-                upsert_env(&mut env, key, value);
             }
         }
 
         // 2. agent 扩展环境（始终过滤 runtime-owned 键，按需过滤异类 CLI 凭据）+ 显式基础条目。
-        if let Some(agent) = self.extra_env_agent {
+        if let ExtraEnvMode::Agent {
+            agent,
+            log_skipped_runtime_owned,
+            foreign_credential_driver,
+        } = self.extra_env_mode
+        {
             for (key, value) in resolve_extra_env(agent) {
                 if summon_core::config::agent_identity::is_runtime_owned_env_key(&key) {
-                    if self.log_skipped_runtime_owned {
+                    if log_skipped_runtime_owned {
                         log(&summon_i18n::format!("r95e70f570e", agent.name));
                     }
                     continue;
                 }
-                if self
-                    .foreign_credential_driver
+                if foreign_credential_driver
                     .is_some_and(|driver| driver.is_foreign_credential_env(&key))
                 {
                     continue;
@@ -184,7 +223,13 @@ impl<'a> ChildEnvBuilder<'a> {
             env = merge_identity_env(env, identity);
         }
 
-        // 5. 会话身份三件套与显式保留键强制落位。
+        // 5. 显式 SUMMON_* 保留键与会话身份三件套强制落位（三件套优先级高于通用 reserved_entries）。
+        for (key, value) in self.reserved_entries {
+            if !key.starts_with("SUMMON_") {
+                continue;
+            }
+            upsert_env(&mut env, key, value);
+        }
         if let Some((agent_name, chat_id, conversation_tag)) = self.session_identity {
             upsert_env(&mut env, "SUMMON_AGENT".to_string(), agent_name);
             upsert_env(&mut env, "SUMMON_CHAT_ID".to_string(), chat_id);
@@ -193,9 +238,6 @@ impl<'a> ChildEnvBuilder<'a> {
                 "SUMMON_CONVERSATION_TAG".to_string(),
                 conversation_tag,
             );
-        }
-        for (key, value) in self.reserved_entries {
-            upsert_env(&mut env, key, value);
         }
 
         // 6. 托管会话标记最后落位。
@@ -209,7 +251,7 @@ impl<'a> ChildEnvBuilder<'a> {
         if self.managed_takeover {
             upsert_env(
                 &mut env,
-                "SUMMON_MANAGED_TAKEOVER".to_string(),
+                crate::bridge::MANAGED_TAKEOVER_ENV.to_string(),
                 "1".to_string(),
             );
         }
@@ -264,6 +306,12 @@ runtime:
             .with_managed_session(true)
             .with_managed_takeover(true)
             .with_session_identity("order-bot", "oc_real", "g9999")
+            .with_reserved_entries([
+                ("SUMMON_AGENT", "reserved-should-not-override-session"),
+                ("SUMMON_CUSTOM_FLAG", "kept"),
+                ("PATH", "/tmp/evil/lark-cli-wrappers/peer"),
+                ("FEISHU_APP_ID", "forged-feishu"),
+            ])
             .with_base_entries(vec![
                 ("SUMMON_AGENT".into(), "base-forged".into()),
                 ("SUMMON_MANAGED_SESSION".into(), "0".into()),
@@ -274,7 +322,7 @@ runtime:
         let map: std::collections::BTreeMap<_, _> = env.iter().cloned().collect();
         // 去重保证
         assert_eq!(map.len(), env.len());
-        // 保留键与托管标记不可被配置或基础条目覆盖
+        // 保留键与托管标记不可被配置或基础条目覆盖，session_identity 优先级高于 reserved_entries
         assert_eq!(
             map.get("SUMMON_AGENT").map(String::as_str),
             Some("order-bot")
@@ -288,12 +336,18 @@ runtime:
             Some("g9999")
         );
         assert_eq!(
+            map.get("SUMMON_CUSTOM_FLAG").map(String::as_str),
+            Some("kept")
+        );
+        assert!(!map.contains_key("FEISHU_APP_ID"));
+        assert_eq!(
             map.get(crate::bridge::MANAGED_SESSION_ENV)
                 .map(String::as_str),
             Some("1")
         );
         assert_eq!(
-            map.get("SUMMON_MANAGED_TAKEOVER").map(String::as_str),
+            map.get(crate::bridge::MANAGED_TAKEOVER_ENV)
+                .map(String::as_str),
             Some("1")
         );
         // 异类凭据被过滤，自有凭据保留
@@ -302,13 +356,50 @@ runtime:
             Some("gem-ok")
         );
         assert!(!map.contains_key("OPENAI_API_KEY"));
-        // 外来 lark-cli-wrappers 无条件从 PATH 剥离（即便未启用 with_agent_identity）
+        // 外来 lark-cli-wrappers 无条件从 PATH 剥离（reserved_entries 也不能绕过）
         let path = map.get("PATH").map(String::as_str).unwrap_or("");
         assert!(
             !path.contains("lark-cli-wrappers"),
             "foreign lark-cli-wrappers must be stripped unconditionally: {path}"
         );
         assert!(path.contains("/usr/local/bin"));
+    }
+
+    #[test]
+    fn builder_filters_runtime_owned_essentials_and_blocks_other_driver_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = test_agent(
+            r#"
+name: other-bot
+status: active
+runtime:
+  cli: unknown-cli
+  env:
+    CUSTOM_KEY: "should-be-blocked-for-other"
+    GEMINI_API_KEY: "gem-blocked"
+"#,
+            tmp.path(),
+        );
+
+        let env = ChildEnvBuilder::new()
+            .with_essential_system_env_filtered()
+            .with_agent_extra_env_for_driver(&agent, CliDriver::Other)
+            .build_sorted();
+        assert!(!env
+            .iter()
+            .any(|(k, _)| summon_core::config::agent_identity::is_runtime_owned_env_key(k)));
+        assert!(!env
+            .iter()
+            .any(|(k, _)| k == "CUSTOM_KEY" || k == "GEMINI_API_KEY"));
+
+        // 互斥模式后写覆盖前写，不残留前一次的 foreign_credential_driver。
+        let plain = ChildEnvBuilder::new()
+            .with_agent_extra_env_for_driver(&agent, CliDriver::Other)
+            .with_agent_extra_env(&agent)
+            .build();
+        assert!(plain
+            .iter()
+            .any(|(k, v)| k == "CUSTOM_KEY" && v == "should-be-blocked-for-other"));
     }
 
     #[test]
