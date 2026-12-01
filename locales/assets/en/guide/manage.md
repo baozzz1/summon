@@ -10,7 +10,7 @@ Use these for creating agents, connecting new bots, or inspecting the fleet.
 - `summon agents add <alias>`: noninteractive creation. Credentials come from
   `FEISHU_<ALIAS>_APP_ID` / `FEISHU_<ALIAS>_APP_SECRET`; absent credentials create draft.
   Set them and rerun to activate. Options: `--display / --role / --cli / --model /
-  --effort / --workspace / --force`.
+  --effort / --workspace / --force` (`--cli` accepts `claude` / `codex` / `cursor` / `traex` / `agy`; `antigravity` is an alias for `agy`).
 - `summon agents add --file <agents.yaml>`: batch fleet-as-code. Map keys are aliases;
   values are optional:
 

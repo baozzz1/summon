@@ -5,7 +5,7 @@
 # 系统输出约定(PRIMER)。叠加 ~/.summon/CLAUDE.md(全局)+ per-agent CLAUDE.md 后注入会话,
 # 冷启首教、resume 续接后也刷新一次(防被 compact/淡忘);AlreadyRunning 跳过。注入方式按 CLI 分两路:
 # - Claude:启动期 --append-system-prompt-file 读它(每轮自动加、不污染对话历史);
-# - Cursor/Codex:无启动期 flag,压成单行前置进**首条消息**搭车提交(不单独成一轮等"好"回执 ——
+# - Cursor/Codex/agy:无启动期 flag,压成单行前置进**首条消息**搭车提交(不单独成一轮等"好"回执 ——
 #   那样慢、又会让 agent 只回「好」不办正事)。
 # 所以末尾用「据此处理后面的消息」式收尾即可,别再写「请回个好」之类的回执要求。
 # summon 直接抓 agent 的结构化输出(子进程 stdout / 转录 jsonl),只保留称呼/@/附件约定 + 「自然作答」。
@@ -517,8 +517,8 @@ interrupted_reaction: SILENT
 prompt_template: "{source}:「{text}」"
 
 # 会话空闲多久发提示卡片(秒);dispatcher 空闲扫描节拍(秒)。
-# 三种捕获模式一视同仁:claude 的 tmux 与 codex/cursor 的常驻 RPC 会话进程都是「挂着不说话
-# 也一直占着」的东西,卡上的退出/保活对它们语义相同(compact 在无头 CLI 上如实回执不支持)。
+# 各捕获模式一视同仁:claude 的 tmux、codex/cursor 的常驻 RPC 与 cursor/agy 的无头 CLI Session
+# 卡上的退出/保活语义相同(compact 在无头 CLI 上如实回执不支持)。
 idle_ttl_secs: 86400
 idle_scan_secs: 300
 # 无头轮真静默上限（正整数秒）。全局或agent覆盖，下一轮生效。
@@ -532,7 +532,7 @@ background_continuation_max_secs: 3600
 # 会话空闲多久**自动退出**(秒)。null = 关(内置默认),不写这行的机器行为逐字节不变。
 #
 # 退出语义是「退出续聊」:保留 resume 记录、只释放会话进程(claude 的 tmux / codex、cursor
-# 跨轮存活的 RPC 会话),下条消息按 CLI 原生 resume 接回上下文 —— 不是重置,不丢对话。
+# 跨轮存活的 RPC 会话 / cursor、agy 的无头 CLI Session),下条消息按 CLI 原生 resume 接回上下文 —— 不是重置,不丢对话。
 # 动机是 claude 每个会话常驻 600-900MB,挂一周的群会把内存吃干,而它们的上下文其实躺在
 # 盘上、随时接得回来。
 #
@@ -564,11 +564,11 @@ timer_idle_retire_secs: 3300
 # 仅对定时器尾轮生效;人类消息尾轮的空闲归档永远续聊。per-chat 可在 schedules 面板单独开关。
 timer_idle_retire_reset: false
 
-# 跟进消息的「打断」前缀:turn 进行中,以它开头的消息打断当前轮——无头(cursor/codex)对
+# 跟进消息的「打断」前缀:turn 进行中,以它开头的消息打断当前轮——无头(cursor/codex/agy)对
 # 子进程组发 SIGINT、claude 发 tmux Esc,打断后带新消息重跑;否则追加排队(由 CLI 原生队列
 # 接力)。空字符串 = 永不打断、一律追加。
-# Cursor Headless CLI Session 默认接收同一发起人的轮内追加消息。Cursor 的 `-p` 当前没有原生
-# mid-turn 输入接口，所以 summon 会立即 SIGINT 当前轮、保留 session id，再用 `--resume` 带
+# Cursor / agy 无头 CLI Session 默认接收同一发起人的轮内追加消息。二者无头模式当前没有原生
+# mid-turn 输入接口，所以 summon 会立即 SIGINT 当前轮、保留 session id，再按原生 resume 带
 # 原提示/部分输出/新消息续跑。
 steer_cli_session: true
 
@@ -636,7 +636,7 @@ models: []
 # 按 CLI 分桶的模型候选,**冷启兜底用**。
 #
 # 面板候选的事实源是各 backend 自报的目录 —— cursor 走 ACP 时随会话下发,走 CLI 时读 `cursor-agent models`,
-# codex/traex 走 app-server 的 `model/list`。上游今天加一个模型,开一条新会话就能在面板上点到,
+# codex/traex 走 app-server 的 `model/list`,agy 读 `agy models`。上游今天加一个模型,开一条新会话就能在面板上点到,
 # 这张表不用动。它只在「目录还没抓到」时顶上:daemon 刚起、这台机器还没开过该 CLI 的会话。
 # 所以这里挑的是各家族一个稳定代表,不追新、不求穷举。cursor 只认它自己报的目录,这里不给它兜底。
 # claude 是例外 —— 它没有列模型的接口,面板候选只有这张表。
@@ -644,9 +644,10 @@ models: []
 # 模型 id 必须是**该 CLI 自己认的写法**:
 # - claude:`claude --model` 接受的 id(effort 是独立轴,见下面 efforts);
 # - cursor:`cursor-agent models` 列出的 id(推理档位烤在 model 名里,无独立 effort 轴);
-# - codex:`codex -m` 接受的 id(effort 走 -c model_reasoning_effort,见 efforts)。
+# - codex:`codex -m` 接受的 id(effort 走 -c model_reasoning_effort,见 efforts);
+# - agy:`agy models` 列出的 id(effort 走 --effort,见 efforts)。
 # 切换生效方式按 CLI 自适应:claude 往会话内注入 `/model <id>` 就地切(上下文保留),
-# cursor/codex 无头每轮自带 --model/-m(下一条消息生效,也不丢上下文)。
+# cursor/codex/agy 无头每轮自带 --model/-m(下一条消息生效,也不丢上下文)。
 # 在 config.yaml / agent.yaml 的 messaging.models_by_cli 覆盖(**per-key 合并**:只写要改的 CLI 桶,
 # 没写的桶继承这里的内置默认 —— 升级新增桶时你自动拿到,不必把三个桶都抄一遍)。
 # 飞书里 `/model <id>` 只认候选目录里的 id(backend 自报的目录优先,没有时用这里的桶;claude 另认它
@@ -700,7 +701,7 @@ default_model_by_cli: {}
 
 # 会话控制面板/onboard 上可选的逻辑 effort 档位(规范全集 none<minimal<low<medium<high<xhigh<max
 # <ultra 的子集);最终再与各 CLI 合法集求交 —— ultra 只有 codex 收,claude 桶会自动滤掉它,
-# 不必也不该在这里按 CLI 分列。只服务 claude/codex(cursor 档位烤在 model 名里)。
+# 不必也不该在这里按 CLI 分列。只服务 claude/codex/agy(cursor 档位烤在 model 名里)。
 efforts:
   - low
   - medium

@@ -14,7 +14,7 @@ Rust CLI 提供配置、管理和诊断入口。daemon 负责长连接事件分�
 ## 会话与投递
 
 Claude Code 的交互会话运行于 tmux，daemon 读取结构化转录。
-Codex 和 Cursor 使用各自支持的 RPC 通道，进程与会话按后端契约管理。
+Codex / Trae 与 Cursor ACP 使用各自支持的 RPC 通道，Cursor CLI 与 Antigravity（`agy`）使用按轮无头子进程（CLI Session），进程与会话按后端契约管理。
 回复、过程内容和子 agent 事件分别跟踪投递状态。
 
 入站任务持久化后进入所属会话。恢复、接管和补发必须证明身份及处理归属，

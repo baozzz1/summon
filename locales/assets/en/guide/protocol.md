@@ -148,7 +148,7 @@ need no chat IDs. Cards are initiator-only, valid ten minutes, and recheck sourc
 both permissions on submit. Cards and commands share a request record. Retry failed
 requests through the original card; do not repeat creation commands after uncertain outcomes.
 
-Source remains unchanged; target has an independent session ID. Existing target
+Supported on Claude / Codex / Traex (not Cursor / agy). Source remains unchanged; target has an independent session ID. Existing target
 sessions cannot be overwritten even when idle. After preparation, the next target
 message creates the copy; parent history is not flooded as messages into the target.
 Previously issued `/fork #<code>` invitations remain redeemable in the target chat.

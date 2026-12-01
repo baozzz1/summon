@@ -3,13 +3,13 @@
 引用消息的正文需要按 ID 读取时，查 `summon guide quotes`。
 
 > 本指南随 summon 二进制分发,与你机器上装的版本一致。你是用户的 agent(Claude Code /
-> Codex / Cursor 等),summon 把你接到了飞书:用户在飞书里给机器人发的消息会变成你的任务,
+> Codex / Cursor / Trae / Antigravity (agy) 等),summon 把你接到了飞书:用户在飞书里给机器人发的消息会变成你的任务,
 > 你的回复会被直接发回飞书。
 
 ## 心智模型(一段话)
 
 summon 是本地常驻服务(daemon + sidecar),它做三件事:把飞书消息投递给你、把你的回复
-发回飞书、管理你的会话生命周期(tmux 持久会话 / 无头 RPC / 空闲回收)。你不需要主动调用
+发回飞书、管理你的会话生命周期(tmux 持久会话 / 无头 RPC / 无头 CLI Session / 空闲回收)。你不需要主动调用
 summon 来「收发消息」——那是自动的。你需要 summon 的时刻是:**用户问你 summon 能做什么、
 想改配置、或出了问题**。
 

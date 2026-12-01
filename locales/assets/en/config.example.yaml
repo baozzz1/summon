@@ -27,7 +27,7 @@
 #   # Pin defaults instead of following backend changes; merged per CLI.
 #   default_model_by_cli:
 #     codex: gpt-5.6-sol
-#   efforts: [low, medium, high, xhigh, max] # Claude/Codex; Cursor encodes effort in model.
+#   efforts: [low, medium, high, xhigh, max] # Claude/Codex/agy; Cursor encodes effort in model.
 #   default_reaction: OK
 #   document_comments_enabled: false # Global/agent only; drafts require owner approval.
 #   # Layered defaults: built-in → global → agent → chat.

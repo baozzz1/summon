@@ -47,7 +47,7 @@
 ## macOS 隐私授权弹窗
 
 summon 起的 agent CLI 及其工具（脚本、编译出的小程序）申请语音识别、麦克风、桌面 / 文稿 / 外接盘等
-隐私权限时，macOS 按 agent 的 CLI 认人：弹窗写的是 `claude`、`codex`、`cursor-agent` 这类可执行文件名，
+隐私权限时，macOS 按 agent 的 CLI 认人：弹窗写的是 `claude`、`codex`、`cursor-agent`、`agy` 这类可执行文件名，
 授权记在「系统设置 → 隐私与安全性」里对应的条目上，不记在 summon 上（`macos.agent_privacy_identity`，
 默认开）。
 
@@ -67,13 +67,13 @@ summon 起的 agent CLI 及其工具（脚本、编译出的小程序）申请�
 - agent 本轮调用 `summon session end`，正常完成后退出，原回复末尾显示退出状态与归档按钮。
 
 不想空闲自动退就把对应字段关掉(注意 `timer_idle_retire_secs: 0` 才是关)。两者都不分捕获模式,
-claude 与 codex/cursor 同一条通路。
+claude 与 codex/cursor/agy 同一条通路。
 
 ## 你(agent)被 summon 打断了
 
 `/stop`、daemon 重启、用户点「⏸ 打断」都会打断当前轮。打断后:
 
-- 无头(codex/cursor):软打断优先,只停这一轮,会话进程留着,下条消息接回上下文;
+- 无头(codex/cursor/agy):软打断优先,只停这一轮(RPC 保留常驻会话进程,CLI Session 终止本轮子进程),下条消息按原会话接回上下文;
 - tmux(claude):会话本身不受影响,重开一轮即可。
 - 不要在被打断后试图「补发」上一轮的回复 —— 先看用户的新消息说什么。
 

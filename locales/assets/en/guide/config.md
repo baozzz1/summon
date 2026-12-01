@@ -25,8 +25,9 @@ Top-level `primary_agent` names the agent whose CLI, model and account run the a
 dashboard's Insights page. Empty (default) means automatic: the agent with the most tokens in the
 last 30 days, or, before there is any usage, the earliest configured agent (by when its agent
 directory was created). A named agent that is missing, disabled or not routable also falls back to
-automatic. Only the Insights analysis uses it; a main agent on cursor cannot run the analysis
-(one-shot runs cannot reliably disable hooks). Changes take effect immediately.
+automatic. Only the Insights analysis uses it; a main agent on cursor (one-shot runs cannot reliably
+disable hooks) or agy (no reliable read-only, tool-free one-shot mode) cannot run the
+analysis. Changes take effect immediately.
 
 ## Layers and activation
 
@@ -38,7 +39,7 @@ listed below support chat overrides; other fields are not `/set` keys.
 | Language | Immediately on reload; no daemon restart |
 | Message display / layered switches | Snapshot next turn; running turn keeps its settings |
 | Models, directory, environment, CLI path, permission policy | Next startup/reconnect; dedicated command receipts take precedence |
-| agent.reactions, agent.feed, opening primer | Next primer injection; Claude/Codex startup/resume, Cursor new session |
+| agent.reactions, agent.feed, opening primer | Next primer injection; Claude/Codex startup/resume, Cursor / agy new session |
 | codex_platform_tools | New native session; /quit and resume do not refresh tools |
 | preview_server / web_terminal listener settings | Daemon restart |
 | sentinel | Next poll |
@@ -97,7 +98,8 @@ original link. Manual stops, disabling cancellations, or undetermined owners pro
 no notice. Documents that meet neither the bot-ownership rules nor the owner-mention
 authorization only record task state. Disabling the master switch cancels running drafts
 and blocks publishing, retaining unstarted tasks/frozen drafts; new notifications
-while disabled end immediately.
+while disabled end immediately. Drafting requires a backend with a restricted read-only
+one-shot mode (Claude / Codex / Traex); Cursor and agy do not support document comment drafting.
 
 ## Idle and retirement
 
@@ -114,14 +116,14 @@ while disabled end immediately.
 
 ## During turns
 
-- `headless_stall_secs`: 1800 positive seconds for true silence in Codex/Cursor.
+- `headless_stall_secs`: 1800 positive seconds for true silence in Codex/Cursor/agy headless turns.
   Global/agent changes apply next turn. With tools, subagents, or fresh engine
   heartbeat, the limit is at least 30 minutes and never below the configured value.
   Heartbeat freshness is independently 240 seconds; waiting for humans pauses decisions.
 - `steer_transcript` / `steer_rpc`: true. New messages steer the CLI instead of waiting
   for turn end, potentially combining answers. Progress marks actual consumption.
   Each route is independently disableable. `steer_cli_session` separately controls
-  Cursor CLI interrupt/resume steering (true); Cursor ACP does not support it.
+  headless CLI Session (Cursor CLI / agy) interrupt/resume steering (true); Cursor ACP does not support it.
   While Claude's main agent is done and only background tasks remain, new queued
   messages run as independent turns with new requester permissions/credentials.
   Background subagents retain original permissions; later main output joins the then
@@ -141,8 +143,8 @@ All fields above belong under messaging.
 
 ## Models
 
-Backend catalogs drive panel candidates: Codex/Traex model/list and Cursor
-availableModels. New upstream entries appear without configuration edits. Feishu
+Backend catalogs drive panel candidates: Codex/Traex model/list, Cursor
+availableModels / cursor-agent models, and agy `agy models`. New upstream entries appear without configuration edits. Feishu
 /model accepts catalog IDs (Claude also accepts built-in aliases/current model);
 unmatched input leaves values unchanged and offers nearest candidates. For IDs outside
 the catalog use local `summon agents model <agent> <id>`.
@@ -268,7 +270,7 @@ app owner. A nonempty list disables this owner fallback.
 
 | runtime field | Purpose / default |
 |---|---|
-| cli / cli_cmd | backend / executable override; prefer onboard |
+| cli / cli_cmd | backend (`claude` / `codex` / `cursor` / `traex` / `agy`; `antigravity` is an alias for `agy`) / executable override; prefer onboard |
 | capture | Cursor cli/exec selects CLI Session, otherwise ACP; new Cursor agents from onboard / bind / `agents add` get `cli`. SID namespaces differ |
 | working_dir / chat_working_dirs | default/chat directory; /cd overrides |
 | resume | inherits global resume_sessions unless explicitly set |
@@ -281,7 +283,7 @@ app owner. A nonempty list disables this owner fallback.
 | execution.target / execution.working_dir | remote tools target / absolute remote directory |
 | tmux_name / seed | session name / initial input; usually omit |
 | rpc_model | Cursor ACP parameter migration; maintain through session controls |
-| headless | compatibility only; Claude fixed Transcript, Codex/Traex fixed RPC |
+| headless | compatibility only; Claude fixed Transcript, Codex/Traex fixed RPC, agy fixed headless CLI Session (default `--dangerously-skip-permissions`, resumes via `--conversation`) |
 
 Global codex.sandbox defaults to danger-full-access, also read-only/workspace-write.
 approval_policy defaults to never, also untrusted/on-request. Interactive requests go

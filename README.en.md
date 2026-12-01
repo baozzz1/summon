@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Bring your coding agent into Feishu (Lark).** @ a bot in a group chat and it runs
-Claude Code, Codex, Cursor or Trae on your own machine, then posts the result back to the chat.
+Claude Code, Codex, Cursor, Trae or Antigravity (`agy`) on your own machine, then posts the result back to the chat.
 
 ![@ the bot in a group: the progress card streams updates and the conclusion lands in the chat (illustration)](assets/demo.gif)
 
@@ -42,7 +42,7 @@ first.
 
 Before you start:
 
-- At least one AI CLI that is logged in and on your PATH: Claude Code, Codex, Cursor or Trae.
+- At least one AI CLI that is logged in and on your PATH: Claude Code, Codex, Cursor, Trae or Antigravity (`agy`).
 - Interactive Claude Code sessions need tmux 3.6 or newer.
 - A Feishu account that can create custom enterprise apps. The app needs the bot capability and
   long-connection event subscription. The open platform has no API for creating apps, so this step is
@@ -67,7 +67,7 @@ Before you start:
 
 ## Who should use it / who should not
 
-**Good fit**: your team uses Feishu; you already use Claude Code, Codex, Cursor or Trae; you want the
+**Good fit**: your team uses Feishu; you already use Claude Code, Codex, Cursor, Trae or Antigravity (`agy`); you want the
 agent's work to be visible in the chat.
 
 **Not a fit**: you do not use Feishu (summon is tightly coupled to Feishu's long connection and cards;

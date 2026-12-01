@@ -7,7 +7,7 @@ and passes work to a receiver. Groups require @ of the current agent. Permission
   then `/compact` in place. The session stays and work does not restart automatically.
   Instructions ask you to reread the handoff on the next user message and continue
   from notes or Next steps. The summary may or may not retain that request; the file stays on disk.
-- `/handoff [notes]` on other sessions (Codex / Cursor): archive the old session
+- `/handoff [notes]` on other sessions (Codex / Cursor / agy): archive the old session
   (`/resume` can restore), then start the same agent's new session with “Read handoff <path>, then <notes>”.
 - `/handoff @agent [notes]`: hand over to another local summon agent whose bot is in
   this chat and whose conversation list permits the requester. Summon delivers the

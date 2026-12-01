@@ -13,10 +13,10 @@
 #   idle_ttl_secs: 86400     # 会话空闲多久发提示卡片(秒)
 #   idle_scan_secs: 300      # 空闲扫描节拍(秒)
 #   # 会话控制面板的模型候选,**按 CLI 分桶**。面板候选正常走各 backend 自报的目录
-#   # (cursor 的 availableModels、codex/traex 的 model/list),这张表只在目录还没抓到的
+#   # (cursor 的 availableModels / cursor-agent models、codex/traex 的 model/list、agy 的 agy models),这张表只在目录还没抓到的
 #   # 冷启窗口顶上;claude 没有列模型的接口,它的候选只有这张表。
 #   # 各 CLI 模型命名空间互不通用(同一 Opus 5,claude 里叫 claude-opus-5,cursor 里叫
-#   # claude-opus-5-high),id 必须写该 CLI 自己认的(cursor 的看 `cursor-agent models`)。
+#   # claude-opus-5-high),id 必须写该 CLI 自己认的(cursor 的看 `cursor-agent models`,agy 的看 `agy models`)。
 #   # 覆盖按 CLI 桶逐项合并,没写的桶继续继承内置默认。切换生效方式按 CLI 自适应:
 #   # claude 会话内 /model 就地切、无头下一条消息生效。
 #   models_by_cli:
@@ -30,7 +30,7 @@
 #   # 上游换代时跟着换;钉了就以钉的为准。同样按 CLI 逐项合并。
 #   default_model_by_cli:
 #     codex: gpt-5.6-sol
-#   # 面板的独立 effort 档位候选(只对 claude/codex 渲染;cursor 档位烤在 model 名里,无此轴)。
+#   # 面板的独立 effort 档位候选(只对 claude/codex/agy 渲染;cursor 档位烤在 model 名里,无此轴)。
 #   efforts: [low, medium, high, xhigh, max]
 #   # 工程表情:收到消息即贴 / 完成补;default_reaction 是候选集外值的回退。
 #   default_reaction: OK

@@ -22,7 +22,7 @@ DM commands retain text receipts.
 - /queue <message>: run separately after the active turn, without steering; ordinary
   message if no turn is running.
 - /handoff [@agent] [notes]: write a handoff; another local agent in this chat receives
-  it if mentioned. Otherwise Claude compacts in place; Codex/Cursor archive and start
+  it if mentioned. Otherwise Claude compacts in place; Codex/Cursor/agy archive and start
   a new session from the file. See handoff guide.
 - /clear: rotate native session with confirmation card.
 - /cd <path>: change this session's working directory.
@@ -44,8 +44,9 @@ DM commands retain text receipts.
   fragments. Unknown input leaves settings and offers candidates. Bare /model shows
   usage/buttons; /session also has chat/default groups. For out-of-catalog defaults,
   use local summon agents model <agent> <id>.
-- /effort <level>, /effort default <level>, /effort inherit: same layers. Cursor uses
-  reasoning in the session panel's Cursor parameters instead of separate effort.
+- /effort <level>, /effort default <level>, /effort inherit: same layers, for backends
+  with independent effort (Claude / Codex / agy; agy accepts low/medium/high/xhigh/max).
+  Cursor uses reasoning in the session panel's Cursor parameters instead of separate effort.
 - When recommending a switch, provide a copyable complete /model command or ask the
   user to open /model candidates; do not invent a model name to type.
 - /quota on|off: reply badge quota. Claude/Codex show 5h and 7d remaining/reset times;
@@ -69,8 +70,8 @@ DM commands retain text receipts.
   privately delivers full instructions to the target agent.
 - /delegate auto on|off or bare: Owner controls/views this chat's autonomous delegation.
 - /fork: select new/existing target from source card; also /fork new <name> or /fork to
-  <full name>. Existing target sessions are never overwritten. Continue with next
-  target message; see protocol.
+  <full name>. Supported on Claude / Codex / Traex (not Cursor / agy). Existing target sessions are
+  never overwritten. Continue with next target message; see protocol.
 - /fleet: local/remote fleet running/idle state.
 - /bridge: advanced external Claude/Cursor/Codex session takeover.
 
@@ -79,7 +80,7 @@ DM commands retain text receipts.
 Both cards are **private to the requester**, never put links in groups, and require
 chat operation permission.
 
-- /term: Claude browser terminal card, view-only/interactive. Headless Codex/Cursor
+- /term: Claude browser terminal card, view-only/interactive. Headless Codex/Cursor/agy
   have no terminal and report that.
 - /dash: dashboard for machine/agent/chat settings, schedules, and documents. Link
   single-use, lifetime preview_server.token_ttl_secs, then a 12-hour browser session.

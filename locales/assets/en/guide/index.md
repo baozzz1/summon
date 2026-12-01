@@ -3,14 +3,14 @@
 For quoted message bodies that need retrieval by ID, see `summon guide quotes`.
 
 > This guide ships with summon and matches the installed binary. You are the user's
-> agent (Claude Code / Codex / Cursor etc.); summon connects you to Feishu. Messages
+> agent (Claude Code / Codex / Cursor / Trae / Antigravity (agy), etc.); summon connects you to Feishu. Messages
 > sent to the bot become your tasks, and your replies are sent directly to Feishu.
 
 ## Mental model
 
 Summon is a local persistent service (daemon + sidecar). It delivers Feishu messages,
 returns your replies, and manages session lifecycles (persistent tmux / headless RPC /
-idle retirement). You do not call summon to receive or send ordinary replies; that is
+headless CLI Session / idle retirement). You do not call summon to receive or send ordinary replies; that is
 automatic. Use summon when the user asks about its capabilities, configuration, or failures.
 
 ## Chapters
