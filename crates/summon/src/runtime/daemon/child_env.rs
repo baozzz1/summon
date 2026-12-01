@@ -39,7 +39,7 @@ enum ExtraEnvMode<'a> {
 /// 无论调用方以何种顺序调用各 `with_*` 方法，`build` / `build_sorted` 始终按固定 6 阶段执行：
 /// 1. 可选系统白名单基线（`essential_system_env`，已净化 `PATH`）；
 /// 2. agent 扩展环境（`resolve_extra_env`，过滤 `runtime_owned` 键及可选的异类 CLI 凭据）与显式基础条目；
-/// 3. 无条件净化所有 `PATH` 条目，剥离任何外来 `lark-cli-wrappers` 目录；
+/// 3. 无条件净化所有 `PATH` 条目（剥离任何外来 `lark-cli-wrappers` 目录）并清除全部 `FEISHU_*` 键；
 /// 4. 可选本 agent 飞书身份与 `lark-cli` 隔离（基于前 3 步最终生效的 `PATH` 计算并合并，绝不覆盖 `SUMMON_*`）；
 /// 5. 显式 `SUMMON_*` 保留键与会话身份三件套去重后强制落位；
 /// 6. 托管会话标记（`MANAGED_SESSION_ENV` / `MANAGED_TAKEOVER_ENV`）去重后最后落位。
@@ -110,8 +110,8 @@ impl<'a> ChildEnvBuilder<'a> {
 
     /// 追加显式基础环境变量（位于 `extra_env` 之后、身份隔离与保留键之前，同名键后写覆盖）。
     ///
-    /// 调用方须保证不传入外部不可信的 `FEISHU_*` 键；`PATH` 会在 Stage 3 无条件净化外来
-    /// `lark-cli-wrappers`，`SUMMON_*` 会话身份与托管标记会在 Stage 5/6 强制覆写。
+    /// Stage 3 会无条件剥离全部 `FEISHU_*` 键及 `PATH` 中的外来 `lark-cli-wrappers` 目录，
+    /// Stage 5/6 会强制覆写 `SUMMON_*` 会话身份与托管标记。
     pub(crate) fn with_base_entries<I>(mut self, entries: I) -> Self
     where
         I: IntoIterator<Item = (String, String)>,
@@ -164,6 +164,14 @@ impl<'a> ChildEnvBuilder<'a> {
 
     /// 按固定安全顺序构建最终环境变量列表（保证无重复键）。
     pub(crate) fn build(self) -> Vec<(String, String)> {
+        let essentials = match self.essential_mode {
+            EssentialEnvMode::None => Vec::new(),
+            EssentialEnvMode::All | EssentialEnvMode::FilterRuntimeOwned => essential_system_env(),
+        };
+        self.build_with_essentials(essentials)
+    }
+
+    fn build_with_essentials(self, essentials: Vec<(String, String)>) -> Vec<(String, String)> {
         let mut env: Vec<(String, String)> = Vec::new();
 
         // 1. 系统白名单基线。
@@ -172,7 +180,7 @@ impl<'a> ChildEnvBuilder<'a> {
             EssentialEnvMode::All | EssentialEnvMode::FilterRuntimeOwned => {
                 let filter_runtime_owned =
                     matches!(self.essential_mode, EssentialEnvMode::FilterRuntimeOwned);
-                for (key, value) in essential_system_env() {
+                for (key, value) in essentials {
                     if filter_runtime_owned
                         && summon_core::config::agent_identity::is_runtime_owned_env_key(&key)
                     {
@@ -209,8 +217,10 @@ impl<'a> ChildEnvBuilder<'a> {
             upsert_env(&mut env, key, value);
         }
 
-        // 3. 无条件净化所有 PATH 条目中的外来 lark-cli-wrappers 目录。
+        // 3. 无条件净化所有 PATH 条目中的外来 lark-cli-wrappers 目录，并清除全部 FEISHU_* 键；
+        //    合法飞书凭据仅由 Stage 4 `with_agent_identity` 注入。
         sanitize_path_entries(&mut env);
+        env.retain(|(k, _)| !summon_core::config::agent_identity::is_feishu_identity_key(k));
 
         // 4. 本 agent 飞书身份与 lark-cli 隔离（按当前有效 PATH 探测并合并，绝不覆盖 SUMMON_*）。
         if let Some(agent) = self.identity_agent {
@@ -315,6 +325,11 @@ runtime:
             .with_base_entries(vec![
                 ("SUMMON_AGENT".into(), "base-forged".into()),
                 ("SUMMON_MANAGED_SESSION".into(), "0".into()),
+                ("FEISHU_APP_ID".into(), "base-forged-feishu-id".into()),
+                (
+                    "FEISHU_SIBLING_APP_SECRET".into(),
+                    "base-forged-sibling".into(),
+                ),
             ])
             .with_agent_extra_env_for_driver(&agent, CliDriver::Agy)
             .build_sorted();
@@ -340,6 +355,7 @@ runtime:
             Some("kept")
         );
         assert!(!map.contains_key("FEISHU_APP_ID"));
+        assert!(!map.contains_key("FEISHU_SIBLING_APP_SECRET"));
         assert_eq!(
             map.get(crate::bridge::MANAGED_SESSION_ENV)
                 .map(String::as_str),
@@ -381,14 +397,40 @@ runtime:
             tmp.path(),
         );
 
-        let env = ChildEnvBuilder::new()
+        let synth_essentials = vec![
+            ("SUMMON_HOME".into(), "/tmp/synth-summon-home".into()),
+            ("FEISHU_APP_SECRET".into(), "synth-leaked-secret".into()),
+            (
+                "PATH".into(),
+                "/tmp/foreign/lark-cli-wrappers/peer:/usr/bin".into(),
+            ),
+            ("HOME".into(), "/tmp/synth-home".into()),
+        ];
+
+        // EssentialEnvMode::All 保留非身份 SUMMON_* 运维键，但仍剥离 FEISHU_* 与外来 wrapper。
+        let kept_all = ChildEnvBuilder::new()
+            .with_essential_system_env()
+            .build_with_essentials(synth_essentials.clone());
+        assert!(kept_all
+            .iter()
+            .any(|(k, v)| k == "SUMMON_HOME" && v == "/tmp/synth-summon-home"));
+        assert!(!kept_all.iter().any(|(k, _)| k == "FEISHU_APP_SECRET"));
+        assert!(!kept_all
+            .iter()
+            .any(|(k, v)| k == "PATH" && v.contains("lark-cli-wrappers")));
+
+        // EssentialEnvMode::FilterRuntimeOwned 剔除全部 runtime-owned 键（含 SUMMON_HOME）。
+        let filtered = ChildEnvBuilder::new()
             .with_essential_system_env_filtered()
             .with_agent_extra_env_for_driver(&agent, CliDriver::Other)
-            .build_sorted();
-        assert!(!env
+            .build_with_essentials(synth_essentials);
+        assert!(filtered
+            .iter()
+            .any(|(k, v)| k == "HOME" && v == "/tmp/synth-home"));
+        assert!(!filtered
             .iter()
             .any(|(k, _)| summon_core::config::agent_identity::is_runtime_owned_env_key(k)));
-        assert!(!env
+        assert!(!filtered
             .iter()
             .any(|(k, _)| k == "CUSTOM_KEY" || k == "GEMINI_API_KEY"));
 

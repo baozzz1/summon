@@ -188,17 +188,23 @@ fn generate_for_backend(
     let cancelled = control.cancelled;
     let driver = CliDriver::from_kind(agent.cli_kind());
     use summon_core::driver::{OneShotReadOnlyRefusal, OneShotReadOnlySupport};
-    match driver.capabilities().one_shot_read_only {
-        OneShotReadOnlySupport::Supported => {}
-        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::UnknownCli) => {
-            anyhow::bail!("{}", summon_i18n::format!("r7e507285a2"));
-        }
+    match (driver, driver.capabilities().one_shot_read_only) {
+        (_, OneShotReadOnlySupport::Supported) => {}
         // 无法关闭用户、企业和团队 hooks 的后端不能用于受限只读评论起草。
-        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::HooksCannotBeDisabled) => {
+        (
+            CliDriver::Cursor,
+            OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::HooksCannotBeDisabled),
+        ) => {
             anyhow::bail!("{}", summon_i18n::format!("r94aea73818"));
         }
-        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::NoReadOnlyMode) => {
+        (
+            CliDriver::Agy,
+            OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::NoReadOnlyMode),
+        ) => {
             anyhow::bail!("{}", summon_i18n::format!("agy.comment_draft_unsupported"));
+        }
+        (_, OneShotReadOnlySupport::Unsupported(_)) => {
+            anyhow::bail!("{}", summon_i18n::format!("r7e507285a2"));
         }
     }
     let temp = tempfile::tempdir()?;

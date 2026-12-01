@@ -909,10 +909,7 @@ pub(super) fn merge_identity_env(
 /// - 若 `base_path` 非空，按 `base_path` 探测 `lark-cli`（覆盖仅在 agent 配置工具目录中出现的情形）；
 /// - 若 wrapper 写盘失败，fail-closed 从有效 `PATH` 中剔除包含可执行 `lark-cli` 的目录，
 ///   阻断回落到全局默认 profile 的通路。
-pub fn agent_lark_cli_env_for_path(
-    agent: &Agent,
-    base_path: Option<&str>,
-) -> Vec<(String, String)> {
+fn agent_lark_cli_env_for_path(agent: &Agent, base_path: Option<&str>) -> Vec<(String, String)> {
     let Some(alias) = agent_alias(agent) else {
         return Vec::new();
     };

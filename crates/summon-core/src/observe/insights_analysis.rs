@@ -102,17 +102,17 @@ pub enum Unsupported {
 /// claude 走 `-p` 一次性运行,codex / traex 走 app-server 的临时只读 thread;其余不支持。
 pub fn support(driver: CliDriver) -> Result<(), Unsupported> {
     use crate::driver::{OneShotReadOnlyRefusal, OneShotReadOnlySupport};
-    match driver.capabilities().one_shot_read_only {
-        OneShotReadOnlySupport::Supported => Ok(()),
-        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::HooksCannotBeDisabled) => {
-            Err(Unsupported::Cursor)
-        }
-        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::NoReadOnlyMode) => {
-            Err(Unsupported::Agy)
-        }
-        OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::UnknownCli) => {
-            Err(Unsupported::UnknownCli)
-        }
+    match (driver, driver.capabilities().one_shot_read_only) {
+        (_, OneShotReadOnlySupport::Supported) => Ok(()),
+        (
+            CliDriver::Cursor,
+            OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::HooksCannotBeDisabled),
+        ) => Err(Unsupported::Cursor),
+        (
+            CliDriver::Agy,
+            OneShotReadOnlySupport::Unsupported(OneShotReadOnlyRefusal::NoReadOnlyMode),
+        ) => Err(Unsupported::Agy),
+        (_, OneShotReadOnlySupport::Unsupported(_)) => Err(Unsupported::UnknownCli),
     }
 }
 
