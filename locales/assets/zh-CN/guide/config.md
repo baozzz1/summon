@@ -18,7 +18,7 @@
 全局顶层 `primary_agent` 指定控制台洞察页「分析」由哪个 agent 来跑(用它自己的 CLI、模型与账号)。
 留空(默认)即自动：近 30 天 token 用量最多的 agent;还没有用量时取最早配置的(按 agent 目录的创建
 时刻)。指定的 agent 不存在、已停用或不可路由时同样回落到自动。目前只有洞察分析使用它；主 agent 用
-cursor 时不支持分析(一次性运行无法可靠关闭 hooks)。修改后立即生效。
+cursor（一次性运行无法可靠关闭 hooks）或 agy（尚无可靠的纯只读零工具一次性运行模式）时不支持分析。修改后立即生效。
 
 ## 覆盖层级与生效时机
 
@@ -28,7 +28,7 @@ cursor 时不支持分析(一次性运行无法可靠关闭 hooks)。修改后�
 | --- | --- |
 | 消息展示、分级开关 | 下一轮读取快照；当前轮保持开跑时的设置 |
 | 模型、工作目录、环境、CLI 路径与权限策略 | 下次会话启动或重连；使用对应命令时以命令回执为准 |
-| `agent.reactions`、`agent.feed`、开场约定 | 下次注入 PRIMER；Claude/Codex 启动或 resume，Cursor 需要新会话 |
+| `agent.reactions`、`agent.feed`、开场约定 | 下次注入 PRIMER；Claude/Codex 启动或 resume，Cursor / agy 需要新会话 |
 | `codex_platform_tools` | 新建原生会话，`/quit` 后续聊不足以更新工具表 |
 | `preview_server`、`web_terminal` 的监听配置 | daemon 重启 |
 | `sentinel` | 下一次轮询读取配置 |
@@ -71,7 +71,7 @@ cursor 时不支持分析(一次性运行无法可靠关闭 hooks)。修改后�
 CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comments stop <id> --agent <别名>`。
 停止会结束本次起草并回收进程，任务状态持久保存。完整草稿通过飞书审批卡由 owner 批准发布。
 
-开启后，每条评论使用一次临时起草进程；完整草稿生成后发 owner 审批卡，批准后才发布回复。起草总时限默认 5 分钟，失败、超时、取消或重启中断后任务终止，不自动重试；失败、超时与重启中断会尽力给 owner 发一次失败通知卡，已核验访问授权的带文档标题、评论与原文档入口；手动停止、关闭开关取消的、还没确定 owner 的不发，不满足 bot 归属条件且没有通过 owner 提及授权的文档只记入任务状态。关闭开关会取消正在进行的起草，并阻止发布；尚未启动的任务和冻结草稿保留，关闭期间收到的新评论直接结束处理。
+开启后，每条评论使用一次临时起草进程；完整草稿生成后发 owner 审批卡，批准后才发布回复。起草总时限默认 5 分钟，失败、超时、取消或重启中断后任务终止，不自动重试；失败、超时与重启中断会尽力给 owner 发一次失败通知卡，已核验访问授权的带文档标题、评论与原文档入口；手动停止、关闭开关取消的、还没确定 owner 的不发，不满足 bot 归属条件且没有通过 owner 提及授权的文档只记入任务状态。关闭开关会取消正在进行的起草，并阻止发布；尚未启动的任务和冻结草稿保留，关闭期间收到的新评论直接结束处理。文档评论起草仅支持具备受限只读一次性运行能力的后端（Claude / Codex / Traex）；Cursor 与 agy 不支持文档评论起草。
 
 ## 空闲与回收(最常被问)
 
@@ -89,12 +89,12 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 
 ## 轮内行为
 
-- `messaging.headless_stall_secs`（默认1800，即30分钟，正整数秒）—— Codex/Cursor无头轮距上次产出的真静默上限。全局或agent配置，下一轮生效；例如 `1800` 为30分钟。工具、子agent或新鲜引擎心跳存在时，上限至少30分钟，且不短于配置值。引擎心跳新鲜度独立为240秒，等待真人时暂停裁决。
+- `messaging.headless_stall_secs`（默认1800，即30分钟，正整数秒）—— Codex/Cursor/agy 无头轮距上次产出的真静默上限。全局或agent配置，下一轮生效；例如 `1800` 为30分钟。工具、子agent或新鲜引擎心跳存在时，上限至少30分钟，且不短于配置值。引擎心跳新鲜度独立为240秒，等待真人时暂停裁决。
 
 - `messaging.steer_transcript`(默认开)/ `messaging.steer_rpc`(默认开)—— 你正在跑一轮时
   用户又发消息,是直接注入你的队列(true)还是排队等本轮结束(false)。开着时连发的消息
   可能被合成一轮回答,过程展示上会有一个「收到追加消息」的分隔;两条路机制不同,
-  出问题可以只关一条。`messaging.steer_cli_session`（默认开）单独控制 Cursor CLI 的打断续跑式追加消息；Cursor ACP 不支持这条机制。
+  出问题可以只关一条。`messaging.steer_cli_session`（默认开）单独控制无头 CLI Session（Cursor CLI / agy）的打断续跑式追加消息；Cursor ACP 不支持这条机制。
   Claude 主 Agent 已完成当前输出、仅等待后台任务时，排队的新消息会按独立轮次处理，使用新发起人的权限和凭证；后台任务继续运行，它的子 agent 仍按原发起人的权限执行，跑完后主 Agent 的后续输出并进当时正在进行的那一轮回复，没有轮在进行时由会话镜像转发。`messaging.session_mirror` 关闭时不提前处理，排队消息等后台任务完成。主 Agent 正在执行时，只有同一发起人的消息能追加进当前轮，其他消息排队。
 - `messaging.hide_thinking`(默认关)—— 隐藏思考过程。**经网关接入、thinking 明文可见的模型建议开**,
   等同 claude 自家模型的加密思考体验。
@@ -185,7 +185,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
   (默认 600)查一次,用它的几个 agent 共享结果。凭据默认读 cursor-agent 自己的登录态(macOS
   钥匙串,Linux `~/.config/cursor/auth.json`);放在别处时写 `token_command`,它的 stdout 输出
   access token,运行时只有 PATH、HOME 这类基础环境。配了 `runtime.cli_cmd` / `runtime.env` 的
-  agent,以及经代理接入 Cursor 模型的非 `cli: cursor` agent(例如 `cli: claude` + 代理),都要在
+  agent,以及经代理接入 Cursor 模型的非 `cli: cursor` agent(例如 `cli: claude` 或 `cli: agy` + 代理),都要在
   agent.yaml 写 `runtime.cursor_quota_token_command`(在该 agent 的环境里跑),否则不查(证明不了是
   同一个账号);启用后按 Cursor 计费周期显示 `quota N%`(不标 `7d`)。凭据失效或接口不认时角标不再
   显示额度。`enabled: false` 整机关掉
@@ -235,7 +235,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 
 | `runtime` 字段 | 用途 / 默认 |
 | --- | --- |
-| `cli` / `cli_cmd` | backend 种类 / 自定义可执行命令；优先用 onboard 配置 |
+| `cli` / `cli_cmd` | backend 种类（`claude` / `codex` / `cursor` / `traex` / `agy`，`antigravity` 为 `agy` 别名）/ 自定义可执行命令；优先用 onboard 配置 |
 | `capture` | 仅 Cursor 可用 `cli`（或 `exec`）选择 CLI Session，不写时走 ACP；onboard / bind / `agents add` 新建的 Cursor agent 会写上 `cli`。两种通道的 SID 不互通 |
 | `working_dir` / `chat_working_dirs` | 默认目录 / 按 chat 绑定目录；`/cd` 保存的目录优先 |
 | `resume` | 继承全局 `resume_sessions`；显式布尔值覆盖 |
@@ -248,7 +248,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 | `execution.target` / `execution.working_dir` | 远程工具执行目标 / 目标机器上的绝对工作目录 |
 | `tmux_name` / `seed` | 自定义 tmux 会话名 / CLI 初始输入，通常留空 |
 | `rpc_model` | Cursor ACP 参数迁移字段，使用会话模型控制入口维护当前参数 |
-| `headless` | 兼容字段；Claude 固定 Transcript，Codex/Traex 固定 RPC，不用它选择捕获通道 |
+| `headless` | 兼容字段；Claude 固定 Transcript，Codex/Traex 固定 RPC，agy 固定无头 CLI Session（默认 `--dangerously-skip-permissions`，按 `--conversation` 续接），不用它选择捕获通道 |
 
 全局 `codex.sandbox` 默认 `danger-full-access`，可选 `read-only`、`workspace-write`；
 `codex.approval_policy` 默认 `never`，可选 `untrusted`、`on-request`。交互策略下 provider 发出的

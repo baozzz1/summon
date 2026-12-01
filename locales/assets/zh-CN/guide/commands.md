@@ -20,7 +20,7 @@
 - `/new <内容>` —— 用这句话开一个新会话(不转发给 agent;不带内容等同 `/reset`)
 - `/queue <内容>` —— 这条排在正在跑的那一轮之后单独跑,不插进那一轮(没有在跑的轮时就是一条普通消息)
 - `/handoff [@agent] [备注]` —— 当前 agent 写交接文件:@ 本群另一个 agent 就交给它(当前会话随后退出);
-  不 @ 时有交互式压缩命令的会话(目前是 claude)原地 `/compact`,其余(codex / cursor)归档当前会话、
+  不 @ 时有交互式压缩命令的会话(目前是 claude)原地 `/compact`,其余(codex / cursor / agy)归档当前会话、
   开新会话从交接文件接着做(`summon guide handoff`)
 - `/clear` —— 轮换原生 session(带确认卡)
 - `/cd <路径>` —— 切换本会话的工作目录
@@ -39,7 +39,7 @@
   `fable` 这类内置别名与当前配置的模型;输入恰是唯一一个候选的一截也认),对不上就不改、回几个候选
   按钮;裸 `/model` 回用法和候选按钮。按钮在 `/session` 面板里也有,分「本群」「设为默认」两组;
   目录之外的 id 用本机 `summon agents model <agent> <id>` 设(改的是默认)。
-- `/effort <档位>` / `/effort default <档位>` / `/effort inherit` —— 思考档位,分层同 `/model`。
+- `/effort <档位>` / `/effort default <档位>` / `/effort inherit` —— 思考档位,分层同 `/model`，适用于支持独立 effort 的后端(claude / codex / agy，其中 agy 支持 `low/medium/high/xhigh/max`)。
   Cursor 没有独立 effort,思考档位在 `/session` 面板 Cursor 参数段的 reasoning 一行。
 - 提示别人切模型时,给能直接复制的完整命令(`/model <候选里的 id>`),或让对方发 `/model` 打开
   候选按钮;不要给需要手打、猜出来的模型名。
@@ -61,7 +61,7 @@
 - 跨群委派：Owner 指定目标群；`summon delegate` 在群卡发布摘要，将完整指令交给该群 agent 执行。
 - `/delegate auto on|off`：Owner 开启或关闭本群自主分流授权；`/delegate auto` 查看状态。
 - `/fork`：在源群用卡片选择新建群或已有群；也可用 `/fork new 新群名`、`/fork to 已有群完整名称`。
-  目标已有会话时拒绝覆盖，完成后到目标群发下一条消息继续。详见 `summon guide protocol`。
+  仅支持 `claude / codex / traex`（不支持 `cursor / agy`）；目标已有会话时拒绝覆盖，完成后到目标群发下一条消息继续。详见 `summon guide protocol`。
 - `/fleet` —— 查看本机/跨机 fleet 状态(谁在跑、谁空闲)
 - `/bridge` —— 外部会话接管(高级场景:把已有的 Claude/Cursor/Codex 会话绑进飞书群)
 
@@ -69,7 +69,7 @@
 
 两张卡都**只私聊**发给发命令的人,链接不进群;都要本群的操作权限。
 
-- `/term` —— 私聊你一张浏览器终端卡(只读查看 / 可操作),只对 claude 会话有效;codex / cursor 这类无头 agent 会回一句没有终端
+- `/term` —— 私聊你一张浏览器终端卡(只读查看 / 可操作),只对 claude 会话有效;codex / cursor / agy 这类无头 agent 会回一句没有终端
 - `/dash` —— 私聊你一张 summon 控制台卡:点「打开控制台」在网页里改整机 / agent / 按群配置、定时任务和说明文件。链接只能用一次,有效期与文件预览链接相同(`preview_server.token_ttl_secs`);进入后 12 小时内有效;群里发的不在群里应答,私聊发不出去时才在群里说一句原因
 - `summon dashboard open` —— 在本机直接打开控制台(一次性链接,60 秒内有效);`--print` 只打印链接。Menu Bar 的「Dashboard…」走的也是它
 - `summon usage` —— 不开网页看用量与费用:`--from` / `--to` 指定日期区间(本机日历,含两端,默认今天),`--by day|agent|chat|cli` 选汇总维度,给四项 token、四项费用与未计价部分;`--json` 输出机器可读结构。口径与控制台用量页一致(含轮外用量)

@@ -43,7 +43,7 @@ grant only to people trusted with this machine (see config).
 
 When agent CLIs started by summon, or the tools they run, request privacy access such as speech
 recognition, microphone, or Desktop/Documents/external volumes, macOS attributes the request to the
-agent CLI: the prompt names the executable (`claude`, `codex`, `cursor-agent`, ...) and the grant
+agent CLI: the prompt names the executable (`claude`, `codex`, `cursor-agent`, `agy`, ...) and the grant
 appears under that entry in System Settings > Privacy & Security, not under summon
 (`macos.agent_privacy_identity`, on by default).
 
@@ -62,12 +62,12 @@ appears under that entry in System Settings > Privacy & Security, not under summ
 - Agent called summon session end: normal completion exits and adds a note/archive button to its reply.
 
 Disable the relevant setting if undesired; timer_idle_retire_secs requires 0 to disable.
-Claude and Codex/Cursor share these rules.
+Claude and Codex/Cursor/agy share these rules.
 
 ## Agent interrupted
 
-/stop, daemon restart, or Interrupt stops the turn. Headless Codex/Cursor soft-interrupts
-only the turn and preserves the session process/context. Claude tmux session remains.
+/stop, daemon restart, or Interrupt stops the turn. Headless Codex/Cursor/agy soft-interrupts
+only the turn (RPC preserves the resident session process; CLI Session stops the turn subprocess) and resumes context on the next message. Claude tmux session remains.
 Do not resend the previous reply after interruption; read the user's new message first.
 
 ## Task failed

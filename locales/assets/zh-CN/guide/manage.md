@@ -9,7 +9,7 @@
   一条龙。用户第一次建 agent 时带他走这个。
 - `summon agents add <alias>` —— 非交互单条创建。凭据从环境变量读
   (`FEISHU_<ALIAS>_APP_ID` / `FEISHU_<ALIAS>_APP_SECRET`);没设就落 draft,设好后重跑即翻
-  active。可选 `--display / --role / --cli / --model / --effort / --workspace / --force`。
+  active。可选 `--display / --role / --cli / --model / --effort / --workspace / --force`（`--cli` 支持 `claude` / `codex` / `cursor` / `traex` / `agy`，其中 `antigravity` 为 `agy` 别名）。
 - `summon agents add --file <agents.yaml>` —— 批量创建(fleet-as-code)。清单是 YAML,
   map 键为 alias,值全可选:
 
@@ -34,7 +34,7 @@
 ## 日常运维
 
 - `summon daemon start|stop|restart|status` —— daemon 生命周期。重启不杀 tmux 持久会话。
-  重启段脱离当前会话执行:codex / cursor agent 在自己的一轮里跑,这一轮会随停机被打断,重启照样跑完。
+  重启段脱离当前会话执行:codex / cursor / agy 等无头 agent 在自己的一轮里跑,这一轮会随停机被打断,重启照样跑完。
 - {{upgrade}}
 - `summon agents status` —— fleet 状态(谁在跑一轮、谁空闲)。
 - `summon agents disable <alias>` —— 禁用后续任务，允许当前轮完成。daemon 对消息回复「agent 已禁用」，对定时触发通知任务标识及未启动原因；状态跨重启保留。

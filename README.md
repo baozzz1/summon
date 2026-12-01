@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **让你的 coding agent 住进飞书。** 在群里 @ 一个机器人，它在你自己的机器上运行
-Claude Code、Codex、Cursor 或 Trae，完成后把结果发回群里。
+Claude Code、Codex、Cursor、Trae 或 Antigravity（`agy`），完成后把结果发回群里。
 
 ![在群里 @ 机器人：过程卡流式更新，结论落在群里（示意动画）](assets/demo.gif)
 
@@ -37,7 +37,7 @@ summon onboard
 
 开始前准备：
 
-- 至少一个已登录、在 PATH 上的 AI CLI：Claude Code、Codex、Cursor 或 Trae。
+- 至少一个已登录、在 PATH 上的 AI CLI：Claude Code、Codex、Cursor、Trae 或 Antigravity（`agy`）。
 - 使用 Claude Code 的交互会话时需要 tmux 3.6 或更新版本。
 - 一个能创建企业自建应用的飞书账号。应用要开启机器人能力和长连接事件订阅；开放平台没有
   创建应用的 API，这一步由向导给出直达链接和清单，在浏览器里手工完成。
@@ -56,7 +56,7 @@ summon onboard
 
 ## 谁该用 / 谁不该用
 
-**适合**：团队用飞书；你已经在用 Claude Code、Codex、Cursor 或 Trae；想让 agent 的工作在群里可见。
+**适合**：团队用飞书；你已经在用 Claude Code、Codex、Cursor、Trae 或 Antigravity（`agy`）；想让 agent 的工作在群里可见。
 
 **不适合**：不用飞书（summon 与飞书长连接、卡片深度耦合，换 IM 不是改配置的事）；
 想要托管服务（summon 全部运行在你自己的机器上，没有服务端）。
