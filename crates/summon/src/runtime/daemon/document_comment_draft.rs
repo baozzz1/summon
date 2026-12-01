@@ -74,66 +74,11 @@ fn completed_text(raw: &str) -> Result<String> {
 /// 一次性起草 / 分析进程的环境:系统基本变量加上该 agent 自己的环境,去掉 summon 自己管的键与别的
 /// CLI 的凭据。洞察分析用的是同一套。
 pub(crate) fn backend_env(agent: &Agent, driver: CliDriver) -> Vec<(String, String)> {
-    let mut env = super::essential_system_env();
-    for (key, value) in super::resolve_extra_env(agent) {
-        if summon_core::agent_identity::is_runtime_owned_env_key(&key) {
-            continue;
-        }
-        let foreign = match driver {
-            CliDriver::Claude => ["OPENAI_", "CODEX_", "CURSOR_", "TRAE_", "GEMINI_", "AGY_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Codex => [
-                "ANTHROPIC_",
-                "CLAUDE_",
-                "CURSOR_",
-                "TRAE_",
-                "GEMINI_",
-                "AGY_",
-            ]
-            .iter()
-            .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Traex => [
-                "ANTHROPIC_",
-                "CLAUDE_",
-                "CURSOR_",
-                "CODEX_",
-                "GEMINI_",
-                "AGY_",
-            ]
-            .iter()
-            .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Cursor => [
-                "ANTHROPIC_",
-                "CLAUDE_",
-                "OPENAI_",
-                "CODEX_",
-                "TRAE_",
-                "GEMINI_",
-                "AGY_",
-            ]
-            .iter()
-            .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Agy => [
-                "ANTHROPIC_",
-                "CLAUDE_",
-                "OPENAI_",
-                "CODEX_",
-                "CURSOR_",
-                "TRAE_",
-            ]
-            .iter()
-            .any(|prefix| key.starts_with(prefix)),
-            CliDriver::Other => true,
-        };
-        if !foreign {
-            env.retain(|(existing, _)| existing != &key);
-            env.push((key, value));
-        }
-    }
-    env.push((crate::bridge::MANAGED_SESSION_ENV.into(), "1".into()));
-    env.sort_by(|a, b| a.0.cmp(&b.0));
-    env
+    super::ChildEnvBuilder::new()
+        .with_essential_system_env()
+        .with_agent_extra_env_for_driver(agent, driver)
+        .with_managed_session(true)
+        .build_sorted()
 }
 
 fn backend_fingerprint(agent: &Agent) -> Result<String> {
@@ -242,19 +187,19 @@ fn generate_for_backend(
 ) -> Result<String> {
     let cancelled = control.cancelled;
     let driver = CliDriver::from_kind(agent.cli_kind());
-    anyhow::ensure!(
-        driver != CliDriver::Other,
-        summon_i18n::format!("r7e507285a2")
-    );
-    // Cursor Ask 的权限不控制用户、Claude、企业和团队 hooks。
-    anyhow::ensure!(
-        driver != CliDriver::Cursor,
-        summon_i18n::format!("r94aea73818")
-    );
-    anyhow::ensure!(
-        driver != CliDriver::Agy,
-        summon_i18n::format!("agy.comment_draft_unsupported")
-    );
+    match driver.capabilities().one_shot_read_only {
+        summon_core::driver::OneShotReadOnlySupport::Supported => {}
+        summon_core::driver::OneShotReadOnlySupport::UnsupportedUnknownCli => {
+            anyhow::bail!("{}", summon_i18n::format!("r7e507285a2"));
+        }
+        // Cursor Ask 的权限不控制用户、Claude、企业和团队 hooks。
+        summon_core::driver::OneShotReadOnlySupport::UnsupportedCursorHooks => {
+            anyhow::bail!("{}", summon_i18n::format!("r94aea73818"));
+        }
+        summon_core::driver::OneShotReadOnlySupport::UnsupportedAgyNoReadOnly => {
+            anyhow::bail!("{}", summon_i18n::format!("agy.comment_draft_unsupported"));
+        }
+    }
     let temp = tempfile::tempdir()?;
     let reader_agent = agent.clone();
     let reader_record = record.clone();

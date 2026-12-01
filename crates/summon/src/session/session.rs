@@ -580,39 +580,30 @@ impl<'a> Session<'a> {
     /// 现在写进一份 0600 的一次性 env 文件,命令行只留路径;pane 里的 sh 载入后立刻删文件再 exec。
     /// 详见 `summon_core::launch_env`。
     fn launch_env_pairs(&self) -> Vec<(String, String)> {
-        let essentials = crate::runtime::daemon::essential_system_env();
-        let (_, inject) = crate::runtime::daemon::agent_feishu_isolation_tmux(self.agent);
-        let effective_run_env: Vec<(String, String)> = if self.refresh_agent_env {
-            let mut refreshed: Vec<_> = crate::runtime::daemon::resolve_extra_env(self.agent)
-                .into_iter()
-                .filter(|(k, _)| !summon_core::config::agent_identity::is_runtime_owned_env_key(k))
-                .collect();
-            refreshed.extend(
-                self.run_env
-                    .iter()
-                    .filter(|(k, _)| {
-                        summon_core::config::agent_identity::is_runtime_owned_env_key(k)
-                    })
-                    .cloned(),
+        // summon-owned Claude 仍会命中用户级 Hook；托管标记经 `ChildEnvBuilder` 最后落位，
+        // 禁止 agent/run env 用同名键覆盖成 0 后把内部 tmux 冒充外部会话。
+        let mut builder = crate::runtime::daemon::ChildEnvBuilder::new()
+            .with_essential_system_env()
+            .with_agent_identity(self.agent)
+            .with_managed_session(true)
+            .with_managed_takeover(
+                crate::session::resume_store::takeover_marker_path(self.agent, &self.tmux.session)
+                    .is_file(),
             );
-            refreshed
+        if self.refresh_agent_env {
+            let runtime_owned: Vec<_> = self
+                .run_env
+                .iter()
+                .filter(|(k, _)| summon_core::config::agent_identity::is_runtime_owned_env_key(k))
+                .cloned()
+                .collect();
+            builder = builder
+                .with_agent_extra_env(self.agent)
+                .with_base_entries(runtime_owned);
         } else {
-            self.run_env.clone()
-        };
-        let mut pairs: Vec<(String, String)> = essentials
-            .into_iter()
-            .chain(effective_run_env)
-            .chain(inject)
-            .collect();
-        // summon-owned Claude 仍会命中用户级 Hook；保留 marker 必须最后赋值，禁止 agent/run env
-        // 用同名键覆盖成 0 后把内部 tmux 冒充外部会话(env 文件按行顺序后写覆盖,语义同前缀)。
-        pairs.push(("SUMMON_MANAGED_SESSION".to_string(), "1".to_string()));
-        if crate::session::resume_store::takeover_marker_path(self.agent, &self.tmux.session)
-            .is_file()
-        {
-            pairs.push(("SUMMON_MANAGED_TAKEOVER".to_string(), "1".to_string()));
+            builder = builder.with_base_entries(self.run_env.clone());
         }
-        pairs
+        builder.build()
     }
 
     /// 本会话冷启用的一次性 env 文件路径(每 session 一份,与 system-prompt 同目录同命名法)。

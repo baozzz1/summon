@@ -479,9 +479,9 @@ pub(crate) enum AssistantTextMode {
 
 impl AssistantTextMode {
     pub(crate) fn for_driver(driver: CliDriver) -> Self {
-        match driver {
-            CliDriver::Agy => Self::AppendDelta,
-            _ => Self::MixedSnapshots,
+        match driver.capabilities().text_stream_mode {
+            summon_core::driver::TextStreamMode::AppendDelta => Self::AppendDelta,
+            summon_core::driver::TextStreamMode::MixedSnapshots => Self::MixedSnapshots,
         }
     }
 

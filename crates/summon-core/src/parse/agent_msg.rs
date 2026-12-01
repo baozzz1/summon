@@ -71,11 +71,40 @@ impl ContentStreamSource {
         }
     }
 
-    pub fn is_completed(self) -> bool {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "codex_rpc_delta" => Some(Self::CodexRpcDelta),
+            "codex_rpc_completed" => Some(Self::CodexRpcCompleted),
+            "codex_rpc_summary_delta" => Some(Self::CodexRpcSummaryDelta),
+            "codex_rpc_summary_completed" => Some(Self::CodexRpcSummaryCompleted),
+            "agy_stream_delta" => Some(Self::AgyStreamDelta),
+            _ => None,
+        }
+    }
+
+    pub const fn is_completed(self) -> bool {
         matches!(
             self,
             Self::CodexRpcCompleted | Self::CodexRpcSummaryCompleted
         )
+    }
+
+    /// 是否为按 item 拼接的流式增量（含普通文本与摘要增量）。
+    pub const fn is_delta(self) -> bool {
+        matches!(
+            self,
+            Self::CodexRpcDelta | Self::CodexRpcSummaryDelta | Self::AgyStreamDelta
+        )
+    }
+
+    /// 是否为非分组摘要的直接 item 正文/思考增量（对应 `SourceItemUpdate::Delta`）。
+    pub const fn is_plain_item_delta(self) -> bool {
+        matches!(self, Self::CodexRpcDelta | Self::AgyStreamDelta)
+    }
+
+    /// 该增量来源是否允许在落盘合并时携带非空 `session_id`。
+    pub const fn allows_session_id_on_delta(self) -> bool {
+        matches!(self, Self::AgyStreamDelta)
     }
 }
 
@@ -238,4 +267,46 @@ pub type AgentEvent = AgentMessage;
 /// 谁就会在纯 thinking 收尾时永远收不了轮(2026-07-27 现场:chat 线程卡在「跑一轮中」,消息全堵)。
 pub fn is_turn_end(stop_reason: Option<&str>) -> bool {
     matches!(stop_reason, Some("end_turn"))
+}
+
+#[cfg(test)]
+mod content_stream_source_tests {
+    use super::ContentStreamSource;
+
+    #[test]
+    fn content_stream_source_parse_and_semantics_round_trip() {
+        let all = [
+            (ContentStreamSource::CodexRpcDelta, true, true, false, false),
+            (
+                ContentStreamSource::CodexRpcCompleted,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                ContentStreamSource::CodexRpcSummaryDelta,
+                true,
+                false,
+                false,
+                false,
+            ),
+            (
+                ContentStreamSource::CodexRpcSummaryCompleted,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (ContentStreamSource::AgyStreamDelta, true, true, false, true),
+        ];
+        for (src, is_delta, is_plain, is_completed, allows_sid) in all {
+            assert_eq!(ContentStreamSource::parse(src.as_str()), Some(src));
+            assert_eq!(src.is_delta(), is_delta, "{src:?}");
+            assert_eq!(src.is_plain_item_delta(), is_plain, "{src:?}");
+            assert_eq!(src.is_completed(), is_completed, "{src:?}");
+            assert_eq!(src.allows_session_id_on_delta(), allows_sid, "{src:?}");
+        }
+        assert_eq!(ContentStreamSource::parse("unknown_source"), None);
+    }
 }

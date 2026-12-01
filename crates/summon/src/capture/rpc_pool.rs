@@ -3143,25 +3143,15 @@ impl RpcPool {
     /// **本 chat 的身份三件套**。三件套全部来自入参 `RpcChat`,不做任何盘上反查 —— 反查是
     /// best-effort,失败会静默缺一件,子进程拿到半份身份反而更难查。
     fn child_env(chat: &RpcChat<'_>) -> Vec<(String, String)> {
-        let mut env = crate::runtime::daemon::essential_system_env();
-        // **走 `resolve_extra_env` 而不是裸 `agent.extra_env()`**:前者做占位符展开,而这里再把
-        // runtime-owned 的键挡掉。裸取等于给 agent 配置留了个后门 —— 在 `runtime.env` 里写一行
-        // `SUMMON_AGENT: 别人` 或 `FEISHU_APP_ID: …`,就能把刚清干净的身份重新注回去。
-        for (key, value) in crate::runtime::daemon::resolve_extra_env(chat.agent) {
-            if summon_core::agent_identity::is_runtime_owned_env_key(&key) {
-                log(&summon_i18n::format!("r95e70f570e", chat.agent.name));
-                continue;
-            }
-            env.push((key, value));
-        }
-        let (_, feishu) = crate::runtime::daemon::agent_feishu_isolation_tmux(chat.agent);
-        env.extend(feishu);
-        // 身份三件套最后写(覆盖上面任何来源),且**都从入参取** —— 不再 best-effort 反查 `.meta`:
-        // 反查失败会静默缺一件,子进程于是拿到半份身份,比明确失败更难查。
-        env.push(("SUMMON_AGENT".to_string(), chat.agent.name.clone()));
-        env.push(("SUMMON_CONVERSATION_TAG".to_string(), chat.tag.to_string()));
-        env.push(("SUMMON_CHAT_ID".to_string(), chat.chat_id.to_string()));
-        env
+        // 走统一的 `ChildEnvBuilder` 管线：系统基线 + `resolve_extra_env`（阻断 runtime-owned
+        // 键并记告警）+ 净化外来 `lark-cli-wrappers` + 按有效 `PATH` 叠加本 agent 飞书隔离 +
+        // 身份三件套最后落位（全部来自入参 `RpcChat`，不做盘上反查）。
+        crate::runtime::daemon::ChildEnvBuilder::new()
+            .with_essential_system_env()
+            .with_agent_extra_env_logging_skipped(chat.agent)
+            .with_agent_identity(chat.agent)
+            .with_session_identity(&chat.agent.name, chat.chat_id, chat.tag)
+            .build()
     }
 
     /// `recorded_primer_slot` = 盘上那条 `.session` 记录的 `primer_slot`。
@@ -4063,6 +4053,50 @@ mod tests {
     /// 发错群、读到别的 agent 的会话。
     ///
     /// 这条测的是**环境构造**这一半(spawn 时 `env_clear` + 只注入它,由 `spawn` 保证)。
+    #[test]
+    fn child_env_strips_foreign_lark_wrappers_and_deduplicates_keys() {
+        let _guard = crate::test_support::process_test_guard();
+        let (mut agent, _tmp) = crate::test_support::agent_dir(
+            "cursor",
+            "  env:\n    PATH: \"/tmp/foreign/lark-cli-wrappers/peer:/usr/local/bin:/usr/bin\"\n    SUMMON_AGENT: forged\n",
+        );
+        agent.feishu = None;
+        let chat = RpcChat {
+            agent: &agent,
+            session: "soul-probe-g_rpc_iso",
+            tag: "g_rpc_iso",
+            chat_id: "oc_clean_rpc",
+            cwd: None,
+            primer: None,
+            model: None,
+            service_tier: None,
+            cursor_mode: None,
+            codex_policy: Default::default(),
+            register_platform_tools: false,
+        };
+        let env = RpcPool::child_env(&chat);
+        let keys: std::collections::HashSet<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys.len(),
+            env.len(),
+            "child_env must not contain duplicate keys"
+        );
+        let map: std::collections::HashMap<&str, &str> =
+            env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(map.get("SUMMON_AGENT").copied(), Some(agent.name.as_str()));
+        assert_eq!(map.get("SUMMON_CHAT_ID").copied(), Some("oc_clean_rpc"));
+        assert_eq!(
+            map.get("SUMMON_CONVERSATION_TAG").copied(),
+            Some("g_rpc_iso")
+        );
+        let path = map.get("PATH").copied().unwrap_or("");
+        assert!(
+            !path.contains("lark-cli-wrappers"),
+            "foreign lark-cli-wrappers must be stripped from RPC child PATH: {path}"
+        );
+        assert!(path.contains("/usr/local/bin"));
+    }
+
     #[test]
     fn child_env_never_inherits_a_polluted_identity() {
         // **必须持锁**:本测试改的是**进程全局**环境。不持锁并发跑时,它会把 `SUMMON_*` 泼给

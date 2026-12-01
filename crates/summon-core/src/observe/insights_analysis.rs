@@ -101,11 +101,12 @@ pub enum Unsupported {
 
 /// claude 走 `-p` 一次性运行,codex / traex 走 app-server 的临时只读 thread;其余不支持。
 pub fn support(driver: CliDriver) -> Result<(), Unsupported> {
-    match driver {
-        CliDriver::Claude | CliDriver::Codex | CliDriver::Traex => Ok(()),
-        CliDriver::Cursor => Err(Unsupported::Cursor),
-        CliDriver::Agy => Err(Unsupported::Agy),
-        CliDriver::Other => Err(Unsupported::UnknownCli),
+    use crate::driver::OneShotReadOnlySupport;
+    match driver.capabilities().one_shot_read_only {
+        OneShotReadOnlySupport::Supported => Ok(()),
+        OneShotReadOnlySupport::UnsupportedCursorHooks => Err(Unsupported::Cursor),
+        OneShotReadOnlySupport::UnsupportedAgyNoReadOnly => Err(Unsupported::Agy),
+        OneShotReadOnlySupport::UnsupportedUnknownCli => Err(Unsupported::UnknownCli),
     }
 }
 

@@ -59,10 +59,7 @@ impl ForkRefusal {
 ///   「带一段摘要冷启」,那会让人以为 fork 成功了,然后对着一个其实没有上下文的会话继续聊。
 /// - Other:未知 CLI,没有可依赖的 fork 语义。
 pub fn provider_can_fork(driver: CliDriver) -> bool {
-    match driver {
-        CliDriver::Claude | CliDriver::Codex | CliDriver::Traex => true,
-        CliDriver::Cursor | CliDriver::Agy | CliDriver::Other => false,
-    }
+    driver.capabilities().supports_fork
 }
 
 /// 源会话此刻的样子(调用方从 `.session` 读出来后填进来)。
@@ -212,13 +209,11 @@ pub struct ForkPlan {
 }
 
 fn driver_name(driver: CliDriver) -> &'static str {
-    match driver {
-        CliDriver::Claude => "claude",
-        CliDriver::Cursor => "cursor",
-        CliDriver::Agy => "agy",
-        CliDriver::Codex => "codex",
-        CliDriver::Traex => "traex",
-        CliDriver::Other => summon_i18n::text!("rba5582ede4"),
+    let name = driver.canonical_name();
+    if name.is_empty() {
+        summon_i18n::text!("rba5582ede4")
+    } else {
+        name
     }
 }
 

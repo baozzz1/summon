@@ -3351,8 +3351,6 @@
   "r6df2331e44": "lark-cli profile remove exit code {:?}",
   "rb0b456a021": "lark-cli profile add exit code {:?}",
   "rea24696fa4": "summon: lark-cli identity reconciliation failed; disabled {alias}'s lark-cli (see summon logs)",
-  "rdf1d6dce89": "Identity isolation: skipped damaged agent configuration: {warning}",
-  "r867714299a": "Identity isolation: failed to read agents directory; clearing canonical name + environment prefixes only: {e}",
   "r5e3d8a06b3": "No agents configured ({} absent); daemon not started. Run summon onboard <alias>; the wizard starts it at the end",
   "rbcb872c170": "Events accept error: {e}",
   "reb50ed4ae0": "warn: inbound message has empty body and no attachments (sidecar may not parse this type): message_id={message_id} chat={chat_id} sender={sender} type={}",

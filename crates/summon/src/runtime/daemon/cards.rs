@@ -2989,14 +2989,7 @@ pub(super) fn five_hour_quota_shared(
     default_codex_account: bool,
     agent_name: &str,
 ) -> Option<(u8, Option<i64>)> {
-    let cli = match driver {
-        summon_core::driver::CliDriver::Claude => "claude",
-        summon_core::driver::CliDriver::Codex => "codex",
-        summon_core::driver::CliDriver::Traex => "traex",
-        summon_core::driver::CliDriver::Cursor => "cursor",
-        summon_core::driver::CliDriver::Agy => "agy",
-        summon_core::driver::CliDriver::Other => "",
-    };
+    let cli = driver.canonical_name();
     let bucket = crate::capture::rpc_pool::QuotaBucket::for_cli(cli, false)?;
     five_hour_quota_for_bucket_shared(cli, bucket, default_codex_account, agent_name)
 }
@@ -3337,10 +3330,19 @@ impl LayerTarget {
 /// 之前切过的值要到新会话才回到 CLI 默认;cursor CLI Session 每轮起进程时不再带 `--model`,用
 /// cursor-agent 自己配置里的模型。cursor 参数化 ACP 的模型不走这里(见 `set_model_for_chat`)。
 fn inherit_to_cli_default_note(agent: &Agent, what: &str) -> String {
-    match CliDriver::from_kind(agent.cli_kind()) {
-        CliDriver::Codex | CliDriver::Traex => summon_i18n::format!("r766089f8d9"),
-        CliDriver::Cursor | CliDriver::Agy => summon_i18n::format!("rbfd3250023"),
-        _ => summon_i18n::format!("r0026cc7753"),
+    match CliDriver::from_kind(agent.cli_kind())
+        .capabilities()
+        .default_inherit_timing
+    {
+        summon_core::driver::CliDefaultInheritTiming::ThreadPersisted => {
+            summon_i18n::format!("r766089f8d9")
+        }
+        summon_core::driver::CliDefaultInheritTiming::NextTurnProcess => {
+            summon_i18n::format!("rbfd3250023")
+        }
+        summon_core::driver::CliDefaultInheritTiming::NextSession => {
+            summon_i18n::format!("r0026cc7753")
+        }
     }
 }
 

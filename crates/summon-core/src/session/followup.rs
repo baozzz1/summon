@@ -54,14 +54,13 @@ pub fn should_steer(steer_enabled: bool, turn_running: bool, same_requester: boo
 ///   pause+append,保守只发追加正文)。
 /// - cursor:重喂「原 prompt(+ 已累积部分回答)+ 追加消息」,因为 cursor 丢弃被打断那轮。
 pub fn merge_followup(cli: CliDriver, t: &InterruptedTurn) -> String {
+    use crate::driver::InterruptedTurnPolicy;
     let appended = t.appended_joined();
-    match cli {
-        // codex:CLI 已保留 <turn_aborted> + 原 prompt + 部分输出,只需带一句说明 + 追加正文。
-        CliDriver::Codex => {
-            summon_i18n::format!("rbb0979ac5c")
-        }
-        // cursor:CLI 不保留被打断那轮,必须把原 prompt(+ partial)重喂回去。
-        CliDriver::Cursor | CliDriver::Agy => {
+    match cli.capabilities().interrupted_turn {
+        // CLI 已保留被打断上下文(原 prompt + 部分输出),只需带说明 + 追加正文。
+        InterruptedTurnPolicy::RetainedByCli { .. } => summon_i18n::format!("rbb0979ac5c"),
+        // CLI 不保留被打断那轮,必须把原 prompt(+ partial)重喂回去。
+        InterruptedTurnPolicy::ReplayPromptAndPartial => {
             let partial_note = if t.partial_reply.trim().is_empty() {
                 String::new()
             } else {
@@ -69,13 +68,8 @@ pub fn merge_followup(cli: CliDriver, t: &InterruptedTurn) -> String {
             };
             summon_i18n::format!("r0c0d8b4082", t.original_prompt.trim())
         }
-        // claude(Transcript):tmux Esc 打断后会话仍在、上下文(原 prompt + 部分输出)都在 claude
-        // 记忆里,只需带说明 + 追加正文(同 codex 思路,不重喂原 prompt/partial)。
-        CliDriver::Claude => {
-            summon_i18n::format!("rbb0979ac5c")
-        }
-        // Other 无捕获路径。保守只发追加正文。
-        _ => appended,
+        // 无捕获/保守兜底:只发追加正文。
+        InterruptedTurnPolicy::AppendOnlyNoResume => appended,
     }
 }
 

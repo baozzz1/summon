@@ -803,15 +803,10 @@ pub fn build_alias_name_map() -> HashMap<String, String> {
 /// 每个 agent 子进程(无头 / tmux)起前都要叠加它,配合 spawn 的 `FEISHU_*` 清理,保证进程里只有
 /// 自己的凭据、绝不串到兄弟身份。缺凭据则空(fail-closed)。
 ///
-/// 同时叠加 lark-cli 身份隔离(见 `agent_lark_cli_env_for_path`):lark-cli 不读 `FEISHU_APP_ID` 环境变量、
-/// 只读自己的 `~/.lark-cli/config.json`,故需为每个 agent 备一个 app_id 对得上的 profile + wrapper
-/// 脚本、把 wrapper 目录前置 PATH,让 agent 会话里的 `lark-cli` 自动 pin 到它自己的 app 身份。
-pub fn agent_identity_env(agent: &Agent) -> Vec<(String, String)> {
-    agent_identity_env_for_base(agent, None)
-}
-
-/// 同 `agent_identity_env`，但按子进程有效 `base_path`（若 `runtime.env` 或前置服务配置了
-/// 自定义 `PATH`）判断 `lark-cli` 是否可达，并在 wrapper 落盘失败时 fail-closed 关闭该通路。
+/// 构造本 agent 的飞书身份环境变量与 `lark-cli` 身份隔离（见 `agent_lark_cli_env_for_path`）。
+///
+/// 按子进程有效 `base_path`（若 `runtime.env` 或前置服务配置了自定义 `PATH`）判断 `lark-cli`
+/// 是否可达，并在 wrapper 落盘失败时 fail-closed 关闭该通路；统一经 `ChildEnvBuilder` 调用。
 pub fn agent_identity_env_for_base(
     agent: &Agent,
     base_path: Option<&str>,
@@ -829,19 +824,9 @@ pub fn agent_identity_env_for_base(
     env
 }
 
-/// 将 `agent_identity_env` 叠加到已合成的基础环境 `base` 之上:
-/// - 先无条件净化 `base` 中的所有 `PATH` 条目，剔除任何外来 `lark-cli-wrappers` 目录
-///   （即使 `identity` 未产出 `PATH`，也不允许保留兄弟 wrapper 目录）；
-/// - 身份凭据键覆盖 `base` 中同名键并去重，但绝不允许覆盖 `SUMMON_*` 运行时会话身份键;
-/// - 若 `identity` 含 wrapper 前置 `PATH`，保留 `base` 中已净化的用户工具目录并把本 agent 的
-///   lark-cli wrapper 目录固定在最终 `PATH` 首位；
-/// - 若 `identity` 含 fail-closed 净化后的 `PATH`（非 wrapper 前置），直接覆盖 `base` 的
-///   `PATH`，避免刚剔除的 `lark-cli` 目录被重新拼回。
-pub fn merge_identity_env(
-    mut base: Vec<(String, String)>,
-    identity: Vec<(String, String)>,
-) -> Vec<(String, String)> {
-    for (bk, bv) in &mut base {
+/// 无条件净化一组环境变量中的所有 `PATH` 条目，剥离任何外来 `lark-cli-wrappers` 目录。
+pub(super) fn sanitize_path_entries(entries: &mut [(String, String)]) {
+    for (bk, bv) in entries {
         if bk == "PATH" {
             let sanitized =
                 crate::setup::env::path_without_lark_cli_wrappers(std::ffi::OsStr::new(bv));
@@ -856,6 +841,21 @@ pub fn merge_identity_env(
                 .unwrap_or_default();
         }
     }
+}
+
+/// 将 `agent_identity_env_for_base` 产出的身份环境叠加到已合成的基础环境 `base` 之上:
+/// - 先无条件净化 `base` 中的所有 `PATH` 条目，剔除任何外来 `lark-cli-wrappers` 目录
+///   （即使 `identity` 未产出 `PATH`，也不允许保留兄弟 wrapper 目录）；
+/// - 身份凭据键覆盖 `base` 中同名键并去重，但绝不允许覆盖 `SUMMON_*` 运行时会话身份键;
+/// - 若 `identity` 含 wrapper 前置 `PATH`，保留 `base` 中已净化的用户工具目录并把本 agent 的
+///   lark-cli wrapper 目录固定在最终 `PATH` 首位；
+/// - 若 `identity` 含 fail-closed 净化后的 `PATH`（非 wrapper 前置），直接覆盖 `base` 的
+///   `PATH`，避免刚剔除的 `lark-cli` 目录被重新拼回。
+pub fn merge_identity_env(
+    mut base: Vec<(String, String)>,
+    identity: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    sanitize_path_entries(&mut base);
     for (k, v) in identity {
         if k == "PATH" {
             let mut configured_path: Option<String> = None;
@@ -1336,59 +1336,13 @@ pub fn scan_registered_feishu_identity_keys(agents_dir: &std::path::Path) -> Ide
     }
 }
 
-/// tmux 路径的飞书身份隔离材料:`(要 env -u 清掉的全部身份键, 要设回的本 agent 自己凭据)`。
-/// tmux pane 继承的是 tmux server 环境(无法在 Rust 里按前缀枚举),故按「所有已知 agent 的身份键名」
-/// 精确清——从 agents 目录(本 agent.dir 的父目录)整份 tolerant 加载收集每个 agent 的
-/// `app_id_env`/`app_secret_env` 名,再 `feishu_unset_keys` 去重 + 补规范名。registry 读不到则只清
-/// 规范名(降级,仍清掉 stray `FEISHU_APP_*`)。
-///
-/// why tolerant:这里收的是「要清掉的键名」,收得越全越安全。strict 加载时任何一份
-/// agent.yaml 坏掉都会让 ① 整个失效,一个兄弟键都清不到。
-pub fn agent_feishu_isolation_tmux(agent: &Agent) -> (Vec<String>, Vec<(String, String)>) {
-    let inject = agent_identity_env(agent);
-    let mut names: Vec<String> = Vec::new();
-    // ① 按在册 agent 配置名收集(覆盖所有兄弟身份键)。
-    if let Some(parent) = agent.dir.parent() {
-        match summon_core::registry::Registry::load_tolerant(parent) {
-            Ok((reg, warnings)) => {
-                // 坏清单里声明的身份键名收集不到:② 的前缀枚举兜得住「当前 daemon 环境里真实存在」
-                // 的那些,兜不住「只写在配置里、此刻不在继承链上」的,故必须留诊断而非静默。
-                for warning in warnings {
-                    log(&summon_i18n::format!("rdf1d6dce89"));
-                }
-                for a in &reg.agents {
-                    if let Some(f) = a.feishu.as_ref() {
-                        if let Some(n) = f.app_id_env.as_deref() {
-                            names.push(n.to_string());
-                        }
-                        if let Some(n) = f.app_secret_env.as_deref() {
-                            names.push(n.to_string());
-                        }
-                    }
-                }
-            }
-            Err(e) => log(&summon_i18n::format!("r867714299a")),
-        }
-    }
-    // ② 前缀级补全(review #10):额外枚举 daemon 自身环境里所有 `FEISHU_*` 键(它是 tmux server 环境的
-    // 上界近似),与 headless 路的「无条件清前缀」对称——即便某键不在任何在册 agent 配置里(stray /
-    // 已下线 / 手动 export),只要在继承链上就被 -u 掉,fail-closed。
-    for (k, _) in std::env::vars() {
-        if summon_core::config::agent_identity::is_feishu_identity_key(&k) {
-            names.push(k);
-        }
-    }
-    let unset = summon_core::config::agent_identity::feishu_unset_keys(&names);
-    (unset, inject)
-}
-
 /// 启动 agent 会话时必须保留的系统环境变量白名单。
 /// 这些是 CLI 正常运行的最低依赖(PATH/HOME/TERM 等),其余(ANTHROPIC_*、HTTP_PROXY 等)
 /// 一律不继承——agent 需要的在自己 agent.yaml 的 runtime.env 里显式配。
 ///
-/// 与 `agent_feishu_isolation_tmux` 配合:tmux 路走 `env -i`(清空继承)+ 本函数注入系统基础变量;
-/// 无头路走 `cmd.env_clear()` + 本函数注入。两条路径都只保留这里列出的变量,杜绝 daemon 环境里的
-/// ANTHROPIC_* 等泄漏到兄弟 agent 会话。
+/// 与 `ChildEnvBuilder` 配合:tmux 路走 `env -i`(清空继承)+ 本函数注入系统基础变量;
+/// 无头与 RPC 路走 `cmd.env_clear()` + 本函数注入。所有路径都只保留这里列出的变量,杜绝 daemon
+/// 环境里的 `ANTHROPIC_*` 等泄漏到兄弟 agent 会话。
 pub fn essential_system_env() -> Vec<(String, String)> {
     let keys = [
         "PATH",

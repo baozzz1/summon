@@ -50,10 +50,9 @@ impl ChildWork {
         };
         let item = ev.source_item_id.as_deref().filter(|id| !id.is_empty());
         let update = match (ev.stream_source, item) {
-            (
-                Some(ContentStreamSource::CodexRpcDelta | ContentStreamSource::AgyStreamDelta),
-                Some(id),
-            ) => Some(SourceItemUpdate::Delta(id)),
+            (Some(source), Some(id)) if source.is_plain_item_delta() => {
+                Some(SourceItemUpdate::Delta(id))
+            }
             (Some(ContentStreamSource::CodexRpcCompleted), Some(id)) => {
                 Some(SourceItemUpdate::Completed(id))
             }
