@@ -281,6 +281,39 @@ pub fn classify_pane(pane: &str) -> PaneState {
     }
 }
 
+/// Claude 首次启动时可能弹出、必须由人在本机做选择的确认框。summon 不替人做这些选择:
+/// 认出来就一个键都不按,只把拒因说具体。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstRunDialog {
+    /// 工作目录或上级目录的 `.mcp.json` 里有没批准过的服务,问要不要启用。
+    ProjectMcpServers,
+    /// 这台机器第一次以 Bypass Permissions 模式启动,问接不接受。光标默认在「No, exit」上,
+    /// 页脚写着 `Esc to cancel` —— 按 Esc 或 Enter 都会让会话退出。
+    BypassPermissions,
+}
+
+/// 首次确认框只在屏幕底部这么多个非空行里找:弹框画在输入区的位置,往上是历史转录,
+/// 转录里聊到同样的字眼不算。
+const FIRST_RUN_DIALOG_TAIL_LINES: usize = 20;
+
+/// 认出 [`FirstRunDialog`]。每种都要同时命中标题和选项/页脚两处特征,压掉回复正文里
+/// 恰好出现同样字眼的假阳。
+pub fn first_run_dialog(pane: &str) -> Option<FirstRunDialog> {
+    let plain = strip_ansi(pane).to_lowercase();
+    let lines: Vec<&str> = plain.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = &lines[lines.len().saturating_sub(FIRST_RUN_DIALOG_TAIL_LINES)..];
+    let has = |needle: &str| tail.iter().any(|l| l.contains(needle));
+    if (has("mcp servers found in this project") || has("mcp server found in this project"))
+        && has("esc to reject all")
+    {
+        return Some(FirstRunDialog::ProjectMcpServers);
+    }
+    if has("bypass permissions mode") && has("yes, i accept") {
+        return Some(FirstRunDialog::BypassPermissions);
+    }
+    None
+}
+
 /// 冷启期 claude TUI 要求的下一个动作。**互斥且穷尽**,新形态只能从 [`Wait`] 里切出来。
 ///
 /// [`Wait`]: ClaudeStartup::Wait
@@ -527,6 +560,19 @@ impl InjectionRefused {
         }
     }
 
+    /// 屏上是 [`FirstRunDialog`]:按 `Unknown` 拒绝(不授权任何按键),回执说清是哪个弹框。
+    pub fn first_run_dialog(dialog: FirstRunDialog) -> Self {
+        let body = match dialog {
+            FirstRunDialog::ProjectMcpServers => summon_i18n::text!("r85bd4b16d1"),
+            FirstRunDialog::BypassPermissions => summon_i18n::text!("raaebfc2455"),
+        };
+        Self {
+            state: PaneState::Unknown,
+            notice: summon_i18n::format!("r7c6c2ca1d5"),
+            menu: None,
+        }
+    }
+
     pub fn after_esc(state: PaneState) -> Self {
         Self {
             state,
@@ -554,6 +600,68 @@ fn menu_snapshot(state: PaneState, pane: &str) -> Option<crate::interactive::Int
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 项目 MCP 确认框(按 2026-12-02 真机抓屏的形态合成,服务名换成样例)。
+    const MCP_DIALOG: &str = "\
+────────────────────────────────────────────────\n\
+  2 new MCP servers found in this project\n\
+  Select any you wish to enable.\n\
+  MCP servers may execute code or access system resources. All tool calls\n\
+  require approval. Learn more in the MCP documentation.\n\
+  ❯ [✔] sample-lsp\n\
+    [✔] sample-design-tool\n\
+       Enable selected\n\
+ Space to select · Esc to reject all\n";
+
+    /// Bypass Permissions 确认框(同上,真机形态合成)。
+    const BYPASS_DIALOG: &str = "\
+────────────────────────────────────────────────\n\
+  WARNING: Claude Code running in Bypass Permissions mode\n\
+  In Bypass Permissions mode, Claude Code will not ask for your approval\n\
+  before running potentially dangerous commands.\n\
+  ❯ No, exit\n\
+    Yes, I accept\n\
+  Enter to confirm · Esc to cancel\n";
+
+    #[test]
+    fn first_run_dialogs_are_recognized_at_the_bottom_of_the_screen() {
+        assert_eq!(
+            first_run_dialog(MCP_DIALOG),
+            Some(FirstRunDialog::ProjectMcpServers)
+        );
+        assert_eq!(
+            first_run_dialog(BYPASS_DIALOG),
+            Some(FirstRunDialog::BypassPermissions)
+        );
+        // 回复正文里聊到同样的字眼、底下是空输入框:不算弹框。
+        let chatter = "⏺ 它停在「2 new MCP servers found in this project」和\n\
+  「Bypass Permissions mode」两个确认框上。\n\
+✻ Cooked for 3s\n\
+──────────────── summon:soul-x ──\n\
+❯ \n\
+────────────────────────────────\n\
+  ⏵⏵ bypass permissions on (shift+tab to cycle)\n";
+        assert_eq!(first_run_dialog(chatter), None);
+        assert_eq!(classify_pane(chatter), PaneState::InputReady);
+        assert_eq!(first_run_dialog(IDLE), None);
+        assert_eq!(first_run_dialog(""), None);
+    }
+
+    #[test]
+    fn a_first_run_dialog_refusal_names_the_dialog_and_says_nothing_ran() {
+        let mcp = InjectionRefused::first_run_dialog(FirstRunDialog::ProjectMcpServers);
+        assert_eq!(mcp.state, PaneState::Unknown);
+        assert!(mcp.notice.contains("MCP"), "{}", mcp.notice);
+        assert!(mcp.notice.contains("本条没有执行"), "{}", mcp.notice);
+        assert!(mcp.menu.is_none());
+        let bypass = InjectionRefused::first_run_dialog(FirstRunDialog::BypassPermissions);
+        assert!(
+            bypass.notice.contains("Bypass Permissions"),
+            "{}",
+            bypass.notice
+        );
+        assert!(bypass.notice.contains("本条没有执行"), "{}", bypass.notice);
+    }
 
     /// 真机抓屏(2026-08-14,`soul-flare-5-g00000000a11ce033`):答完一轮、输入框空。
     const IDLE: &str = "  Review」二级目录(现有四个二级目录里它最贴,没有新建)\n\n\

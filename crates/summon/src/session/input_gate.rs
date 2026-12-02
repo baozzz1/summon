@@ -11,15 +11,17 @@
 //! arrival 窗超时才外显」提前为「先拒绝或先修复」;markerless 注入从「静默丢失」变为「可证明的
 //! 送达或明确的失败」。
 //!
-//! **at-most-once**:被拒 = 零正文/Enter;Esc 至多一次;只有「未 attach + 光标在输入原点」的
-//! 歧义态允许一次不改文本的 End 探测(真草稿随即 Home 复位);不自动重试(用户重发是唯一重试途径)。
+//! **at-most-once**:被拒 = 零正文/Enter;Esc 至多一次;纯文本判成草稿时先抓一次带样式的屏,
+//! 输入行上是 claude 画的暗色字就直接放行(不发键,有人 attach 也能用);样式证明不了时,只有
+//! 「未 attach + 光标在输入原点」的歧义态允许一次不改文本的 End 探测(真草稿随即 Home 复位);
+//! 不自动重试(用户重发是唯一重试途径)。
 
 use std::thread::sleep;
 use std::time::Duration;
 
 use summon_core::pane_input::{
-    classify_pane, esc_authorized, gate_accepts, pending_input, InjectGate, InjectionRefused,
-    PaneState,
+    classify_pane, esc_authorized, first_run_dialog, gate_accepts, pending_input,
+    prompt_text_is_dim, InjectGate, InjectionRefused, PaneState,
 };
 use summon_core::scrubber::strip_ansi;
 use unicode_width::UnicodeWidthStr;
@@ -35,6 +37,11 @@ pub trait PaneProbe {
     fn cursor(&self) -> std::io::Result<PaneCursor>;
     fn send_end(&self) -> std::io::Result<()>;
     fn send_home(&self) -> std::io::Result<()>;
+    /// 带 SGR 的可见屏,只用来判输入行上的字是不是 claude 画的暗色字。默认不支持:
+    /// 判不出就回落到光标探测,与没有这一步时一致。
+    fn capture_styled(&self) -> std::io::Result<String> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
 }
 
 impl PaneProbe for Tmux {
@@ -57,6 +64,9 @@ impl PaneProbe for Tmux {
     }
     fn send_home(&self) -> std::io::Result<()> {
         self.send_key("Home")
+    }
+    fn capture_styled(&self) -> std::io::Result<String> {
+        Tmux::capture_styled(self)
     }
 }
 
@@ -104,7 +114,15 @@ pub fn prove_injectable(
     if gate_accepts(gate, state) {
         return Ok(state);
     }
-    if state == PaneState::Draft && input_buffer_is_proven_empty(probe, &pane, timing.cursor_redraw)
+    // Claude 的首次确认框(项目 MCP、Bypass Permissions)要人在本机选。它们在屏上可能像草稿、
+    // 菜单或面板(bypass 那个页脚写着 `Esc to cancel`),但这里按任何键都是替人做选择:
+    // Esc / Enter 落在 bypass 确认框上会让会话直接退出。认出来就不探测、不按 Esc,原样拒绝。
+    if let Some(dialog) = first_run_dialog(&pane) {
+        return Err(InjectionRefused::first_run_dialog(dialog));
+    }
+    if state == PaneState::Draft
+        && (prompt_is_claude_drawn(probe)
+            || input_buffer_is_proven_empty(probe, &pane, timing.cursor_redraw))
     {
         // Claude 会往空编辑器里画东西:`Try "…"` 提示词,以及答完一轮后由回复衍生的**建议下一句**
         // (ghost text,内容读起来就像用户自己写的)。纯文本抓屏里它们与草稿同形,但缓冲区是空的 ——
@@ -142,17 +160,34 @@ pub fn prove_injectable(
 /// 前提。举证义务照旧在判定方:认不出就 `false`(= 证明不了「没送到」),宁可多等一会儿。
 ///
 /// `Draft` 是唯一走探测的一态:claude 会往**空**编辑器里画 placeholder / 建议下一句,纯文本抓屏
-/// 与真草稿同形。它交给 [`input_buffer_is_proven_empty`] —— 那条路只按一次 End 复核光标位置,
-/// 不动编辑缓冲区、不改 TUI 状态,认出真草稿还会 Home 复位。
+/// 与真草稿同形。先看样式([`prompt_is_claude_drawn`],不发键);证明不了再交给
+/// [`input_buffer_is_proven_empty`] —— 那条路只按一次 End 复核光标位置,不动编辑缓冲区、
+/// 不改 TUI 状态,认出真草稿还会 Home 复位。
 pub fn observe_idle_prompt(probe: &impl PaneProbe, timing: GateTiming) -> bool {
     let Ok(pane) = probe.capture() else {
         return false;
     };
     match classify_pane(&pane) {
         PaneState::InputReady => true,
-        PaneState::Draft => input_buffer_is_proven_empty(probe, &pane, timing.cursor_redraw),
+        PaneState::Draft => {
+            first_run_dialog(&pane).is_none()
+                && (prompt_is_claude_drawn(probe)
+                    || input_buffer_is_proven_empty(probe, &pane, timing.cursor_redraw))
+        }
         _ => false,
     }
+}
+
+/// 纯文本判成 `Draft` 之后,用样式证否:输入行上那段字是暗色(SGR 2),就是 claude 画在空编辑器
+/// 里的 placeholder / 建议下一句,缓冲区是空的。
+///
+/// 这一步一个键都不发,所以有人 attach 时也能用。光标探测在那时被禁用(按键会和人正在敲的字
+/// 混在一起),没有这一步,attach 着的会话里每条消息都会因为 `Try "…"` 被当成草稿拒掉。
+/// 抓不到样式或判不出 → false,回落光标探测(fail-closed)。
+fn prompt_is_claude_drawn(probe: &impl PaneProbe) -> bool {
+    probe
+        .capture_styled()
+        .is_ok_and(|styled| prompt_text_is_dim(&styled))
 }
 
 /// Claude 画在空编辑器里的字(placeholder、答完一轮后的建议下一句)与真草稿在纯文本抓屏里同形：
@@ -275,6 +310,8 @@ mod tests {
         homes: RefCell<usize>,
         copy_mode_exits: RefCell<usize>,
         capture_err: bool,
+        /// 带样式的抓屏;None = 不支持(与默认实现一致,回落光标探测)。
+        styled: Option<String>,
     }
 
     impl FakeProbe {
@@ -287,7 +324,12 @@ mod tests {
                 homes: RefCell::new(0),
                 copy_mode_exits: RefCell::new(0),
                 capture_err: false,
+                styled: None,
             }
+        }
+        fn with_styled(mut self, styled: &str) -> Self {
+            self.styled = Some(styled.to_string());
+            self
         }
         fn with_cursors(screens: &[&str], cursors: &[PaneCursor]) -> Self {
             let mut p = Self::new(screens);
@@ -303,6 +345,7 @@ mod tests {
                 homes: RefCell::new(0),
                 copy_mode_exits: RefCell::new(0),
                 capture_err: true,
+                styled: None,
             }
         }
         fn escapes(&self) -> usize {
@@ -358,6 +401,11 @@ mod tests {
             *self.homes.borrow_mut() += 1;
             Ok(())
         }
+        fn capture_styled(&self) -> std::io::Result<String> {
+            self.styled
+                .clone()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Unsupported))
+        }
     }
 
     const IDLE: &str =
@@ -366,6 +414,8 @@ mod tests {
     const DRAFT: &str = "✻ Worked for 7m 25s\n──── summon:soul-x ──\n❯ 我打了一半\n────\n";
     const PLACEHOLDER: &str =
         "Claude Code v2.1.212\n──── summon:soul-x ──\n❯ Try \"how do I log an error?\"\n────\n";
+    /// [`PLACEHOLDER`] 带 SGR 的样子:`❯` 后是 NBSP,placeholder 正文是暗色(SGR 2)。
+    const PLACEHOLDER_STYLED: &str = "Claude Code v2.1.212\n──── summon:soul-x ──\n\u{1b}[39m❯\u{a0}\u{1b}[2mTry \"how do I log an error?\"\u{1b}[0m\n────\n";
     const MENU: &str = "Change effort level?\n❯ 1. Yes, switch to xhigh\n  2. No\n";
     const RUNNING: &str = "✽ Composing… (11m 6s · ↓ 34.5k tokens)\n────\n❯ \n";
 
@@ -522,6 +572,54 @@ mod tests {
         assert_eq!(p.ends(), 0);
         assert_eq!(p.homes(), 0);
         assert_eq!(p.escapes(), 0);
+    }
+
+    /// 人正 attach 时,输入行上是 claude 画的暗色字(placeholder)→ 靠样式放行,一个键都不发。
+    /// 之前这种情况一律当草稿拒,attach 着的会话里每条飞书消息都发不进去。
+    #[test]
+    fn attached_placeholder_is_proven_by_style_without_any_key() {
+        let attached = PaneCursor {
+            x: 2,
+            y: 2,
+            visible: true,
+            attached_clients: 1,
+        };
+        let p =
+            FakeProbe::with_cursors(&[PLACEHOLDER], &[attached]).with_styled(PLACEHOLDER_STYLED);
+        assert_eq!(
+            prove_injectable(&p, InjectGate::PromptQueue, fast()).unwrap(),
+            PaneState::InputReady
+        );
+        assert_eq!(p.ends(), 0);
+        assert_eq!(p.homes(), 0);
+        assert_eq!(p.escapes(), 0);
+
+        let observed =
+            FakeProbe::with_cursors(&[PLACEHOLDER], &[attached]).with_styled(PLACEHOLDER_STYLED);
+        assert!(observe_idle_prompt(&observed, fast()));
+        assert_eq!(observed.ends(), 0);
+    }
+
+    /// 样式不是暗色(用户自己打的字)时照旧按草稿拒,attach 着也不发探测键。
+    #[test]
+    fn attached_real_draft_is_still_refused_when_the_style_is_not_dim() {
+        let attached = PaneCursor {
+            x: 2,
+            y: 2,
+            visible: true,
+            attached_clients: 1,
+        };
+        let draft = "──── summon:soul-x ──\n❯ 我打了一半\n────\n";
+        let draft_styled = "──── summon:soul-x ──\n❯\u{a0}\u{1b}[39m我打了一半\u{1b}[0m\n────\n";
+        let p = FakeProbe::with_cursors(&[draft], &[attached]).with_styled(draft_styled);
+        let err = prove_injectable(&p, InjectGate::PromptQueue, fast()).unwrap_err();
+        assert_eq!(err.state, PaneState::Draft);
+        assert_eq!(p.ends(), 0);
+        assert_eq!(p.homes(), 0);
+        assert_eq!(p.escapes(), 0);
+
+        let observed = FakeProbe::with_cursors(&[draft], &[attached]).with_styled(draft_styled);
+        assert!(!observe_idle_prompt(&observed, fast()));
     }
 
     /// 探测期间有人 attach 是竞争态：即使 End 没移动也不能据此放行，且不再发 Home 等第二个键。
@@ -723,6 +821,40 @@ Current week (all models)\n   ███████████▌  23% used\n  
         assert_eq!(stuck.escapes(), 1);
         assert!(err.notice.contains("本条没有执行"), "{}", err.notice);
         assert!(err.notice.contains("不再试第二次"), "{}", err.notice);
+    }
+
+    /// 首次确认框(项目 MCP、Bypass Permissions)要人在本机选:认出来就原样拒绝,一个键都不按
+    /// —— bypass 那个的页脚是 `Esc to cancel`,按下去会话就退出了。attach 与否都一样。
+    #[test]
+    fn first_run_dialogs_are_refused_without_any_key() {
+        // 与 summon-core `pane_input` 测试里的样例同形(按真机抓屏合成,服务名换成样例)。
+        const MCP_DIALOG_SAMPLE: &str = "────────────────\n  2 new MCP servers found in this project\n  Select any you wish to enable.\n  ❯ [✔] sample-lsp\n    [✔] sample-design-tool\n       Enable selected\n Space to select · Esc to reject all\n";
+        const BYPASS_DIALOG_SAMPLE: &str = "────────────────\n  WARNING: Claude Code running in Bypass Permissions mode\n  ❯ No, exit\n    Yes, I accept\n  Enter to confirm · Esc to cancel\n";
+        for (screen, needle) in [
+            (MCP_DIALOG_SAMPLE, "MCP"),
+            (BYPASS_DIALOG_SAMPLE, "Bypass Permissions"),
+        ] {
+            for attached_clients in [0, 1] {
+                let cursor = PaneCursor {
+                    x: 4,
+                    y: 6,
+                    visible: true,
+                    attached_clients,
+                };
+                for gate in [InjectGate::PromptQueue, InjectGate::IdleOnly] {
+                    let p = FakeProbe::with_cursors(&[screen, screen, screen], &[cursor]);
+                    let err = prove_injectable(&p, gate, fast()).unwrap_err();
+                    assert_eq!(err.state, PaneState::Unknown);
+                    assert!(err.notice.contains(needle), "{}", err.notice);
+                    assert_eq!(p.escapes(), 0);
+                    assert_eq!(p.ends(), 0);
+                    assert_eq!(p.homes(), 0);
+                }
+                let observed = FakeProbe::with_cursors(&[screen], &[cursor]);
+                assert!(!observe_idle_prompt(&observed, fast()));
+                assert_eq!(observed.ends(), 0);
+            }
+        }
     }
 
     /// 抓屏失败 = 证明不了,按 Unknown fail-closed(而不是「没看到坏东西就放行」)。
