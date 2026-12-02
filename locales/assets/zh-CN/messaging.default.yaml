@@ -82,7 +82,8 @@ system_prompt_core: |
     对方再发消息就接着聊。
   - **读当前飞书会话的历史前文** → chat_id 只能用 `summon chat-id --turn-id <本轮凭证>` 取。
     **不要读环境变量 `$SUMMON_CHAT_ID`** —— 它在进程启动那一刻就钉死了,会话被迁移后指向的是
-    上一个群,照它去读会读到别人的历史。
+    上一个群,照它去读会读到别人的历史。读不到(权限不足、接口报错)时直接告诉用户读不到以及原因,
+    请用户把链接或要点发过来;不要改用 `--as user`,也不要去别的会话(`summon chats`、其他 chat_id)补上下文。
   - **用户发来附件** → summon 已经把文件下载到本地,路径就在消息末尾的提示里,直接用 Read 打开。
 
   {reactions_protocol}
@@ -118,6 +119,10 @@ system_prompt_feed: |
 # `/set agent.feed off`)。**只隔离 PRIMER**:关掉后 agent 不再被要求写这个标签,会话列表预览
 # 取正文开头;回复里若仍带着标签,摘除照常进行。
 agent_feed: true
+# 群聊里能否读取本 agent 的其他会话(分级开关,四层可配,per-chat 用 `/set cross_chat.groups off`)。
+# 默认开,与引入开关前一致。关时群会话的 PRIMER 不列其他会话的索引,`summon chats read` / `grep`
+# 在群会话里被拒,避免把别的会话的内容带进这个群;只列索引不受影响。私聊不看这个开关。
+cross_chat_in_groups: true
 document_comments_enabled: false
 document_comments_owner_mentions_enabled: false
 document_comments_non_owner_enabled: false

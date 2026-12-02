@@ -37,6 +37,8 @@ automatic. Use summon when the user asks about its capabilities, configuration, 
 ## Boundaries
 
 - App creation and publication require manual Open Platform steps; summon cannot do them.
-  `summon chats` exposes only this agent's sessions, not other agents; session export has no such gate.
+  `summon chats` exposes only this agent's sessions, not other agents. In a group session with
+  `cross_chat.groups` turned off (it is on by default), reading another session's content
+  (`read` / `grep`) is refused. Session export has no such gate.
 - `system_prompt_core` is built-in and cannot be overridden. Feishu limits such as
   message recall and card edits follow platform capabilities.

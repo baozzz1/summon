@@ -1000,6 +1000,16 @@ pub const FIELDS: &[FieldDecl] = &[
     .setting(SettingKey::AgentFeed)
     .contrast(Contrast::Flip),
     FieldDecl::new(
+        "messaging.cross_chat_in_groups",
+        "r01778e4adb",
+        "behavior",
+        Bool,
+        GAC,
+        NewSession,
+        "",
+    )
+    .setting(SettingKey::CrossChatInGroups),
+    FieldDecl::new(
         "messaging.claude_permission_hook",
         "r367c68ffe1",
         "behavior",

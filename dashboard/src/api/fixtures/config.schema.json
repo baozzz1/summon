@@ -469,6 +469,22 @@
         "write": "form"
       },
       {
+        "description": "群聊里是否允许 agent 读取自己在其他会话的内容（`summon chats read` / `grep`），并在提示词里列出其他会话的索引（默认开；私聊不受影响）",
+        "effect": "new_session",
+        "group": "behavior",
+        "key": "messaging.cross_chat_in_groups",
+        "kind": "bool",
+        "label": "群聊跨会话读取",
+        "layers": [
+          "global",
+          "agent",
+          "chat"
+        ],
+        "preview": false,
+        "sensitive": false,
+        "write": "form"
+      },
+      {
         "description": "Claude 请求授权或提问时转为飞书卡片，在卡片上作答；关闭后回到终端中的对话框处理。",
         "effect": "immediate",
         "group": "behavior",

@@ -1027,7 +1027,7 @@ pub(super) fn chat_session_on_disk(
 /// chat_id → 当前会话名:优先盘上 `.meta` 记录的(owner 裸名等历史命名),缺失按规则 derive
 /// (无 sender → 非 owner)。ScheduledFire 投递与 schedules 面板开关共用同一份推导,
 /// 保证 per-chat 覆盖文件键到真实会话。
-pub(super) fn chat_session_name(agent: &Agent, chat_type: &str, chat_id: &str) -> String {
+pub(crate) fn chat_session_name(agent: &Agent, chat_type: &str, chat_id: &str) -> String {
     chat_session_on_disk(agent, chat_id)
         .map(|(session, _, _)| session)
         .unwrap_or_else(|| agent.tmux_name_for_chat(chat_type, chat_id, false))

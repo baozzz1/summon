@@ -40,6 +40,7 @@ listed below support chat overrides; other fields are not `/set` keys.
 | Message display / layered switches | Snapshot next turn; running turn keeps its settings |
 | Models, directory, environment, CLI path, permission policy | Next startup/reconnect; dedicated command receipts take precedence |
 | agent.reactions, agent.feed, opening primer | Next primer injection; Claude/Codex startup/resume, Cursor / agy new session |
+| cross_chat.groups | summon chats read / grep gate applies immediately; the primer's cross-chat index updates on the next primer injection, as above |
 | codex_platform_tools | New native session; /quit and resume do not refresh tools |
 | preview_server / web_terminal listener settings | Daemon restart |
 | sentinel | Next poll |
@@ -59,6 +60,7 @@ preferences or restore inheritance. Groups require @ unless mentionless is enabl
 | badge.ctx | badge_ctx | true |
 | agent.reactions | agent_reactions | true |
 | agent.feed | agent_feed | true |
+| cross_chat.groups | cross_chat_in_groups | true |
 
 For example, `/set cot.tools off` hides tools only here; agent-wide uses
 `messaging.cot_tool_details: false` in agent.yaml.
@@ -239,6 +241,7 @@ Use exact chat IDs from `summon chat-id --turn-id <current credential>` in that 
 | badge_ctx | true; show context usage badge (display only; context warnings still fire) |
 | agent_reactions | true; inject semantic reaction conventions, independent of system status reactions |
 | agent_feed | true; inject feed summary; off previews start of body |
+| cross_chat_in_groups | true; whether a group chat may read this agent's other conversations: when off, group primers omit the cross-chat index and summon chats read / grep is refused in groups (listing still works); direct chats ignore it. To keep other conversations out of groups, use /set cross_chat.groups off per group or cross_chat_in_groups: false |
 | document_comments_enabled | false; global/agent comments draft and approval |
 | document_comments_non_owner_enabled | false; respond to non-owner document comments, global/agent |
 | document_comments_owner_mentions_enabled | false; allow owner document access for explicit mentions, global/agent |

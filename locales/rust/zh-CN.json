@@ -6618,7 +6618,7 @@
   "r5be1926017": "机器可读输出",
   "r094e784d79": "打印**当前这一轮**所在会话的 chat_id(供 agent 拼 lark-cli 等命令时用)。",
   "re8959c7b7d": "打印**当前这一轮**所在会话的 chat_id(供 agent 拼 lark-cli 等命令时用)。\n\n为什么要有它:环境变量里的 `SUMMON_CHAT_ID` 是进程 spawn 那一刻钉死的,RPC 会话被 rekey 迁到同 agent 的另一个 chat 之后就过时了 —— 照它去读历史会读到**上一个群**。 这条命令按本轮凭证问 daemon 要权威位置,是唯一可信的取法。",
-  "r50027d040e": "查看/检索**本 agent 自己**在其它飞书会话里的活动(在 agent 会话内身份只认 `--turn-id`)。 裸 `chats` 只列索引(会话名 + 时间,无正文);正文要 `chats read`,跨会话搜要 `chats grep`。 硬闸:在 agent 会话内不能用 `--agent` 指向别的 agent —— 跨 agent 读会话是身份越界。",
+  "r50027d040e": "查看/检索**本 agent 自己**在其它飞书会话里的活动(在 agent 会话内身份只认 `--turn-id`)。 裸 `chats` 只列索引(会话名 + 时间,无正文);正文要 `chats read`,跨会话搜要 `chats grep`。 硬闸:在 agent 会话内不能用 `--agent` 指向别的 agent —— 跨 agent 读会话是身份越界;群会话里关了 `cross_chat.groups` 时 `read` / `grep` 不可用。",
   "r977964f181": "本轮 prompt 给出的 turn 凭证。**在 agent 会话内必填** —— 身份以它为准,不认环境变量。 owner 在终端直接用时不需要(那时不在任何轮内,改用 `--agent` 指定)。",
   "r67478e4d0a": "看哪个 agent 的会话。在 agent 会话内省略(自动认领自己);owner 在终端上手动指定。",
   "ref338a3971": "给 agent 绑/补飞书凭据(脚手架 + 凭据验真):onboard 的非交互/脚本化孪生。 新建 agent 首选 `onboard`(交互向导);此命令用于脚本化创建或给已存在的目录补凭据。",
@@ -7071,5 +7071,10 @@
   "agy.insights_unsupported": "主 agent {agent} 使用 agy，尚无可靠的纯只读零工具一次性运行模式，不支持分析",
   "agy.comment_draft_unsupported": "Antigravity (agy) backend 尚不支持受限评论起草：无法可靠限制工具与 hooks；请手动回复",
   "agy.models_refresh_failed": "[{}] agy models 后台刷新失败: {error}",
-  "agent_env.skip_reserved_key": "agent {agent} 的 runtime.env['{key}'] 为运行时管理的身份键，已跳过"
+  "agent_env.skip_reserved_key": "agent {agent} 的 runtime.env['{key}'] 为运行时管理的身份键，已跳过",
+  "r1d48203443": "这个群关闭了跨会话读取，`summon chats read` / `grep` 不能在群里读取其他会话的内容，以免把别的会话带进这个群。当前会话读不到需要的上下文时，直接告诉用户读不到以及原因，请用户把链接或要点发过来；用户确实需要本群读取其他会话时，可由 operator 在本群发 `/set cross_chat.groups on` 打开",
+  "r5f5c2392f6": "群聊跨会话读取",
+  "ra88817d1dc": "群聊里是否允许 agent 读取自己在其他会话的内容（`summon chats read` / `grep`），并在提示词里列出其他会话的索引（默认开；私聊不受影响）",
+  "r042f2e268a": "群聊里能否读取本 agent 的其他会话(默认开;可按群用 `/set cross_chat.groups off` 关闭;私聊不受影响)",
+  "r01778e4adb": "群聊跨会话读取"
 }

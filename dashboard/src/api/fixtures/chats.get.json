@@ -100,6 +100,15 @@
               "overridden_by": [],
               "source": "builtin",
               "value": null
+            },
+            {
+              "deny_reason": "你不在 arcadia 的 feishu.operators 中",
+              "editable": false,
+              "effective": true,
+              "key": "messaging.cross_chat_in_groups",
+              "overridden_by": [],
+              "source": "builtin",
+              "value": null
             }
           ]
         },
@@ -148,7 +157,7 @@
       {
         "agent": "starlight",
         "config": {
-          "revision": "31be161c7f319314",
+          "revision": "6ba6fc77aaaf392b",
           "scope": {
             "agent": "starlight",
             "chat_id": "oc_00000000000000000000000000000001",
@@ -231,6 +240,14 @@
               "editable": true,
               "effective": true,
               "key": "messaging.agent_feed",
+              "overridden_by": [],
+              "source": "builtin",
+              "value": null
+            },
+            {
+              "editable": true,
+              "effective": true,
+              "key": "messaging.cross_chat_in_groups",
               "overridden_by": [],
               "source": "builtin",
               "value": null

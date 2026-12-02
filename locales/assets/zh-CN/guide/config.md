@@ -29,6 +29,7 @@ cursor（一次性运行无法可靠关闭 hooks）或 agy（尚无可靠的纯�
 | 消息展示、分级开关 | 下一轮读取快照；当前轮保持开跑时的设置 |
 | 模型、工作目录、环境、CLI 路径与权限策略 | 下次会话启动或重连；使用对应命令时以命令回执为准 |
 | `agent.reactions`、`agent.feed`、开场约定 | 下次注入 PRIMER；Claude/Codex 启动或 resume，Cursor / agy 需要新会话 |
+| `cross_chat.groups` | `summon chats read` / `grep` 的拦截立即生效；PRIMER 里的跨会话索引与上一行相同，下次注入时更新 |
 | `codex_platform_tools` | 新建原生会话，`/quit` 后续聊不足以更新工具表 |
 | `preview_server`、`web_terminal` 的监听配置 | daemon 重启 |
 | `sentinel` | 下一次轮询读取配置 |
@@ -47,6 +48,7 @@ cursor（一次性运行无法可靠关闭 hooks）或 agy（尚无可靠的纯�
 | `badge.ctx` | `badge_ctx` | `true` |
 | `agent.reactions` | `agent_reactions` | `true` |
 | `agent.feed` | `agent_feed` | `true` |
+| `cross_chat.groups` | `cross_chat_in_groups` | `true` |
 
 例如，只在本会话隐藏工具详情用 `/set cot.tools off`；整个 agent 隐藏则在其 `agent.yaml` 的 `messaging:` 下写 `cot_tool_details: false`。
 
@@ -206,6 +208,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 | `badge_ctx` | `true`；回复角标显示上下文用量，只管显示，上下文过重提醒照常 |
 | `agent_reactions` | `true`；向 agent 注入语义表情约定，系统工程表情独立运行 |
 | `agent_feed` | `true`；向 agent 注入回复末尾 feed 总结约定，关掉后会话列表预览取正文开头 |
+| `cross_chat_in_groups` | `true`；群聊里能否读取本 agent 的其他会话：关时群会话 PRIMER 不列跨会话索引，`summon chats read` / `grep` 在群里被拒，只列索引不受影响；私聊不看它。不想把别的会话带进群时，按群用 `/set cross_chat.groups off` 或整体写 `cross_chat_in_groups: false` 关闭 |
 | `document_comments_enabled` | `false`；文档评论起草与审批发布，支持全局和单 agent 配置 |
 | `document_comments_non_owner_enabled` | `false`；响应非 owner 文档评论，支持全局和单 bot 配置 |
 | `document_comments_owner_mentions_enabled` | `false`；owner 明确 @当前 bot 时允许使用用户文档权限，支持全局和单 agent 配置 |

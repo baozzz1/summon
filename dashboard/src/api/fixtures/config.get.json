@@ -955,6 +955,14 @@
       {
         "editable": true,
         "effective": true,
+        "key": "messaging.cross_chat_in_groups",
+        "overridden_by": [],
+        "source": "builtin",
+        "value": null
+      },
+      {
+        "editable": true,
+        "effective": true,
         "key": "messaging.claude_permission_hook",
         "overridden_by": [],
         "source": "builtin",

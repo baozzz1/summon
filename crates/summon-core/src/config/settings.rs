@@ -89,6 +89,9 @@ pub enum SettingKey {
     DocumentComments,
     DocumentOwnerMentions,
     DocumentNonOwnerComments,
+    /// 群聊里能否读取本 agent 的其他会话。关 → 群会话 PRIMER 不注入跨会话索引,
+    /// `summon chats read` / `grep` 在群会话里被拒。私聊不看它。
+    CrossChatInGroups,
 }
 
 /// 一条开关声明。`get` 把 key 绑到 [`Messaging`] 的对应字段上 —— 默认值的真相源因此仍是
@@ -266,6 +269,18 @@ pub const SETTINGS: &[SettingDecl] = &[
         config_inverted: false,
         description: "r254d704450",
     },
+    SettingDecl {
+        key: "cross_chat.groups",
+        config_key: "cross_chat_in_groups",
+        id: SettingKey::CrossChatInGroups,
+        label: "r5f5c2392f6",
+        get: |m| m.cross_chat_in_groups,
+        chat_scoped: true,
+        // 索引在 PRIMER 里,要等会话重新注入才变;`summon chats` 的闸每次现读,改了立即生效。
+        consumer: Consumer::AgentPrompt,
+        config_inverted: false,
+        description: "ra88817d1dc",
+    },
 ];
 
 /// 按 key 查声明。`/set` 与配置校验用。
@@ -296,7 +311,7 @@ pub struct ChatOverrides {
 }
 
 /// 开关数组容量；每条声明的槽位与可覆盖行为由配置测试验证。
-pub const SETTING_COUNT: usize = 13;
+pub const SETTING_COUNT: usize = 14;
 
 /// [`SettingKey`] 到定长数组下标的映射。新增 key 时编译器会在这里报 non-exhaustive。
 const fn slot(id: SettingKey) -> usize {
@@ -314,6 +329,7 @@ const fn slot(id: SettingKey) -> usize {
         SettingKey::BadgeCli => 10,
         SettingKey::BadgeModel => 11,
         SettingKey::BadgeCtx => 12,
+        SettingKey::CrossChatInGroups => 13,
     }
 }
 
@@ -508,6 +524,11 @@ impl ResolvedSettings {
     /// 是否给 agent 注入 feed 总结段。
     pub fn agent_feed(&self) -> bool {
         self.get(SettingKey::AgentFeed)
+    }
+
+    /// 群聊里能否读取本 agent 的其他会话(私聊不看它)。
+    pub fn cross_chat_in_groups(&self) -> bool {
+        self.get(SettingKey::CrossChatInGroups)
     }
 
     /// PRIMER 的可选段按本会话开关怎么注入。

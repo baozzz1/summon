@@ -87,6 +87,13 @@ This is **read-only**: do not auth login, send messages, or query other chats fo
 On permission/API/visibility failure or unread `has_more`, state actual coverage and
 gaps. Never describe partial context as a complete account.
 
+When reading fails, do not fill the gap another way: no `--as user`, no `summon chats
+read` / `grep`, no other chat IDs. Discussion in another chat is not this chat's context.
+Tell the user what failed and ask for the link or key points. A permission error such as
+230027 when reading group history as the bot means the app lacks the "Read all messages
+in groups" (`im:message.group_msg`) scope; ask the Owner to enable it on the Open
+Platform and publish a new version.
+
 ## Attachments
 
 Summon downloads user images/files/audio/video locally before delivering the message.

@@ -55,14 +55,18 @@ pub(crate) fn compose_chat_primer(
     // 跨会话索引:让同一个 agent 知道自己在别的会话里也有事在跑。**只注入索引(会话名 + 时间),
     // 绝不注入正文** —— 正文靠 `summon chats read` 按需读,且 PRIMER 里写明「只在必要相关时才读」。
     // 这一段是纯扫盘(read_dir + 小文件 + stat),不联网不起进程,冷启开销可忽略。
-    let cross = summon_core::cross_chat::compose_cross_chat_index(
-        &crate::session::cross_chat::collect_digests(&agent.state_dir()),
-        &tag,
-        summon_core::cross_chat::INDEX_MAX_ROWS,
-    );
-    if !cross.is_empty() {
-        primer.push_str("\n\n");
-        primer.push_str(&cross);
+    // 群会话在本群关了 `cross_chat.groups`(默认开)时不注入:那时群里 `summon chats read`
+    // 会被拒,列出别的会话只会把模型往那边引。私聊照旧注入。
+    if !summon_core::authz::is_group_chat(chat_type) || settings.cross_chat_in_groups() {
+        let cross = summon_core::cross_chat::compose_cross_chat_index(
+            &crate::session::cross_chat::collect_digests(&agent.state_dir()),
+            &tag,
+            summon_core::cross_chat::INDEX_MAX_ROWS,
+        );
+        if !cross.is_empty() {
+            primer.push_str("\n\n");
+            primer.push_str(&cross);
+        }
     }
     primer
 }
@@ -17819,6 +17823,43 @@ mod tests {
         assert!(
             primer.contains("只在必要相关时才去读正文"),
             "owner 明确要求的约束句必须在 PRIMER 里"
+        );
+    }
+
+    /// 群会话的跨会话索引跟着 `cross_chat.groups` 走:默认开照旧注入,本群关掉就不注入;
+    /// 私聊不看这个开关,关了也照旧注入。
+    #[test]
+    fn group_primer_lists_other_chats_only_when_the_group_allows_it() {
+        use summon_core::settings::SettingKey;
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = agent_with_chat(tmp.path(), "gother", "另一个群", "### h\n话\n");
+        let m = summon_core::config::builtin_messaging();
+        let primer = |chat_type: &str, chat: &ChatOverrides| {
+            compose_chat_primer(
+                &agent,
+                &m,
+                std::path::Path::new("/tmp/emoji.md"),
+                chat_type,
+                "oc_current",
+                ResolvedSettings::resolve(&m, chat),
+            )
+        };
+        let inherit = ChatOverrides::default();
+        let mut off = ChatOverrides::default();
+        off.set(SettingKey::CrossChatInGroups, false);
+        for chat_type in ["group", "topic_group"] {
+            assert!(
+                primer(chat_type, &inherit).contains("另一个群(群)"),
+                "{chat_type} 默认照旧列出"
+            );
+            assert!(
+                !primer(chat_type, &off).contains("另一个群"),
+                "{chat_type} 关掉后不列"
+            );
+        }
+        assert!(
+            primer("p2p", &off).contains("另一个群(群)"),
+            "私聊不看这个开关"
         );
     }
 

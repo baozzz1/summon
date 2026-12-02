@@ -6618,7 +6618,7 @@
   "r5be1926017": "Machine-readable output",
   "r094e784d79": "Print the chat_id of **this current turn**, for agent use with lark-cli and other commands.",
   "re8959c7b7d": "Print the chat_id of **this current turn**, for agent use with lark-cli and other commands.\n\nSUMMON_CHAT_ID is fixed at process spawn and becomes stale after RPC rekey to another chat under the same agent; using it reads the **previous chat**. This command asks daemon for the authoritative location using turn credentials and is the only trusted method.",
-  "r50027d040e": "View/search **this agent's own** activity in other Feishu sessions (agent sessions authenticate only with --turn-id). Bare chats lists names/times, no content; use chats read for bodies and chats grep for search. Hard boundary: an agent session cannot use --agent to read another agent's sessions.",
+  "r50027d040e": "View/search **this agent's own** activity in other Feishu sessions (agent sessions authenticate only with --turn-id). Bare chats lists names/times, no content; use chats read for bodies and chats grep for search. Hard boundaries: an agent session cannot use --agent to read another agent's sessions; in a group session with cross_chat.groups turned off, read and grep are unavailable.",
   "r977964f181": "Turn credential from current prompt; **required inside agent sessions**, authoritative over environment variables. Owner terminal use needs no credential; specify --agent instead.",
   "r67478e4d0a": "Whose sessions to view. Omit inside agent sessions to use self; owner specifies manually in terminal.",
   "ref338a3971": "Bind/add Feishu credentials with scaffolding and verification; noninteractive counterpart of onboard. Prefer onboard for new agents; use this for scripts or existing directories.",
@@ -7071,5 +7071,10 @@
   "agy.insights_unsupported": "The main agent {agent} uses agy, which does not yet have a restricted read-only one-shot mode, so analysis is not supported",
   "agy.comment_draft_unsupported": "Antigravity (agy) backend does not yet support restricted comment drafting: tools and hooks cannot be reliably disabled; reply manually",
   "agy.models_refresh_failed": "[{}] agy models background refresh failed: {error}",
-  "agent_env.skip_reserved_key": "Agent {agent} runtime.env['{key}'] is a runtime-managed identity key; skipped"
+  "agent_env.skip_reserved_key": "Agent {agent} runtime.env['{key}'] is a runtime-managed identity key; skipped",
+  "r1d48203443": "Cross-chat reading is turned off in this group, so `summon chats read` / `grep` cannot read other conversations here; this keeps other conversations out of this group. If you cannot read the context you need, tell the user what failed and ask for the link or key points. If the group really needs it, an operator can send `/set cross_chat.groups on` in this group",
+  "r5f5c2392f6": "Cross-chat reading in groups",
+  "ra88817d1dc": "Whether the agent may read its own other conversations from a group chat (`summon chats read` / `grep`) and see an index of them in its primer (on by default; direct chats are unaffected)",
+  "r042f2e268a": "Whether a group chat may read this agent's other conversations (on by default; disable per group with `/set cross_chat.groups off`; direct chats are unaffected)",
+  "r01778e4adb": "Cross-chat reading in groups"
 }
