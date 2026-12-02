@@ -663,9 +663,9 @@ models_by_cli:
     # `claude --model` 收全名或别名(opus/fable/sonnet=各家族最新)。这里用全名:agent.yaml 里
     # 一眼看得出实际跑的是哪代,别名随版本漂移反而读不出来。
     # claude 没有列模型的接口,所以这张表是它候选的唯一来源,新模型要手工添。
-    - claude-opus-5
-    - claude-fable-5
-    - claude-sonnet-5
+    - claude-opus-5-5
+    - claude-fable-5-2
+    - claude-sonnet-5-5
   codex:
     # `codex -m` 收的 slug。冷启窗口用,抓到 `model/list` 的目录后就以目录为准。
     - gpt-5.6-sol

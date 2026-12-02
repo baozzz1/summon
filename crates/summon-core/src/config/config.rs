@@ -2938,7 +2938,7 @@ sentinel:
         );
         assert_eq!(
             m.models_for_cli("claude"),
-            ["claude-opus-5", "claude-fable-5", "claude-sonnet-5"]
+            ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"]
         );
         // cursor 只认 ACP 会话下发的目录,内置不给兜底:目录没拿到时要显出来,不拿猜的表顶上。
         assert!(!m.models_by_cli.contains_key("cursor"));

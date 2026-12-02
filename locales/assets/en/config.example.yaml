@@ -19,7 +19,7 @@
 #   # Supplied CLI buckets merge; omitted buckets inherit built-in defaults.
 #   models_by_cli:
 #     claude:
-#       - claude-opus-5
+#       - claude-opus-5-5
 #     cursor:
 #       - cursor-grok-4.5-high
 #     codex:

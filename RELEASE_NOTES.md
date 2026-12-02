@@ -16,6 +16,7 @@
 
 ### 改进
 
+- Claude 的内置模型候选更新为 `claude-opus-5-5`、`claude-fable-5-2`、`claude-sonnet-5-5`：`summon onboard` / `summon bind` 新建 Claude agent 时默认用 `claude-opus-5-5`，飞书 `/model` 与会话面板的候选按钮同步更新。已有 agent 的 `agent.yaml` 不受影响；在 `config.yaml` 的 `messaging.models_by_cli.claude` 里自定义过候选的，仍以自定义的为准。
 - agent 读不到当前会话的历史时，提示词与 `summon guide protocol` 都要求它直接告诉用户读不到以及原因、请用户把链接或要点发过来，不再改用用户身份或去别的会话补上下文；读群历史报 230027 一类权限错误时，会提示 Owner 给应用开通「获取群组中所有消息」（`im:message.group_msg`）并发布新版本。
 
 ### 修复
