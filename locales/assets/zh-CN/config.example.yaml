@@ -21,7 +21,7 @@
 #   # claude 会话内 /model 就地切、无头下一条消息生效。
 #   models_by_cli:
 #     claude:
-#       - claude-opus-5
+#       - claude-opus-5-5
 #     cursor:
 #       - cursor-grok-4.5-high
 #     codex:
@@ -42,6 +42,8 @@
 #                            # `summon react` 与系统自动的 OnIt/DONE 都不受影响)
 #   agent_feed: true         # 给 agent 注入「回复末尾写 feed 总结」那段 PRIMER(关掉后会话列表
 #                            # 预览取正文开头,回复里的标签照常摘除)
+#   cross_chat_in_groups: true # 群聊里能否读取本 agent 的其他会话(`/set cross_chat.groups`;
+#                            # 私聊不看它)
 #   cot_visible: true        # live 卡外显 CoT 过程内容
 #   hide_thinking: false     # 隐藏思考正文(注意存的是「隐藏」,`/set cot.thinking` 用的是「显示」)
 #   cot_tool_details: true   # CoT 展示工具调用(默认关,关时只有思考正文)

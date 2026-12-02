@@ -19,7 +19,7 @@
 #   # Supplied CLI buckets merge; omitted buckets inherit built-in defaults.
 #   models_by_cli:
 #     claude:
-#       - claude-opus-5
+#       - claude-opus-5-5
 #     cursor:
 #       - cursor-grok-4.5-high
 #     codex:
@@ -34,6 +34,7 @@
 #   # /set uses dotted keys; YAML uses these flat fields. Unknown fields are ignored.
 #   agent_reactions: true    # Primer only; summon react and OnIt/DONE unaffected.
 #   agent_feed: true         # Off previews body start; existing feed tags still stripped.
+#   cross_chat_in_groups: true # Group chats reading other chats (/set cross_chat.groups); DMs ignore it.
 #   cot_visible: true
 #   hide_thinking: false     # Inverse of /set cot.thinking.
 #   cot_tool_details: true   # Built-in default is false.

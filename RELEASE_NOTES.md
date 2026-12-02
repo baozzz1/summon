@@ -10,6 +10,23 @@
 发版时把条目移到新的版本节，写明版本号和日期，再保留空的「未发布」节；发版步骤见 CLAUDE.md。
 每条说明用户能做什么或哪个问题得到修复；有配置开关、默认值变化、兼容限制时一并写明。 -->
 
+### 新增
+
+- 新增分级开关 `cross_chat.groups`（YAML 字段 `cross_chat_in_groups`，默认开，与此前行为一致），控制群聊里能否读取本 agent 的其他会话。关掉后，群会话的提示词不列跨会话索引，`summon chats read` / `grep` 在群里被拒并提示 agent 直接向用户要上下文，避免把别的会话的讨论带进当前群；私聊不受影响，只列会话索引和 `summon delegate` 照常可用。可在全局、单个 agent 或单个群（`/set cross_chat.groups off`）上关闭，提示词里的索引在下次注入时更新。
+
+### 改进
+
+- Claude 的内置模型候选更新为 `claude-opus-5-5`、`claude-fable-5-2`、`claude-sonnet-5-5`：`summon onboard` / `summon bind` 新建 Claude agent 时默认用 `claude-opus-5-5`，飞书 `/model` 与会话面板的候选按钮同步更新。已有 agent 的 `agent.yaml` 不受影响；在 `config.yaml` 的 `messaging.models_by_cli.claude` 里自定义过候选的，仍以自定义的为准。
+- agent 读不到当前会话的历史时，提示词与 `summon guide protocol` 都要求它直接告诉用户读不到以及原因、请用户把链接或要点发过来，不再改用用户身份或去别的会话补上下文；读群历史报 230027 一类权限错误时，会提示 Owner 给应用开通「获取群组中所有消息」（`im:message.group_msg`）并发布新版本。
+
+### 修复
+
+- 本机用 `summon agents attach` 连着 Claude 会话时，飞书消息不再因为输入框里 Claude 画的灰色提示（如 `Try "…"`、建议下一句）被当成「有一段没发送的文字」拒收：注入前先按样式确认那段字是 Claude 画的，这一步不发任何按键。真正打了一半的草稿照旧拒收。
+- Claude 没有按 summon 指定的会话 ID 写对话记录时（例如会话启动时卡在首次确认框上，处理之后），回复不再停在终端里、飞书只收到「Transcript 捕获未能确认本轮完成」：预测的记录文件迟迟不出现时，summon 会在同一项目目录里找用户记录带本轮标记的那份记录并改读它；找到多份或读不了时照旧等到超时报错。
+- Claude 会话停在首次确认框上时，飞书回执会说清是哪个框：项目 MCP 服务确认框（附改成用户级配置的办法），或 Bypass Permissions 模式确认框。此前只说「状态认不出」。认出这两个框后 summon 不再对它们按任何键，避免 Esc 或 Enter 落在 Bypass Permissions 确认框上让会话退出。
+- `summon onboard` 等交互向导里输入中文时，退格能整字删除：终端没开 UTF-8 行编辑（`iutf8`）时，向导读输入期间临时打开，读完恢复。此前退格按字节删，删不掉汉字，还可能读出非法字符让向导报错退出。
+- `summon agents attach` 的帮助改为如实说明：只给 agent 别名时连该 agent 的 owner 私聊会话，其他会话用 `--chat` 指定（此前写的是「交互多选」，实际不会弹出选择）。
+
 ## 0.7.7 · 2026-12-01
 
 ### 新增

@@ -736,6 +736,11 @@ pub struct Messaging {
     /// **只隔离 PRIMER**:回复末尾的标签无论开关如何都会从正文摘掉。
     #[serde(default = "default_true")]
     pub agent_feed: bool,
+    /// 群聊里能否读取本 agent 的其他会话(**默认开**,与引入开关前的行为一致)。分级开关,声明见
+    /// `settings::SETTINGS`。关时群会话的 PRIMER 不注入跨会话索引,`summon chats read` / `grep`
+    /// 在群会话里被拒;只列索引不受影响。私聊不看这个开关。
+    #[serde(default = "default_true")]
+    pub cross_chat_in_groups: bool,
     /// 是否处理文档评论并起草回复；全局配置可由单个 agent 覆盖。
     #[serde(default)]
     pub document_comments_enabled: bool,
@@ -1346,6 +1351,9 @@ impl Messaging {
         if let Some(v) = o.agent_feed {
             self.agent_feed = v;
         }
+        if let Some(v) = o.cross_chat_in_groups {
+            self.cross_chat_in_groups = v;
+        }
         if let Some(v) = o.document_comments_enabled {
             self.document_comments_enabled = v;
         }
@@ -1516,6 +1524,8 @@ pub struct MessagingOverride {
     pub agent_reactions: Option<bool>,
     /// feed 总结段注入开关。`None` = 没写,跟上一层。
     pub agent_feed: Option<bool>,
+    /// 群聊跨会话读取开关。`None` = 没写,跟上一层。
+    pub cross_chat_in_groups: Option<bool>,
     pub document_comments_enabled: Option<bool>,
     pub document_comments_non_owner_enabled: Option<bool>,
     pub document_comments_owner_mentions_enabled: Option<bool>,
@@ -1799,6 +1809,12 @@ pub const CONFIG_FIELD_META: &[ConfigFieldMeta] = &[
         path: "messaging.agent_feed",
         since: "2026-10-15",
         description: "r3396d10fbc",
+        deprecated_since: None,
+    },
+    ConfigFieldMeta {
+        path: "messaging.cross_chat_in_groups",
+        since: "2026-12-02",
+        description: "r042f2e268a",
         deprecated_since: None,
     },
     ConfigFieldMeta {
@@ -2922,7 +2938,7 @@ sentinel:
         );
         assert_eq!(
             m.models_for_cli("claude"),
-            ["claude-opus-5", "claude-fable-5", "claude-sonnet-5"]
+            ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"]
         );
         // cursor 只认 ACP 会话下发的目录,内置不给兜底:目录没拿到时要显出来,不拿猜的表顶上。
         assert!(!m.models_by_cli.contains_key("cursor"));

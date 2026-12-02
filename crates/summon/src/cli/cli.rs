@@ -399,7 +399,8 @@ pub enum Cmd {
     #[command(about = summon_i18n::text!("r50027d040e"))]
     /// 查看/检索**本 agent 自己**在其它飞书会话里的活动(在 agent 会话内身份只认 `--turn-id`)。
     /// 裸 `chats` 只列索引(会话名 + 时间,无正文);正文要 `chats read`,跨会话搜要 `chats grep`。
-    /// 硬闸:在 agent 会话内不能用 `--agent` 指向别的 agent —— 跨 agent 读会话是身份越界。
+    /// 硬闸:在 agent 会话内不能用 `--agent` 指向别的 agent —— 跨 agent 读会话是身份越界;
+    /// 群会话里 `read`/`grep` 要本群开了 `cross_chat.groups`(见 `group_cross_chat_read_allowed`)。
     Chats {
         #[arg(help = summon_i18n::text!("r977964f181"))]
         /// 本轮 prompt 给出的 turn 凭证。**在 agent 会话内必填** —— 身份以它为准,不认环境变量。
@@ -615,7 +616,8 @@ pub enum AgentsAction {
     /// 不给名字 → 像 `agents ls` 那样列出可选(默认折叠 idle/gone)。`--from-start` 仅对无头降级的 tail 生效。
     Attach {
         #[arg(help = summon_i18n::text!("rfd3e480b9e"))]
-        /// 目标:chat_id(`oc_…`/`ou_…`)、chat-tag、tmux 会话名,或 agent 别名(交互多选);省略 = 列出可选
+        /// 目标:chat_id(`oc_…`/`ou_…`)、chat-tag、tmux 会话名,或 agent 别名(只给别名时连 owner
+        /// 私聊会话,其他会话用 `--chat`);省略 = 列出可选
         target: Option<String>,
         #[arg(help = summon_i18n::text!("rff8c32123d"))]
         /// 指定 chat(chat_id 或 chat-tag);省略时按 target 推断
@@ -5394,6 +5396,27 @@ fn resolve_chats_agent(env_alias: Option<&str>, flag: Option<&str>) -> anyhow::R
     }
 }
 
+/// 群会话里 `summon chats read` / `grep` 读的是别的会话的正文,本群的 `cross_chat.groups`
+/// (分级开关,默认开)关掉时拒绝。私聊不看这个开关;只列索引、owner 在终端直接用都不经过这里。
+///
+/// 群里读别的会话等于把 A 群的内容带进 B 群。模型拿不到当前群的上下文时会退而去翻别的会话
+/// (2026-12-02 实例:读群历史缺权限,转而读了另一个群并按那边的讨论作答),只靠 PRIMER 里
+/// 「必要时才读」的软约束拦不住。不想这样的群用 `/set cross_chat.groups off` 关掉,
+/// 或在 agent / 全局配置里整体关。
+fn group_cross_chat_read_allowed(
+    agent: &summon_core::registry::Agent,
+    messaging: &summon_core::config::Messaging,
+    chat_type: &str,
+    chat_id: &str,
+) -> bool {
+    if !summon_core::authz::is_group_chat(chat_type) {
+        return true;
+    }
+    let session = crate::runtime::daemon::chat_session_name(agent, chat_type, chat_id);
+    let chat = crate::runtime::daemon::dashboard_port::read_chat_settings(agent, &session);
+    summon_core::settings::ResolvedSettings::resolve(messaging, &chat).cross_chat_in_groups()
+}
+
 fn chats_cmd(
     cfg: &Config,
     turn_id: Option<&str>,
@@ -5415,6 +5438,17 @@ fn chats_cmd(
     let alias = match (env_alias.as_deref(), turn_id) {
         (Some(_), Some(tid)) => {
             let (agent, context) = resolve_turn_target(cfg, tid)?;
+            // `action` 有值 = `read` / `grep`,会把别的会话的正文带进来;裸 `chats` 只列索引,不过闸。
+            if action.is_some()
+                && !group_cross_chat_read_allowed(
+                    &agent,
+                    &crate::runtime::daemon::resolve_messaging(&agent),
+                    &context.chat_type,
+                    &context.chat_id,
+                )
+            {
+                anyhow::bail!(summon_i18n::format!("r1d48203443"));
+            }
             turn_tag = Some(context.conversation_tag.clone());
             agent.name
         }
@@ -9373,6 +9407,47 @@ mod tests {
             resolve_chats_agent(Some(""), None).is_err(),
             "空 env 当作没有"
         );
+    }
+
+    /// 群会话读别的会话正文跟着 `cross_chat.groups` 走:内置默认开(与引入开关前一致);
+    /// agent 层关掉即拒;本群显式设置压过 agent 层;私聊不看这个开关。
+    #[test]
+    fn group_cross_chat_read_follows_the_layered_switch() {
+        use summon_core::settings::{ChatOverrides, SettingKey};
+        let (agent, _tmp) = crate::test_support::agent_dir("claude", "");
+        let mut messaging = summon_core::config::builtin_messaging();
+        assert!(messaging.cross_chat_in_groups, "内置默认开");
+        let group = |m: &summon_core::config::Messaging| {
+            group_cross_chat_read_allowed(&agent, m, "group", "oc_sample_group")
+        };
+        assert!(group(&messaging), "默认与原来的行为一致");
+
+        messaging.cross_chat_in_groups = false;
+        assert!(!group(&messaging), "agent 层关掉");
+        assert!(!group_cross_chat_read_allowed(
+            &agent,
+            &messaging,
+            "topic_group",
+            "oc_sample_group"
+        ));
+        assert!(
+            group_cross_chat_read_allowed(&agent, &messaging, "p2p", "oc_sample_dm"),
+            "私聊不看这个开关"
+        );
+
+        messaging.cross_chat_in_groups = true;
+        let session = crate::runtime::daemon::chat_session_name(&agent, "group", "oc_sample_group");
+        let path = crate::runtime::daemon::dashboard_port::chat_settings_path(&agent, &session);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut chat = ChatOverrides::default();
+        chat.set(SettingKey::CrossChatInGroups, false);
+        std::fs::write(&path, chat.render()).unwrap();
+        assert!(!group(&messaging), "本群显式关掉压过 agent 层");
+
+        messaging.cross_chat_in_groups = false;
+        chat.set(SettingKey::CrossChatInGroups, true);
+        std::fs::write(&path, chat.render()).unwrap();
+        assert!(group(&messaging), "本群用 /set 打开");
     }
 
     #[test]

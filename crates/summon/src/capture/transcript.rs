@@ -80,6 +80,71 @@ fn find_transcript_in_projects(
     Ok(found)
 }
 
+/// 按 marker 找转录时只看最近这么久改过的文件:marker 是本轮刚注入的,更早的会话文件不可能含它。
+const MARKER_SEARCH_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// 按 marker 找转录时每个文件只读末尾这么多字节:marker 在本轮刚追加的记录里,长会话的转录
+/// 可能有几十 MB,不必整份读。
+const MARKER_SEARCH_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+
+/// 预测路径(`<sid>.jsonl`)迟迟不出现、各项目目录里也没有同一 SID 的文件时,在 `dir` 里找
+/// 用户记录带本轮 marker 的转录。
+///
+/// Claude 不一定按 `--session-id` 落盘:2026-12-02 实测,会话启动时卡在首次确认框(项目 MCP、
+/// bypass 模式)上,处理完之后 Claude 写的是另一个 SID 的文件,summon 一直等预测的那个,最终报
+/// 「Transcript 捕获未能确认本轮完成」。marker 是每轮一次性的随机串,能写进用户记录的只有本轮
+/// 那条 prompt,所以它能证明文件归属。
+///
+/// 只看 `dir` 顶层、最近 [`MARKER_SEARCH_WINDOW`] 内改过的 `*.jsonl`,只认 `"type":"user"` 记录
+/// 里的 marker;恰好一份才算。多份、读不了都返回 None:证明不了归属就继续等,由超时外显。
+fn find_transcript_with_marker(dir: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
+    let mut found = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let recent = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age <= MARKER_SEARCH_WINDOW);
+        if !meta.is_file() || !recent || !user_record_carries_marker(&path, marker) {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(path);
+    }
+    found
+}
+
+fn user_record_carries_marker(path: &std::path::Path, marker: &str) -> bool {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if file
+        .seek(SeekFrom::Start(
+            len.saturating_sub(MARKER_SEARCH_TAIL_BYTES),
+        ))
+        .is_err()
+    {
+        return false;
+    }
+    let mut tail = Vec::new();
+    if file.read_to_end(&mut tail).is_err() {
+        return false;
+    }
+    String::from_utf8_lossy(&tail)
+        .lines()
+        .any(|line| line.contains(marker) && line.contains("\"type\":\"user\""))
+}
+
 fn missing_transcript(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause
@@ -115,10 +180,13 @@ impl MissingTranscriptSearch {
         }
     }
 
+    /// `marker` 只在等本轮 prompt 回显时给:同一 SID 的文件哪儿都找不到时,再按本轮 marker 在
+    /// 预测路径所在的项目目录里找(见 [`find_transcript_with_marker`])。
     fn relocate_missing<E: Executor>(
         &mut self,
         exec: &E,
         path: &mut std::path::PathBuf,
+        marker: Option<&str>,
     ) -> anyhow::Result<bool> {
         match exec.file_len(path) {
             Ok(_) => return Ok(false),
@@ -130,14 +198,26 @@ impl MissingTranscriptSearch {
             return Ok(false);
         }
         self.next_search = now + self.interval;
-        let Some(found) = find_transcript_in_projects(&self.projects, &self.sid)? else {
+        if let Some(found) = find_transcript_in_projects(&self.projects, &self.sid)? {
+            if found == *path {
+                return Ok(false);
+            }
+            log(&summon_i18n::format!(
+                "r6a2a179beb",
+                path.display(),
+                found.display()
+            ));
+            *path = found;
+            return Ok(true);
+        }
+        let Some(found) = marker.and_then(|marker| {
+            path.parent()
+                .and_then(|dir| find_transcript_with_marker(dir, marker))
+        }) else {
             return Ok(false);
         };
-        if found == *path {
-            return Ok(false);
-        }
         log(&summon_i18n::format!(
-            "r6a2a179beb",
+            "r0896daecb3",
             path.display(),
             found.display()
         ));
@@ -1628,7 +1708,7 @@ fn wait_for_stable_mirror_start<E: Executor>(
             return Ok(None);
         }
         if let Some(search) = relocation.as_mut() {
-            search.relocate_missing(exec, path)?;
+            search.relocate_missing(exec, path, None)?;
         }
         match exec.file_len(path) {
             Ok(len) if len > 0 => return stable_mirror_start(exec, path, saved).map(Some),
@@ -2920,7 +3000,7 @@ fn wait_for_prompt_echo<E: Executor>(
     let mut gate = PromptEchoGate::default();
     loop {
         if let Some(search) = wait.relocation.as_mut() {
-            if search.relocate_missing(exec, &mut path)? {
+            if search.relocate_missing(exec, &mut path, Some(&wait.marker))? {
                 // 只有 exact marker 可以重新确立消费边界，旧文件的 offset/identity 不可迁移。
                 offset = 0;
                 gate = PromptEchoGate::default();
@@ -11538,22 +11618,102 @@ mod tests {
             "wanted",
             Duration::from_secs(60),
         );
-        assert!(!search.relocate_missing(&exec, &mut path).unwrap());
+        assert!(!search.relocate_missing(&exec, &mut path, None).unwrap());
         let found = dir.path().join("actual/wanted.jsonl");
         std::fs::create_dir_all(found.parent().unwrap()).unwrap();
         std::fs::write(&found, "record").unwrap();
-        assert!(!search.relocate_missing(&exec, &mut path).unwrap());
+        assert!(!search.relocate_missing(&exec, &mut path, None).unwrap());
         search.next_search = Instant::now();
-        assert!(search.relocate_missing(&exec, &mut path).unwrap());
+        assert!(search.relocate_missing(&exec, &mut path, None).unwrap());
         assert_eq!(path, found);
         let duplicate = dir.path().join("duplicate/wanted.jsonl");
         std::fs::create_dir_all(duplicate.parent().unwrap()).unwrap();
         std::fs::write(duplicate, "duplicate").unwrap();
         search.next_search = Instant::now();
-        assert!(!search.relocate_missing(&exec, &mut path).unwrap());
+        assert!(!search.relocate_missing(&exec, &mut path, None).unwrap());
         assert_eq!(path, found);
         path = dir.path().join("missing-again.jsonl");
-        assert!(search.relocate_missing(&exec, &mut path).is_err());
+        assert!(search.relocate_missing(&exec, &mut path, None).is_err());
+    }
+
+    /// 按 marker 找转录:只认用户记录里的 marker,且同目录恰好一份。
+    #[test]
+    fn marker_search_needs_exactly_one_user_record_with_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = "summon-transport-turn:123e4567-e89b-12d3-a456-426614174080";
+        let actual = dir.path().join("rotated.jsonl");
+        std::fs::write(
+            dir.path().join("unrelated.jsonl"),
+            consumed_user_line("hi", "x"),
+        )
+        .unwrap();
+        // marker 只出现在助手回复里(比如 agent 自己 grep 了转录)不算。
+        std::fs::write(
+            dir.path().join("echoed.jsonl"),
+            rec("text", marker, Some("end_turn")),
+        )
+        .unwrap();
+        assert_eq!(find_transcript_with_marker(dir.path(), marker), None);
+
+        std::fs::write(&actual, consumed_user_line("prompt", marker)).unwrap();
+        assert_eq!(
+            find_transcript_with_marker(dir.path(), marker),
+            Some(actual.clone())
+        );
+
+        // 两份都带 marker:证明不了归属,不选。
+        std::fs::write(
+            dir.path().join("copy.jsonl"),
+            consumed_user_line("prompt", marker),
+        )
+        .unwrap();
+        assert_eq!(find_transcript_with_marker(dir.path(), marker), None);
+        assert_eq!(
+            find_transcript_with_marker(&dir.path().join("missing"), marker),
+            None
+        );
+    }
+
+    /// Claude 没按 `--session-id` 落盘:预测的 `<sid>.jsonl` 一直不出现、哪个项目目录都没有,
+    /// 同目录里另一个 SID 的转录写着本轮 marker → 改读那份,照常认出本轮并返回实际路径。
+    #[test]
+    fn prompt_echo_follows_the_marker_when_claude_writes_another_sid() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let predicted = project.join("predicted-sid.jsonl");
+        let rotated = project.join("rotated-sid.jsonl");
+        let marker = "summon-transport-turn:123e4567-e89b-12d3-a456-426614174081";
+        let mut wait = resubmit_wait(&predicted, marker, Duration::from_secs(2));
+        wait.relocation = Some(MissingTranscriptSearch::in_projects(
+            dir.path().to_path_buf(),
+            "predicted-sid",
+            Duration::from_millis(1),
+        ));
+        let mut presses = 0;
+        let result = wait_for_prompt_echo(
+            &crate::runtime::executor::LocalExecutor,
+            wait,
+            || true,
+            || {
+                presses += 1;
+                if presses == 1 {
+                    std::fs::write(
+                        &rotated,
+                        consumed_user_line("stuck prompt", marker)
+                            + &rec("text", "answer", Some("end_turn")),
+                    )
+                    .unwrap();
+                }
+                true
+            },
+        )
+        .unwrap();
+        let CorrelatedPrompt::Echoed { path, .. } = result else {
+            panic!("应认出本轮");
+        };
+        assert_eq!(path, rotated);
+        assert!(!predicted.exists());
     }
 
     #[test]

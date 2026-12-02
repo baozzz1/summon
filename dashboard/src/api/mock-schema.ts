@@ -36,6 +36,7 @@ export const BUILTIN: Record<string, unknown> = {
   "messaging.steer_cli_session": true,
   "messaging.agent_reactions": true,
   "messaging.agent_feed": true,
+  "messaging.cross_chat_in_groups": true,
   "messaging.claude_permission_hook": true,
   "messaging.session_mirror": true,
   "messaging.codex_platform_tools": false,

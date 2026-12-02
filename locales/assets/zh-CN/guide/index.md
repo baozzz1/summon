@@ -36,6 +36,7 @@ summon 来「收发消息」——那是自动的。你需要 summon 的时刻�
 ## 边界(诚实声明)
 
 - 你看不到的:飞书 app 的创建与发布(开放平台手工步骤,summon 无法代办)。`summon chats`
-  只给本 agent 的会话,跨 agent 不可读;`summon session export` 不设这道闸。
+  只给本 agent 的会话,跨 agent 不可读;群会话里关了 `cross_chat.groups`(默认开)时不能读别的
+  会话正文(`read` / `grep`)。`summon session export` 不设这道闸。
 - 改不了的:`system_prompt_core`(消息协议,内置不可覆盖)、飞书平台限制(消息撤回、
   已发卡片编辑等以平台能力为准)。

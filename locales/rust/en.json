@@ -6618,7 +6618,7 @@
   "r5be1926017": "Machine-readable output",
   "r094e784d79": "Print the chat_id of **this current turn**, for agent use with lark-cli and other commands.",
   "re8959c7b7d": "Print the chat_id of **this current turn**, for agent use with lark-cli and other commands.\n\nSUMMON_CHAT_ID is fixed at process spawn and becomes stale after RPC rekey to another chat under the same agent; using it reads the **previous chat**. This command asks daemon for the authoritative location using turn credentials and is the only trusted method.",
-  "r50027d040e": "View/search **this agent's own** activity in other Feishu sessions (agent sessions authenticate only with --turn-id). Bare chats lists names/times, no content; use chats read for bodies and chats grep for search. Hard boundary: an agent session cannot use --agent to read another agent's sessions.",
+  "r50027d040e": "View/search **this agent's own** activity in other Feishu sessions (agent sessions authenticate only with --turn-id). Bare chats lists names/times, no content; use chats read for bodies and chats grep for search. Hard boundaries: an agent session cannot use --agent to read another agent's sessions; in a group session with cross_chat.groups turned off, read and grep are unavailable.",
   "r977964f181": "Turn credential from current prompt; **required inside agent sessions**, authoritative over environment variables. Owner terminal use needs no credential; specify --agent instead.",
   "r67478e4d0a": "Whose sessions to view. Omit inside agent sessions to use self; owner specifies manually in terminal.",
   "ref338a3971": "Bind/add Feishu credentials with scaffolding and verification; noninteractive counterpart of onboard. Prefer onboard for new agents; use this for scripts or existing directories.",
@@ -6660,7 +6660,7 @@
   "r53d283f241": "Stop only this chat; omit for all per-chat sessions under the agent",
   "r110c6ea066": "Also discard .session resume record; next cold start begins fresh",
   "r35534a1448": "Inspect agent session: Claude uses interactive tmux attach; headless Cursor/Codex tail events. No name lists candidates like agents ls (idle/gone collapsed). --from-start applies only to headless tail fallback.",
-  "rfd3e480b9e": "Target: chat_id (oc_…/ou_…), chat tag, tmux session name, or agent alias (interactive multiselect); omit for list",
+  "rfd3e480b9e": "Target: chat_id (oc_…/ou_…), chat tag, tmux session name, or agent alias (an alias alone opens the agent's owner DM session; use --chat for other sessions); omit for list",
   "rff8c32123d": "Chat ID or tag; inferred from target if omitted",
   "rfedce622df": "For headless tail fallback, replay from beginning instead of following end",
   "rf77235c7b5": "Close by chat_id/tag/session; agent name opens multiselect (terminal required; non-TTY fails)",
@@ -7071,5 +7071,13 @@
   "agy.insights_unsupported": "The main agent {agent} uses agy, which does not yet have a restricted read-only one-shot mode, so analysis is not supported",
   "agy.comment_draft_unsupported": "Antigravity (agy) backend does not yet support restricted comment drafting: tools and hooks cannot be reliably disabled; reply manually",
   "agy.models_refresh_failed": "[{}] agy models background refresh failed: {error}",
-  "agent_env.skip_reserved_key": "Agent {agent} runtime.env['{key}'] is a runtime-managed identity key; skipped"
+  "agent_env.skip_reserved_key": "Agent {agent} runtime.env['{key}'] is a runtime-managed identity key; skipped",
+  "r1d48203443": "Cross-chat reading is turned off in this group, so `summon chats read` / `grep` cannot read other conversations here; this keeps other conversations out of this group. If you cannot read the context you need, tell the user what failed and ask for the link or key points. If the group really needs it, an operator can send `/set cross_chat.groups on` in this group",
+  "r0896daecb3": "Predicted transcript path is missing and no file has the same SID; switching to the transcript in the same directory that carries this turn's marker: {} → {}",
+  "r85bd4b16d1": "Claude is showing the project MCP server prompt (there is a `.mcp.json` in the working directory or one of its parents) and is waiting for someone to choose whether to enable them. Moving those servers to user scope (`claude mcp add --scope user`) stops new sessions from showing this prompt",
+  "raaebfc2455": "Claude is showing the Bypass Permissions mode prompt (the first time Claude starts in this mode on this machine) and is waiting for someone to accept it. summon runs managed Claude sessions in this mode; choosing \"No, exit\" ends this session",
+  "r5f5c2392f6": "Cross-chat reading in groups",
+  "ra88817d1dc": "Whether the agent may read its own other conversations from a group chat (`summon chats read` / `grep`) and see an index of them in its primer (on by default; direct chats are unaffected)",
+  "r042f2e268a": "Whether a group chat may read this agent's other conversations (on by default; disable per group with `/set cross_chat.groups off`; direct chats are unaffected)",
+  "r01778e4adb": "Cross-chat reading in groups"
 }

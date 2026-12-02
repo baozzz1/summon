@@ -367,9 +367,36 @@ pub(crate) fn read_line_stdin(prompt: &str) -> anyhow::Result<String> {
     use std::io::Write;
     print!("{prompt}");
     std::io::stdout().flush().ok();
-    let mut s = String::new();
-    std::io::stdin().read_line(&mut s)?;
-    Ok(s.trim().to_string())
+    let stdin = std::io::stdin();
+    read_line_with_utf8_erase(std::os::fd::AsFd::as_fd(&stdin), &mut stdin.lock())
+}
+
+/// 读一行;stdin 是终端且没开 IUTF8 时,读的这段时间临时打开它,读完恢复。
+///
+/// 向导的输入由终端驱动做整行编辑。没开 IUTF8 时退格按字节删:一个汉字三个字节、屏上占两格,
+/// 删一下屏上看着没动,缓冲区里却留下半个字,再往下打就会读出非法 UTF-8,向导直接报错退出
+/// (2026-12-02 在一台 macOS 终端里填「一句话职责」时实测删不掉中文)。管道、脚本这类非终端
+/// 输入照常读。打不开 IUTF8 也照常读:只是退格删不干净,不该让向导失败。
+fn read_line_with_utf8_erase(
+    fd: std::os::fd::BorrowedFd<'_>,
+    input: &mut impl std::io::BufRead,
+) -> anyhow::Result<String> {
+    use nix::sys::termios::{tcgetattr, tcsetattr, InputFlags, SetArg};
+    let saved = tcgetattr(fd)
+        .ok()
+        .filter(|termios| !termios.input_flags.contains(InputFlags::IUTF8));
+    if let Some(saved) = &saved {
+        let mut utf8 = saved.clone();
+        utf8.input_flags.insert(InputFlags::IUTF8);
+        let _ = tcsetattr(fd, SetArg::TCSANOW, &utf8);
+    }
+    let mut line = String::new();
+    let read = input.read_line(&mut line);
+    if let Some(saved) = &saved {
+        let _ = tcsetattr(fd, SetArg::TCSANOW, saved);
+    }
+    read?;
+    Ok(line.trim().to_string())
 }
 
 /// 读一行密钥:stdin 是终端时关掉回显,屏幕上和终端回滚里都不留明文;不是终端(管道、脚本)
@@ -1202,6 +1229,35 @@ mod tests {
         for rendered in [agent_yaml, soul, memory] {
             assert!(!rendered.contains("{{"), "模板占位符应全部被替换");
         }
+    }
+
+    /// 终端没开 IUTF8 时,向导读输入的这段时间打开它:退格整字删掉汉字,读完恢复原设置。
+    #[test]
+    fn backspace_erases_whole_chinese_characters_and_the_terminal_setting_comes_back() {
+        use nix::sys::termios::{tcgetattr, tcsetattr, InputFlags, SetArg};
+        use std::io::Write;
+        use std::os::fd::AsFd;
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let mut master = std::fs::File::from(pty.master);
+        let slave = std::fs::File::from(pty.slave);
+        let mut plain = tcgetattr(slave.as_fd()).unwrap();
+        plain.input_flags.remove(InputFlags::IUTF8);
+        tcsetattr(slave.as_fd(), SetArg::TCSANOW, &plain).unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut input = std::io::BufReader::new(slave.try_clone().unwrap());
+            let line = read_line_with_utf8_erase(slave.as_fd(), &mut input).unwrap();
+            let utf8_after = tcgetattr(slave.as_fd())
+                .unwrap()
+                .input_flags
+                .contains(InputFlags::IUTF8);
+            (line, utf8_after, slave)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // 两次退格(DEL)应各删掉一个完整的汉字。
+        master.write_all("协作\x7f\x7f助手\n".as_bytes()).unwrap();
+        let (line, utf8_after, _slave) = reader.join().unwrap();
+        assert_eq!(line, "助手");
+        assert!(!utf8_after, "读完要恢复成原来的终端设置");
     }
 
     #[test]

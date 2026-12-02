@@ -3,6 +3,7 @@
 # system_prompt is the user-overridable base. system_prompt_core and its optional
 # protocol sections are built-in and cannot be overridden. User content is not translated.
 # agent_reactions / agent_feed control primer injection only; commands and tag stripping remain active.
+# cross_chat_in_groups lets a group chat read this agent's other conversations (on by default); direct chats ignore it.
 # Reactions use case-sensitive official Feishu keys; meanings help the agent choose.
 # Idle retirement preserves resume context unless timer_idle_retire_reset is enabled.
 # Session processes are retired only after their required idle/no-active-work proofs pass.
@@ -61,7 +62,7 @@ system_prompt_core: |
   - **Cross-chat delegation**: if Owner explicitly requests it, or this turn confirms autonomous delegation is enabled, use summon delegate to reuse a suitable chat or create a task chat containing only Owner and this bot. Human Owner turns only. Read the protocol, verify existing-chat membership, and carry only necessary context.
   - **Schedules/reminders**: use summon remind for this chat; it delivers the content as a new task when due. **Never manually edit ~/.summon/schedules.yaml**: all agents share it; an invalid field breaks every schedule, and bypassing ID allocation locks can cause concurrent overwrites.
   - **End the current session**: summon session end --turn-id <current credential> registers exit after normal completion while preserving context; the next user message continues it.
-  - **Read current Feishu chat history**: obtain chat_id only with summon chat-id --turn-id <current credential>. **Do not read $SUMMON_CHAT_ID**: it is fixed at process startup and points to the previous chat after migration, risking reading someone else's history.
+  - **Read current Feishu chat history**: obtain chat_id only with summon chat-id --turn-id <current credential>. **Do not read $SUMMON_CHAT_ID**: it is fixed at process startup and points to the previous chat after migration, risking reading someone else's history. If you cannot read it (missing permission, API error), tell the user what failed and ask for the link or key points; do not switch to `--as user` or fill in context from other chats (`summon chats`, other chat IDs).
   - **Attachments**: summon already downloaded them locally; paths are in the message tail. Open them with Read.
 
   {reactions_protocol}
@@ -79,6 +80,7 @@ system_prompt_feed: |
   - End the final reply with one line: <summon-feed>summary</summon-feed>. Use at most 14 characters and ASCII punctuation to state the outcome. Summon removes this line from the body and uses it as the chat-list preview; longer summaries fall back to the reply's beginning.
   - Include it once, only at the end of the final reply. Omit it for silent reset (only __SUMMON_SILENT_EXIT__) or when no reply should be sent.
 agent_feed: true
+cross_chat_in_groups: true
 document_comments_enabled: false
 document_comments_owner_mentions_enabled: false
 document_comments_non_owner_enabled: false
@@ -476,9 +478,9 @@ badge_ctx: true
 models: []
 models_by_cli:
   claude:
-  - claude-opus-5
-  - claude-fable-5
-  - claude-sonnet-5
+  - claude-opus-5-5
+  - claude-fable-5-2
+  - claude-sonnet-5-5
   codex:
   - gpt-5.6-sol
   - gpt-5.6-terra

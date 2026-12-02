@@ -2157,7 +2157,7 @@ mod tests {
         let codex = resolve_flags("codex", None, None, &m, || None).unwrap().0;
         let claude = resolve_flags("claude", None, None, &m, || None).unwrap().0;
         assert_eq!(codex.as_deref(), Some("gpt-5.6-sol"));
-        assert_eq!(claude.as_deref(), Some("claude-opus-5"));
+        assert_eq!(claude.as_deref(), Some("claude-opus-5-5"));
         assert_ne!(codex, claude);
 
         // backend 报了默认模型就用它:上游新出的模型不必先进配置表才能当默认。
