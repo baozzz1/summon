@@ -6660,7 +6660,7 @@
   "r53d283f241": "Stop only this chat; omit for all per-chat sessions under the agent",
   "r110c6ea066": "Also discard .session resume record; next cold start begins fresh",
   "r35534a1448": "Inspect agent session: Claude uses interactive tmux attach; headless Cursor/Codex tail events. No name lists candidates like agents ls (idle/gone collapsed). --from-start applies only to headless tail fallback.",
-  "rfd3e480b9e": "Target: chat_id (oc_…/ou_…), chat tag, tmux session name, or agent alias (interactive multiselect); omit for list",
+  "rfd3e480b9e": "Target: chat_id (oc_…/ou_…), chat tag, tmux session name, or agent alias (an alias alone opens the agent's owner DM session; use --chat for other sessions); omit for list",
   "rff8c32123d": "Chat ID or tag; inferred from target if omitted",
   "rfedce622df": "For headless tail fallback, replay from beginning instead of following end",
   "rf77235c7b5": "Close by chat_id/tag/session; agent name opens multiselect (terminal required; non-TTY fails)",

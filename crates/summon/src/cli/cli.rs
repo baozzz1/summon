@@ -616,7 +616,8 @@ pub enum AgentsAction {
     /// 不给名字 → 像 `agents ls` 那样列出可选(默认折叠 idle/gone)。`--from-start` 仅对无头降级的 tail 生效。
     Attach {
         #[arg(help = summon_i18n::text!("rfd3e480b9e"))]
-        /// 目标:chat_id(`oc_…`/`ou_…`)、chat-tag、tmux 会话名,或 agent 别名(交互多选);省略 = 列出可选
+        /// 目标:chat_id(`oc_…`/`ou_…`)、chat-tag、tmux 会话名,或 agent 别名(只给别名时连 owner
+        /// 私聊会话,其他会话用 `--chat`);省略 = 列出可选
         target: Option<String>,
         #[arg(help = summon_i18n::text!("rff8c32123d"))]
         /// 指定 chat(chat_id 或 chat-tag);省略时按 target 推断

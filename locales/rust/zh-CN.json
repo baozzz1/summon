@@ -6660,7 +6660,7 @@
   "r53d283f241": "只关这一个 chat 的会话;省略 = 关该 agent 的全部 per-chat 会话",
   "r110c6ea066": "同时丢弃 resume 记录(.session):下次冷启全新会话,不续接上下文",
   "r35534a1448": "查看某 agent 会话:claude 走 tmux attach(可交互);无头(cursor/codex)自动降级 tail 事件流。 不给名字 → 像 `agents ls` 那样列出可选(默认折叠 idle/gone)。`--from-start` 仅对无头降级的 tail 生效。",
-  "rfd3e480b9e": "目标:chat_id(`oc_…`/`ou_…`)、chat-tag、tmux 会话名,或 agent 别名(交互多选);省略 = 列出可选",
+  "rfd3e480b9e": "目标:chat_id(`oc_…`/`ou_…`)、chat-tag、tmux 会话名,或 agent 别名(只给别名时连该 agent 的 owner 私聊会话,其他会话用 `--chat` 指定);省略 = 列出可选",
   "rff8c32123d": "指定 chat(chat_id 或 chat-tag);省略时按 target 推断",
   "rfedce622df": "(无头降级 tail 时)从文件头回放,而非默认从尾跟",
   "rf77235c7b5": "按 chat_id/tag/session 关闭会话;传 agent 名时交互多选(需终端,非 TTY 下直接报错)",
