@@ -19,6 +19,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use summon_core::bridge::{
     ClaudeProvider, ExpectedResumeIdentity, ProcessFingerprint, ScopedChatKey, SessionKey,
 };
+use summon_core::pane_input::{
+    classify_pane, claude_startup, first_run_dialog, ClaudeStartup, FirstRunDialog, PaneState,
+    TrustCursorMove,
+};
 use summon_core::registry::Agent;
 
 use crate::bridge::handoff::{HandoffTargetProfile, HandoffTokenDigest, VerifiedTargetRuntime};
@@ -37,7 +41,8 @@ pub(crate) const RECALL_RESUME_SCHEMA_VERSION: u32 = 1;
 pub(crate) const STAGING_PREFIX: &str = "summon-bridge-handoff-";
 
 /// ACK 等待窗口。历史会话无源、失败只清 staging,故给足时间等被恢复进程 SessionStart(resume)。
-const ACK_DEADLINE_MS: u64 = 60_000;
+pub(crate) const ACK_DEADLINE_SECS: u64 = 60;
+const ACK_DEADLINE_MS: u64 = ACK_DEADLINE_SECS * 1000;
 
 /// recall 全托管的持久相位。对比 handoff 的 11 相位:无源即无 source-exit 半段,只剩
 /// 起 staging → 验 ACK → 改名绑群 3 步 + 终态。
@@ -89,6 +94,10 @@ pub(crate) struct RecallResumeAttempt {
     pub cwd: String,
     pub created_at_ms: u64,
     pub ack_deadline_ms: u64,
+    /// 已替被恢复的 Claude 按过确认信任的 Enter。与普通会话冷启「按完就返回」一致,每次恢复只按
+    /// 这一次;之后再读屏只认要人来选的确认框,不再按键。
+    #[serde(default)]
+    pub trust_confirmed: bool,
     pub phase: RecallResumePhase,
 }
 
@@ -227,8 +236,11 @@ pub(crate) fn build_recall_resume_plan(
     let home = runtime.home().to_path_buf();
     let config = runtime.config().to_path_buf();
     let provider = runtime.provider();
+    ensure_ack_hooks_installed(&config)?;
     // work_dir = 会话原 cwd:`claude --resume <sid>` 只在原 project 目录下找得到那条 transcript,
-    // 否则冷启新会话(会被三重锁拒),故必须用会话原 cwd 起 staging。
+    // 否则冷启新会话(会被三重锁拒),故必须用会话原 cwd 起 staging。原目录被删了就在这里说清楚,
+    // 这一步在杀源之前,活跃的源会话不受影响。
+    ensure_recall_cwd_exists(cwd)?;
     let work_dir =
         std::fs::canonicalize(cwd).with_context(|| format!("canonicalize recall cwd {cwd}"))?;
     if !work_dir.is_dir() {
@@ -280,9 +292,43 @@ pub(crate) fn build_recall_resume_plan(
         cwd: work_dir.to_string_lossy().into_owned(),
         created_at_ms: now,
         ack_deadline_ms: now.saturating_add(ACK_DEADLINE_MS),
+        trust_confirmed: false,
         phase: RecallResumePhase::Launched,
     };
     Ok(RecallResumeLaunch { attempt, env })
+}
+
+/// 恢复成没成,靠被恢复进程的 SessionStart hook 写 ACK。这个 hook 只来自用户级 settings 里
+/// `summon bridge install-hooks` 装的那组(staging 的 `--settings` 只带执行闸),没装就一定干等到
+/// 超时。hook 指向哪个 summon 不要求与 daemon 相同(daemon 从 `~/.summon/bin` 运行,hooks 可能是
+/// 别处的 summon 装的),只要求它指向的程序还在。各种装不好的情形给各自的处理办法。
+pub(crate) fn ensure_ack_hooks_installed(config: &std::path::Path) -> Result<()> {
+    use crate::bridge::install::{
+        session_start_hook_runnable, status_at_with_executable, InstallStatus,
+    };
+    let path = config.join("settings.json");
+    let settings = path.display();
+    match status_at_with_executable(&path, None) {
+        Ok(InstallStatus::Installed) => {}
+        Ok(InstallStatus::Disabled) => bail!(summon_i18n::format!("red45f818a1")),
+        Ok(_) => bail!(summon_i18n::format!("r897e52a8b3")),
+        Err(_) => bail!(summon_i18n::format!("r1100a17041")),
+    }
+    if !session_start_hook_runnable(&path).unwrap_or(false) {
+        bail!(summon_i18n::format!("rdf106788da"));
+    }
+    Ok(())
+}
+
+/// 会话原工作目录必须还在:Claude 按目录找转录,换目录恢复只会冷启一个新会话。
+pub(crate) fn ensure_recall_cwd_exists(cwd: &str) -> Result<()> {
+    if cwd.is_empty() {
+        bail!(summon_i18n::format!("r2bba6f03f8"));
+    }
+    if !std::path::Path::new(cwd).is_dir() {
+        bail!(summon_i18n::format!("r7c4dc51df1"));
+    }
+    Ok(())
 }
 
 fn resolve_managed_transcript(config: &std::path::Path, sid: &str) -> Result<PathBuf> {
@@ -364,8 +410,12 @@ fn advance_launched(
     now: u64,
 ) -> Result<RecallResumeStep> {
     let Some(envelope) = store.load_handoff_ack(&attempt.id)? else {
+        if let Some(reason) = drive_staging_startup(store, attempt) {
+            fail_recall_resume(store, outbox, attempt, &reason)?;
+            return Ok(RecallResumeStep::Failed);
+        }
         if now > attempt.ack_deadline_ms {
-            fail_recall_resume(store, outbox, attempt, summon_i18n::text!("r3e82666e70"))?;
+            fail_recall_resume(store, outbox, attempt, &ack_timeout_reason())?;
             return Ok(RecallResumeStep::Failed);
         }
         return Ok(RecallResumeStep::Waiting);
@@ -393,6 +443,83 @@ fn advance_launched(
         Err(error) => {
             fail_recall_resume(store, outbox, attempt, &summon_i18n::format!("r0583e6e3f2"))?;
             Ok(RecallResumeStep::Failed)
+        }
+    }
+}
+
+/// 等 ACK 期间替被恢复的 Claude 过启动确认框。普通会话冷启由 `Session::accept_trust_prompt`
+/// 过信任框,staging 不走那条路:原目录没被信任过时,信任框会一直挡住 SessionStart,只能等到
+/// ACK 超时。这里按同一套读屏规则一次只按一个键,按完停一下再读屏,光标读不准就不按。
+/// 项目 MCP 与 Bypass 确认框要人来选,不替用户按,返回失败原因让本次恢复立即结束。
+fn drive_staging_startup(store: &BridgeStore, attempt: &mut RecallResumeAttempt) -> Option<String> {
+    let staging =
+        OwnedHandoffStaging::recover_named(&attempt.staging_name, &attempt.ownership_marker)
+            .ok()
+            .flatten()?;
+    let pane = staging.capture_visible().ok()?;
+    let key = match staging_startup_action(&pane, attempt.trust_confirmed) {
+        StagingStartup::Wait => return None,
+        StagingStartup::Press(key) => key,
+        StagingStartup::Refuse(dialog) => return Some(dialog_refusal_reason(dialog, &attempt.cwd)),
+    };
+    if let Err(error) = staging.send_key(key) {
+        log(&summon_i18n::format!("r86d1702a79", attempt.id));
+        return None;
+    }
+    if key == "Enter" {
+        attempt.trust_confirmed = true;
+        if let Err(error) = store.persist_recall_resume_attempt(attempt) {
+            log(&summon_i18n::format!("rc71309bbf2", attempt.id));
+        }
+    }
+    // tick 只隔 100ms,不等 TUI 重画就再读屏,会对着旧画面多按一次方向键。
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    None
+}
+
+/// 认出要人来选的确认框时的回执。两个框的处理办法不同:项目 MCP 服务按项目目录批准,要在
+/// 原目录里跑一次 `claude`;Bypass Permissions 只在带这个模式启动时才弹,接受后记在用户级
+/// settings 里、与目录无关,要用同一个模式跑一次。
+fn dialog_refusal_reason(dialog: FirstRunDialog, cwd: &str) -> String {
+    match dialog {
+        FirstRunDialog::ProjectMcpServers => summon_i18n::format!("rba21b0d076"),
+        FirstRunDialog::BypassPermissions => summon_i18n::format!("rd3d8d34af1"),
+    }
+}
+
+fn ack_timeout_reason() -> String {
+    let secs = ACK_DEADLINE_SECS;
+    summon_i18n::format!("r3e82666e70")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StagingStartup {
+    /// 还在启动或已就绪,不按键。
+    Wait,
+    /// 信任框:朝「Yes, I trust this folder」挪一格,或光标已在上面时确认。
+    Press(&'static str),
+    /// 要人来选的首次确认框。
+    Refuse(FirstRunDialog),
+}
+
+fn staging_startup_action(pane: &str, trust_confirmed: bool) -> StagingStartup {
+    // 会话已经就绪(末尾是空输入框)时,屏上那些字只是历史:回复里引用过信任框或 MCP 框的
+    // 文字,不能当成框还在,更不能对着就绪的会话按键。
+    if classify_pane(pane) == PaneState::InputReady {
+        return StagingStartup::Wait;
+    }
+    if let Some(dialog) = first_run_dialog(pane) {
+        return StagingStartup::Refuse(dialog);
+    }
+    if trust_confirmed {
+        return StagingStartup::Wait;
+    }
+    match claude_startup(pane) {
+        ClaudeStartup::ConfirmTrust => StagingStartup::Press("Enter"),
+        ClaudeStartup::MoveTrustCursor(TrustCursorMove::Down) => StagingStartup::Press("Down"),
+        ClaudeStartup::MoveTrustCursor(TrustCursorMove::Up) => StagingStartup::Press("Up"),
+        ClaudeStartup::TrustCursorUnknown | ClaudeStartup::Ready | ClaudeStartup::Wait => {
+            StagingStartup::Wait
         }
     }
 }
@@ -708,6 +835,7 @@ mod tests {
             cwd: "/work".into(),
             created_at_ms: 1,
             ack_deadline_ms: 60_000,
+            trust_confirmed: false,
             phase: RecallResumePhase::Launched,
             id,
         }
@@ -747,6 +875,161 @@ mod tests {
                 model: Some("sonnet".into()),
             },
         }
+    }
+
+    #[test]
+    fn recall_needs_the_bridge_hooks_that_send_the_ack() {
+        let config = tempfile::tempdir().unwrap();
+        let settings = config.path().join("settings.json");
+        let error = ensure_ack_hooks_installed(config.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("summon bridge install-hooks"), "{error}");
+
+        // hook 指向的程序已不在:hook 还在也写不了 ACK,要重新装。
+        let gone = config.path().join("old-build/summon");
+        crate::bridge::install::install_at(&settings, &gone).unwrap();
+        let error = ensure_ack_hooks_installed(config.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("summon bridge install-hooks"), "{error}");
+
+        // 指向一个还在的可执行程序(不必是 daemon 自己那份 summon)才放行。
+        let program = config.path().join("bin/summon");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        crate::test_support::write_test_executable(&program, "#!/bin/sh\n");
+        crate::bridge::install::install_at(&settings, &program).unwrap();
+        assert!(ensure_ack_hooks_installed(config.path()).is_ok());
+
+        // 关掉了所有 hook:重装没用,要提示去掉这个设置。
+        let mut root: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        root["disableAllHooks"] = serde_json::Value::Bool(true);
+        std::fs::write(&settings, root.to_string()).unwrap();
+        let error = ensure_ack_hooks_installed(config.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("disableAllHooks"), "{error}");
+
+        // 文件坏了:install 也会拒绝覆盖,先让用户修文件。
+        std::fs::write(&settings, "{not json").unwrap();
+        let error = ensure_ack_hooks_installed(config.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&settings.display().to_string()), "{error}");
+        assert!(!error.contains("disableAllHooks"), "{error}");
+    }
+
+    #[test]
+    fn recall_cwd_must_still_exist() {
+        let root = tempfile::tempdir().unwrap();
+        let existing = root.path().to_string_lossy().into_owned();
+        assert!(ensure_recall_cwd_exists(&existing).is_ok());
+        let gone = root.path().join("deleted-worktree");
+        let gone = gone.to_string_lossy();
+        let error = ensure_recall_cwd_exists(&gone).unwrap_err().to_string();
+        assert!(error.contains(gone.as_ref()), "提示要点名原目录:{error}");
+        assert!(error.contains("mkdir -p"), "提示要给出重建办法:{error}");
+        assert!(ensure_recall_cwd_exists("").is_err());
+    }
+
+    #[test]
+    fn a_ready_session_gets_no_keys_even_when_its_history_mentions_the_prompts() {
+        // 会话已续上,最近一屏的历史里恰好引用过信任框和 MCP 框的文字,底下是空输入框。
+        const READY_WITH_HISTORY: &str = "⏺ 恢复时屏上是这样的:\n  ❯ No, exit\n    Yes, I trust this folder\n  2 new MCP servers found in this project\n  Space to select · Esc to reject all\n✻ Cooked for 3s\n──────────────── summon:soul-x ──\n❯ \n────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n";
+        assert_eq!(classify_pane(READY_WITH_HISTORY), PaneState::InputReady);
+        assert_eq!(
+            staging_startup_action(READY_WITH_HISTORY, false),
+            StagingStartup::Wait
+        );
+    }
+
+    #[test]
+    fn trust_is_confirmed_once_but_dialogs_after_it_are_still_refused() {
+        const TRUST_ON_YES: &str = " Quick safety check: Is this a project you created or one you trust?\n\n   No, exit\n ❯ Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+        const BYPASS: &str = "  WARNING: Claude Code running in Bypass Permissions mode\n  In Bypass Permissions mode, Claude Code will not ask for your approval\n  ❯ No, exit\n    Yes, I accept\n  Enter to confirm · Esc to cancel\n";
+        assert_eq!(
+            staging_startup_action(TRUST_ON_YES, false),
+            StagingStartup::Press("Enter")
+        );
+        // 按过一次确认 Enter 后,屏幕还没重画也不再按。
+        assert_eq!(
+            staging_startup_action(TRUST_ON_YES, true),
+            StagingStartup::Wait
+        );
+        assert_eq!(
+            staging_startup_action(BYPASS, true),
+            StagingStartup::Refuse(FirstRunDialog::BypassPermissions)
+        );
+        assert_eq!(
+            staging_startup_action(BYPASS, false),
+            StagingStartup::Refuse(FirstRunDialog::BypassPermissions)
+        );
+    }
+
+    #[test]
+    fn a_refused_dialog_ends_the_attempt_through_the_failure_path() {
+        // 认出要人来选的框之后,必须走 fail_recall_resume:清 staging、落 Failed、发回执。
+        let production = include_str!("recall_resume.rs");
+        let production = &production[..production.find("#[cfg(test)]").unwrap()];
+        let launched = &production[production.find("fn advance_launched(").unwrap()..];
+        let refused = &launched[launched
+            .find("if let Some(reason) = drive_staging_startup(store, attempt) {")
+            .unwrap()..];
+        let branch = &refused[..refused.find("}").unwrap()];
+        assert!(
+            branch.contains("fail_recall_resume(store, outbox, attempt, &reason)?;"),
+            "{branch}"
+        );
+        assert!(
+            branch.contains("return Ok(RecallResumeStep::Failed);"),
+            "{branch}"
+        );
+        // 确认过信任要落盘:每个 tick 都从盘上重新读 attempt,只改内存等于没记。
+        let drive = &production[production.find("fn drive_staging_startup(").unwrap()..];
+        let drive = &drive[..drive.find("\n}\n").unwrap()];
+        let confirmed = drive.find("attempt.trust_confirmed = true;").unwrap();
+        assert!(drive[confirmed..].contains("store.persist_recall_resume_attempt(attempt)"));
+    }
+
+    #[test]
+    fn dialog_receipts_give_the_fix_that_matches_each_dialog() {
+        let cwd = "/Users/me/demo-repo";
+        let mcp = dialog_refusal_reason(FirstRunDialog::ProjectMcpServers, cwd);
+        assert!(mcp.contains(cwd), "MCP 服务按项目批准,要在原目录处理:{mcp}");
+        // Bypass 只在带这个模式启动时才弹,接受后记在用户级 settings,与目录无关。
+        let bypass = dialog_refusal_reason(FirstRunDialog::BypassPermissions, cwd);
+        assert!(
+            bypass.contains("claude --permission-mode bypassPermissions"),
+            "{bypass}"
+        );
+        assert!(!bypass.contains(cwd), "Bypass 的处理与目录无关:{bypass}");
+    }
+
+    #[test]
+    fn timeout_receipt_states_the_actual_deadline() {
+        assert_eq!(ACK_DEADLINE_MS, ACK_DEADLINE_SECS * 1000);
+        assert!(ack_timeout_reason().contains(&ACK_DEADLINE_SECS.to_string()));
+    }
+
+    #[test]
+    fn staging_startup_walks_the_trust_prompt_and_refuses_choices_it_must_not_make() {
+        const TRUST_ON_NO: &str = " Accessing workspace:\n\n /Users/me/demo\n\n Quick safety check: Is this a project you created or one you trust?\n\n Security guide\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+        const TRUST_ON_YES: &str = " Accessing workspace:\n\n /Users/me/demo\n\n Quick safety check: Is this a project you created or one you trust?\n\n Security guide\n\n   No, exit\n ❯ Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+        const MCP: &str = "  2 new MCP servers found in this project\n  Select any you wish to enable.\n  ❯ [✔] sample-lsp\n    [✔] sample-design-tool\n       Enable selected\n Space to select · Esc to reject all\n";
+        assert_eq!(
+            staging_startup_action(TRUST_ON_NO, false),
+            StagingStartup::Press("Down")
+        );
+        assert_eq!(
+            staging_startup_action(TRUST_ON_YES, false),
+            StagingStartup::Press("Enter")
+        );
+        assert_eq!(staging_startup_action("", false), StagingStartup::Wait);
+        assert_eq!(
+            staging_startup_action(MCP, false),
+            StagingStartup::Refuse(FirstRunDialog::ProjectMcpServers)
+        );
     }
 
     #[test]

@@ -68,6 +68,51 @@ impl OwnedHandoffStaging {
         Ok(String::from_utf8_lossy(&output.stdout).trim() == pid.to_string())
     }
 
+    /// 抓 staging 此刻的可见画面。identity 变了(不再是我们起的那个)就 Err,不读别人的屏。
+    pub(crate) fn capture_visible(&self) -> io::Result<String> {
+        self.ensure_unchanged()?;
+        let output = Command::new(tmux_bin())
+            .args([
+                "capture-pane",
+                "-p",
+                "-t",
+                &format!("={}:", self.identity.name),
+            ])
+            .stderr(Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(summon_i18n::text!("r7ef61479b2")));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// 向 staging 发一个 tmux 键名(过启动确认框用)。identity 变了就 Err,不往别人的窗格里发键。
+    pub(crate) fn send_key(&self, key: &str) -> io::Result<()> {
+        self.ensure_unchanged()?;
+        let status = run_send_keys(&owned(&[
+            "send-keys",
+            "-t",
+            &format!("={}:", self.identity.name),
+            key,
+        ]))?;
+        if !status.success() {
+            return Err(io::Error::other(format!("tmux send-keys {key} failed")));
+        }
+        Ok(())
+    }
+
+    fn ensure_unchanged(&self) -> io::Result<()> {
+        let current =
+            inspect_handoff_identity(&self.identity.name, &self.identity.ownership_marker)?
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, summon_i18n::text!("r04d4f4a12e"))
+                })?;
+        if current != self.identity {
+            return Err(io::Error::other(summon_i18n::text!("rd79d2b274e")));
+        }
+        Ok(())
+    }
+
     /// 恢复 daemon 重启前创建的 staging。名字、tmux identity 和 marker 全匹配才返回所有权。
     pub(crate) fn recover(expected: &TmuxSessionIdentity) -> io::Result<Self> {
         validate_staging_name(&expected.name)?;
@@ -3023,6 +3068,37 @@ mod tests {
         wrong.session_id = "$999999".into();
         assert!(OwnedHandoffStaging::recover(&wrong).is_err());
         assert!(has_session_strict(&staging_name).unwrap());
+        staging.cleanup().unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn handoff_staging_reads_and_types_only_into_its_own_pane() {
+        let nonce = uuid::Uuid::new_v4();
+        let staging_name = format!("{HANDOFF_STAGING_PREFIX}{nonce}");
+        let marker =
+            uuid::Uuid::new_v4().simple().to_string() + &uuid::Uuid::new_v4().simple().to_string();
+        let staging = create_handoff_staging(
+            &staging_name,
+            &marker,
+            Path::new("/tmp"),
+            Path::new("/bin/cat"),
+            &[],
+            &[],
+        )
+        .unwrap();
+        staging.send_key("q").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !staging.capture_visible().unwrap().contains('q') {
+            assert!(std::time::Instant::now() < deadline, "按键没有到达 staging");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // identity 对不上(不是我们起的那个)时既不读屏也不发键。
+        let mut wrong = staging.identity().clone();
+        wrong.session_id = "$999999".into();
+        let impostor = OwnedHandoffStaging { identity: wrong };
+        assert!(impostor.capture_visible().is_err());
+        assert!(impostor.send_key("q").is_err());
         staging.cleanup().unwrap();
     }
 }

@@ -159,7 +159,10 @@ pub(crate) fn status_at(path: &Path) -> Result<InstallStatus> {
     status_at_with_executable(path, None)
 }
 
-fn status_at_with_executable(path: &Path, executable: Option<&Path>) -> Result<InstallStatus> {
+pub(crate) fn status_at_with_executable(
+    path: &Path,
+    executable: Option<&Path>,
+) -> Result<InstallStatus> {
     if !path.exists() {
         return Ok(InstallStatus::Absent);
     }
@@ -218,6 +221,27 @@ fn status_at_with_executable(path: &Path, executable: Option<&Path>) -> Result<I
         count if count == HOOK_EVENTS.len() => InstallStatus::Installed,
         installed => InstallStatus::Partial { installed },
     })
+}
+
+/// SessionStart 上 summon 自己的 hook 里,有没有一个指向还存在、可执行的程序。`/bridge` 恢复
+/// 会话的 ACK 只靠它写;hook 还在但程序已删(比如旧的开发构建路径)时,恢复只会干等到超时。
+pub(crate) fn session_start_hook_runnable(path: &Path) -> Result<bool> {
+    let root = read_settings(path)?;
+    let Some(groups) = root
+        .get("hooks")
+        .and_then(|hooks| hooks.get("SessionStart"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(false);
+    };
+    let runnable = group_handlers(groups)
+        .filter(|handler| is_ours(handler))
+        .filter_map(|handler| handler.get("command").and_then(Value::as_str))
+        .any(|command| {
+            std::fs::metadata(command)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        });
+    Ok(runnable)
 }
 
 fn handler_targets_executable(handler: &Value, executable: &Path) -> bool {
