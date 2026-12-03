@@ -7081,8 +7081,13 @@
   "r042f2e268a": "群聊里能否读取本 agent 的其他会话(默认开;可按群用 `/set cross_chat.groups off` 关闭;私聊不受影响)",
   "r01778e4adb": "群聊跨会话读取",
   "r7c4dc51df1": "会话原来的工作目录已不存在:{cwd}。Claude 按目录找这段对话,换个目录恢复只会开出一个新会话。要接着这段对话,先重建这个目录(`mkdir -p {cwd}`)再重新恢复;原目录里的文件不会因此回来",
-  "rba21b0d076": "{dialog}。恢复不会替你做这个选择:先在终端里进入 {cwd} 运行一次 `claude`,处理完这个确认框后退出,再重新 @我 发 `/bridge`",
+  "rba21b0d076": "恢复出来的 Claude 会话停在了项目 MCP 服务的确认框上(原目录或它的上级目录里有 `.mcp.json`),这个选择不替你做,恢复用的会话已关闭。先在终端里进入 {cwd} 运行一次 `claude`,选好是否启用这些服务后退出。如果恢复的是正在运行的会话,原来的进程已经结束,对话内容还在,处理完后在列表里把它当历史会话恢复即可",
   "r86d1702a79": "recall staging 发启动确认键失败 attempt={}:{error:#}",
   "r897e52a8b3": "恢复要靠 Claude 的 SessionStart hook 确认会话已经续上,但这台机器还没装好 summon bridge 的 Claude hooks({settings})。先在终端执行 `summon bridge install-hooks`(只合并 summon 自己的 hook,保留已有配置),再重新 @我 发 `/bridge`",
-  "rd3d8d34af1": "{dialog}。恢复不会替你做这个选择:先在终端运行一次 `claude --permission-mode bypassPermissions`,选「Yes, I accept」后退出(这是整台机器的设置,在哪个目录运行都行),再重新 @我 发 `/bridge`"
+  "rd3d8d34af1": "恢复出来的 Claude 会话停在了 Bypass Permissions 模式的确认框上(这台机器还没接受过这个模式),这个选择不替你做,恢复用的会话已关闭。先在终端运行一次 `claude --permission-mode bypassPermissions`(比如在 home 目录),选「Yes, I accept」后退出;这是整台机器的设置,与目录无关。如果恢复的是正在运行的会话,原来的进程已经结束,对话内容还在,处理完后在列表里把它当历史会话恢复即可",
+  "red45f818a1": "Claude 配置 {settings} 里设置了 `disableAllHooks`,所有 hook 都不会运行,恢复等不到会话已续上的确认。去掉这个设置后再恢复",
+  "r1100a17041": "读不了 Claude 配置 {settings}(读取失败或不是合法的 JSON),没法确认恢复需要的 hooks 是否装好。先修好这个文件,再执行 `summon bridge install-hooks`",
+  "rdf106788da": "Claude 配置 {settings} 里 summon bridge 的 SessionStart hook 指向的程序已不存在或不可执行,恢复等不到会话已续上的确认。重新执行一次 `summon bridge install-hooks`,让它指向当前的 summon",
+  "r2bba6f03f8": "转录里没有记录这个会话的工作目录,不知道该在哪个目录恢复它:Claude 只在原目录下找得到这段对话",
+  "rc71309bbf2": "recall staging 已确认信任,但记录这一状态失败,下一次读屏可能再按一次 attempt={}:{error:#}"
 }

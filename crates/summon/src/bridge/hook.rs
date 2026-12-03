@@ -609,6 +609,7 @@ mod tests {
             cwd: path_text(&project),
             created_at_ms: 1,
             ack_deadline_ms: u64::MAX,
+            trust_confirmed: false,
             phase: crate::bridge::recall_resume::RecallResumePhase::Launched,
         };
         store.persist_recall_resume_attempt(&attempt).unwrap();

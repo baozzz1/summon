@@ -1279,6 +1279,42 @@ mod tests {
     }
 
     #[test]
+    fn preview_takes_the_latest_title_from_the_tail_of_a_long_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let user = |text: &str| {
+            format!(
+                "{{\"type\":\"user\",\"isSidechain\":false,\"userType\":\"external\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
+            )
+        };
+        let filler = format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":\"{}\"}}}}\n",
+            "x".repeat(1024)
+        )
+        .repeat(300);
+        // 标题改过:开头是旧标题,末尾 256KiB 里是新标题,中间隔着 300KB 的正文。
+        let titled = root.path().join("titled.jsonl");
+        std::fs::write(
+            &titled,
+            format!(
+                "{{\"type\":\"ai-title\",\"aiTitle\":\"旧标题\"}}\n{}{filler}{{\"type\":\"ai-title\",\"aiTitle\":\"新标题\"}}\n",
+                user("第一句")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            read_transcript_prompt_preview(&titled).as_deref(),
+            Some("新标题")
+        );
+        // 末尾没有标题记录:退回开头第一条用户输入。
+        let untitled = root.path().join("untitled.jsonl");
+        std::fs::write(&untitled, format!("{}{filler}", user("第一句"))).unwrap();
+        assert_eq!(
+            read_transcript_prompt_preview(&untitled).as_deref(),
+            Some("第一句")
+        );
+    }
+
+    #[test]
     fn recall_card_hides_transcripts_of_sessions_summon_is_running() {
         // summon 正在群里用的会话不在活跃列表里(已按托管排除),转录却一直在写;历史列表也得
         // 去掉它,否则它会以「历史·刚刚」占住第一页,点了恢复也会被拒。

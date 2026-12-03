@@ -1868,6 +1868,7 @@ mod tests {
             cwd: "/w".into(),
             created_at_ms: 1,
             ack_deadline_ms: 2,
+            trust_confirmed: false,
             phase,
         }
     }
