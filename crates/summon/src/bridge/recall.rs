@@ -135,22 +135,39 @@ pub fn discover_active_for_display() -> Vec<ClaudeAgentEntry> {
 }
 
 fn discover_active_with_process_observations(observe_processes: bool) -> Vec<ClaudeAgentEntry> {
+    discover_with_process_observations(observe_processes).external
+}
+
+/// 一次 `claude agents` 的结果按归属拆开:外部会话进召回列表;summon 此刻在维护的会话只留
+/// sid,用来把它们的转录从历史列表里也去掉 —— 否则正在群里用的会话会以「历史·刚刚」排在最前。
+struct ActiveDiscovery {
+    external: Vec<ClaudeAgentEntry>,
+    managed_sids: std::collections::HashSet<String>,
+}
+
+fn discover_with_process_observations(observe_processes: bool) -> ActiveDiscovery {
     let all = match run_claude_agents_strict() {
         Ok(all) => all,
         Err(error) => {
             crate::observe::log::log(&summon_i18n::format!("red61f44c78"));
-            return Vec::new();
+            return ActiveDiscovery {
+                external: Vec::new(),
+                managed_sids: Default::default(),
+            };
         }
     };
     let live_tmux: std::collections::HashSet<String> = crate::session::tmux::list_all_sessions()
         .into_iter()
         .collect();
-    let mut external = all
+    let (managed, mut external): (Vec<_>, Vec<_>) = all
         .into_iter()
-        .filter(|a| !is_summon_managed(a.name.as_deref(), &live_tmux))
-        .collect::<Vec<_>>();
+        .partition(|a| is_summon_managed(a.name.as_deref(), &live_tmux));
+    let managed_sids = managed.into_iter().map(|a| a.session_id).collect();
     if !observe_processes {
-        return external;
+        return ActiveDiscovery {
+            external,
+            managed_sids,
+        };
     }
     for entry in &mut external {
         let Some(pid) = entry.pid else {
@@ -164,7 +181,10 @@ fn discover_active_with_process_observations(observe_processes: bool) -> Vec<Cla
             }
         }
     }
-    external
+    ActiveDiscovery {
+        external,
+        managed_sids,
+    }
 }
 
 /// 杀源完成后必须严格证明该 SID 没有第二个 live writer。与列表展示的降级语义不同：命令
@@ -243,9 +263,24 @@ pub fn read_transcript_cwd(path: &Path) -> Option<String> {
     None
 }
 
-/// 召回列表的稳定任务线索：只读 transcript 前缀里的第一条可见用户输入。预算和隐私过滤均在
-/// summon-core 解析器内，避免把 tool result/thinking/sidechain 带进私聊列表卡。
+/// 召回列表的会话标题：Claude 当前的会话标题（取转录末尾一段里最新的），没有时取前缀里第一条可见用户输入。预算和
+/// 隐私过滤均在 summon-core 解析器内，避免把 tool result/thinking/sidechain 带进私聊列表卡。
 pub fn read_transcript_prompt_preview(path: &Path) -> Option<String> {
+    // Claude 自己的会话标题优先,与它的 `/resume` 列表一致;标题会改,只读末尾一段取最新的。
+    // 没有时退回第一条用户输入。
+    let title = std::fs::File::open(path).ok().and_then(|mut file| {
+        use std::io::{Seek, SeekFrom};
+        let limits = summon_core::claude_transcript::PromptPreviewLimits::default();
+        let len = file.metadata().ok()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(limits.max_scan_bytes)))
+            .ok()?;
+        summon_core::claude_transcript::read_session_title(std::io::BufReader::new(file), limits)
+            .ok()
+            .flatten()
+    });
+    if title.is_some() {
+        return title;
+    }
     let file = std::fs::File::open(path).ok()?;
     summon_core::claude_transcript::read_first_user_prompt(
         std::io::BufReader::new(file),
@@ -379,6 +414,9 @@ pub fn resume_historical(
     debounce_ms: u64,
 ) -> anyhow::Result<String> {
     use crate::session::session::{Session, Start};
+    // 原目录不在时 `with_work_dir` 会回落到 agent 工作目录,claude 在那里找不到这段对话,
+    // 只会冷启一个新会话再报「resume 未续上」,先把真实原因说出来。
+    crate::bridge::recall_resume::ensure_recall_cwd_exists(cwd)?;
     let short = &sid[..sid.len().min(8)];
     let tmux_name = format!("{}-recall-{}", agent.tmux_name(), short);
     // 外部 sid 写进 resume_store → ensure_started 据此 `claude --resume <sid>` 续接。
@@ -504,8 +542,10 @@ pub fn recall_card(
     } else {
         Vec::new()
     };
+    let discovery = discover_with_process_observations(true);
     recall_card_from(
-        &discover_active(),
+        &discovery.external,
+        &discovery.managed_sids,
         &projects,
         page,
         page_size,
@@ -744,6 +784,7 @@ fn bind_recall_card(
 #[allow(clippy::too_many_arguments)] // 每个参数是一份独立注入的事实,测试逐个替换
 fn recall_card_from(
     active: &[ClaudeAgentEntry],
+    managed_sids: &std::collections::HashSet<String>,
     projects_dir: &Path,
     page: usize,
     page_size: usize,
@@ -754,7 +795,8 @@ fn recall_card_from(
     remote_controlled: &RemoteControlled,
     finish: &dyn Fn(String) -> String,
 ) -> String {
-    let historical = scan_disk_sessions(projects_dir);
+    let mut historical = scan_disk_sessions(projects_dir);
+    historical.retain(|entry| !managed_sids.contains(&entry.sid));
     let mut result = recall_page(active, &historical, page, page_size);
     fill_metadata_for_page(&mut result, projects_dir);
     // 只有原群召回才支持活跃接管。把当前页的发现时刻 exact 指纹落本机 0600 observation，
@@ -1208,6 +1250,7 @@ mod tests {
         let store = crate::bridge::store::BridgeStore::new(root.path().join("bridge"));
         let card = recall_card_from(
             &[],
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1236,12 +1279,52 @@ mod tests {
     }
 
     #[test]
+    fn recall_card_hides_transcripts_of_sessions_summon_is_running() {
+        // summon 正在群里用的会话不在活跃列表里(已按托管排除),转录却一直在写;历史列表也得
+        // 去掉它,否则它会以「历史·刚刚」占住第一页,点了恢复也会被拒。
+        let root = tempfile::tempdir().unwrap();
+        let proj = root.path().join("-Users-me-foo");
+        std::fs::create_dir_all(&proj).unwrap();
+        for (sid, prompt) in [
+            ("sid-managed", "托管会话的问题"),
+            ("sid-own", "自己开的会话"),
+        ] {
+            std::fs::write(
+                proj.join(format!("{sid}.jsonl")),
+                format!(
+                    "{{\"type\":\"user\",\"isSidechain\":false,\"userType\":\"external\",\"cwd\":\"/Users/me/foo\",\"sessionId\":\"{sid}\",\"message\":{{\"role\":\"user\",\"content\":\"{prompt}\"}}}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let store = crate::bridge::store::BridgeStore::new(root.path().join("bridge"));
+        let managed: std::collections::HashSet<String> = ["sid-managed".to_string()].into();
+        let card = recall_card_from(
+            &[],
+            &managed,
+            root.path(),
+            1,
+            10,
+            1_000,
+            None,
+            &store,
+            &[],
+            &RemoteControlled::default(),
+            &|card| card,
+        );
+        assert!(card.contains("自己开的会话"));
+        assert!(!card.contains("托管会话的问题"));
+        assert!(!card.contains("sid-managed"));
+    }
+
+    #[test]
     fn recall_card_from_empty_yields_no_recallable_card() {
         // 空 projects 目录 + 无活跃 → 仍是合法卡片,含「没有可召回的会话」占位,不 panic。
         let root = tempfile::tempdir().unwrap();
         let store = crate::bridge::store::BridgeStore::new(root.path().join("bridge"));
         let card = recall_card_from(
             &[],
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1288,6 +1371,7 @@ mod tests {
         }];
         let card = recall_card_from(
             &active,
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1428,6 +1512,7 @@ mod tests {
 
         let card = recall_card_from(
             &active,
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1462,6 +1547,7 @@ mod tests {
         // 逐字节相同。observation 每次渲染都换新 id,这一段不带它。
         let plain = recall_card_from(
             &active,
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1502,6 +1588,7 @@ mod tests {
         assert_eq!(
             recall_card_from(
                 &unobserved,
+                &Default::default(),
                 root.path(),
                 1,
                 10,
@@ -1525,6 +1612,7 @@ mod tests {
         // 不加绑定字段与来源标注,这一页能留下一部分遥控按钮,看清去掉的是哪一头。
         let card = recall_card_from(
             &active,
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1581,6 +1669,7 @@ mod tests {
         let (active, cmux) = worst_case_page(root.path(), Some(6));
         let card = recall_card_from(
             &active,
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1648,6 +1737,7 @@ mod tests {
 
         let card = recall_card_from(
             &active,
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1662,6 +1752,7 @@ mod tests {
 
         let card = recall_card_from(
             &active,
+            &Default::default(),
             root.path(),
             1,
             10,
@@ -1708,6 +1799,7 @@ mod tests {
         let render = |controlled: &RemoteControlled| {
             recall_card_from(
                 &active,
+                &Default::default(),
                 root.path(),
                 1,
                 10,

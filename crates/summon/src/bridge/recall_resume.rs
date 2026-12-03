@@ -19,6 +19,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use summon_core::bridge::{
     ClaudeProvider, ExpectedResumeIdentity, ProcessFingerprint, ScopedChatKey, SessionKey,
 };
+use summon_core::pane_input::{
+    claude_startup, first_run_dialog, ClaudeStartup, FirstRunDialog, TrustCursorMove,
+};
 use summon_core::registry::Agent;
 
 use crate::bridge::handoff::{HandoffTargetProfile, HandoffTokenDigest, VerifiedTargetRuntime};
@@ -227,8 +230,11 @@ pub(crate) fn build_recall_resume_plan(
     let home = runtime.home().to_path_buf();
     let config = runtime.config().to_path_buf();
     let provider = runtime.provider();
+    ensure_ack_hooks_installed(&config)?;
     // work_dir = 会话原 cwd:`claude --resume <sid>` 只在原 project 目录下找得到那条 transcript,
-    // 否则冷启新会话(会被三重锁拒),故必须用会话原 cwd 起 staging。
+    // 否则冷启新会话(会被三重锁拒),故必须用会话原 cwd 起 staging。原目录被删了就在这里说清楚,
+    // 这一步在杀源之前,活跃的源会话不受影响。
+    ensure_recall_cwd_exists(cwd)?;
     let work_dir =
         std::fs::canonicalize(cwd).with_context(|| format!("canonicalize recall cwd {cwd}"))?;
     if !work_dir.is_dir() {
@@ -283,6 +289,30 @@ pub(crate) fn build_recall_resume_plan(
         phase: RecallResumePhase::Launched,
     };
     Ok(RecallResumeLaunch { attempt, env })
+}
+
+/// 恢复成没成,靠被恢复进程的 SessionStart hook 写 ACK。这个 hook 只来自用户级 settings 里
+/// `summon bridge install-hooks` 装的那组(staging 的 `--settings` 只带执行闸),没装就一定干等到
+/// 超时。不看 hook 指向哪个 summon 路径:经软链运行时路径不同,但都是同一个程序。
+pub(crate) fn ensure_ack_hooks_installed(config: &std::path::Path) -> Result<()> {
+    use crate::bridge::install::{status_at_with_executable, InstallStatus};
+    let settings = config.join("settings.json");
+    if !matches!(
+        status_at_with_executable(&settings, None),
+        Ok(InstallStatus::Installed)
+    ) {
+        let settings = settings.display();
+        bail!(summon_i18n::format!("r897e52a8b3"));
+    }
+    Ok(())
+}
+
+/// 会话原工作目录必须还在:Claude 按目录找转录,换目录恢复只会冷启一个新会话。
+pub(crate) fn ensure_recall_cwd_exists(cwd: &str) -> Result<()> {
+    if cwd.is_empty() || !std::path::Path::new(cwd).is_dir() {
+        bail!(summon_i18n::format!("r7c4dc51df1"));
+    }
+    Ok(())
 }
 
 fn resolve_managed_transcript(config: &std::path::Path, sid: &str) -> Result<PathBuf> {
@@ -364,6 +394,10 @@ fn advance_launched(
     now: u64,
 ) -> Result<RecallResumeStep> {
     let Some(envelope) = store.load_handoff_ack(&attempt.id)? else {
+        if let Some(reason) = drive_staging_startup(attempt) {
+            fail_recall_resume(store, outbox, attempt, &reason)?;
+            return Ok(RecallResumeStep::Failed);
+        }
         if now > attempt.ack_deadline_ms {
             fail_recall_resume(store, outbox, attempt, summon_i18n::text!("r3e82666e70"))?;
             return Ok(RecallResumeStep::Failed);
@@ -393,6 +427,60 @@ fn advance_launched(
         Err(error) => {
             fail_recall_resume(store, outbox, attempt, &summon_i18n::format!("r0583e6e3f2"))?;
             Ok(RecallResumeStep::Failed)
+        }
+    }
+}
+
+/// 等 ACK 期间替被恢复的 Claude 过启动确认框。普通会话冷启由 `Session::accept_trust_prompt`
+/// 过信任框,staging 不走那条路:原目录没被信任过时,信任框会一直挡住 SessionStart,只能等到
+/// ACK 超时。这里按同一套读屏规则一次只按一个键,按完停一下再读屏,光标读不准就不按。
+/// 项目 MCP 与 Bypass 确认框要人来选,不替用户按,返回失败原因让本次恢复立即结束。
+fn drive_staging_startup(attempt: &RecallResumeAttempt) -> Option<String> {
+    let staging =
+        OwnedHandoffStaging::recover_named(&attempt.staging_name, &attempt.ownership_marker)
+            .ok()
+            .flatten()?;
+    let pane = staging.capture_visible().ok()?;
+    let key = match staging_startup_action(&pane) {
+        StagingStartup::Wait => return None,
+        StagingStartup::Press(key) => key,
+        StagingStartup::Refuse(dialog) => {
+            let dialog = match dialog {
+                FirstRunDialog::ProjectMcpServers => summon_i18n::text!("r85bd4b16d1"),
+                FirstRunDialog::BypassPermissions => summon_i18n::text!("raaebfc2455"),
+            };
+            let cwd = &attempt.cwd;
+            return Some(summon_i18n::format!("rba21b0d076"));
+        }
+    };
+    match staging.send_key(key) {
+        // tick 只隔 100ms,不等 TUI 重画就再读屏,会对着旧画面多按一次方向键。
+        Ok(()) => std::thread::sleep(std::time::Duration::from_millis(500)),
+        Err(error) => log(&summon_i18n::format!("r86d1702a79", attempt.id)),
+    }
+    None
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StagingStartup {
+    /// 还在启动或已就绪,不按键。
+    Wait,
+    /// 信任框:朝「Yes, I trust this folder」挪一格,或光标已在上面时确认。
+    Press(&'static str),
+    /// 要人来选的首次确认框。
+    Refuse(FirstRunDialog),
+}
+
+fn staging_startup_action(pane: &str) -> StagingStartup {
+    if let Some(dialog) = first_run_dialog(pane) {
+        return StagingStartup::Refuse(dialog);
+    }
+    match claude_startup(pane) {
+        ClaudeStartup::ConfirmTrust => StagingStartup::Press("Enter"),
+        ClaudeStartup::MoveTrustCursor(TrustCursorMove::Down) => StagingStartup::Press("Down"),
+        ClaudeStartup::MoveTrustCursor(TrustCursorMove::Up) => StagingStartup::Press("Up"),
+        ClaudeStartup::TrustCursorUnknown | ClaudeStartup::Ready | ClaudeStartup::Wait => {
+            StagingStartup::Wait
         }
     }
 }
@@ -747,6 +835,54 @@ mod tests {
                 model: Some("sonnet".into()),
             },
         }
+    }
+
+    #[test]
+    fn recall_needs_the_bridge_hooks_that_send_the_ack() {
+        let config = tempfile::tempdir().unwrap();
+        let error = ensure_ack_hooks_installed(config.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("summon bridge install-hooks"), "{error}");
+        crate::bridge::install::install_at(
+            &config.path().join("settings.json"),
+            std::path::Path::new("/opt/summon-test/bin/summon"),
+        )
+        .unwrap();
+        assert!(ensure_ack_hooks_installed(config.path()).is_ok());
+    }
+
+    #[test]
+    fn recall_cwd_must_still_exist() {
+        let root = tempfile::tempdir().unwrap();
+        let existing = root.path().to_string_lossy().into_owned();
+        assert!(ensure_recall_cwd_exists(&existing).is_ok());
+        let gone = root.path().join("deleted-worktree");
+        let gone = gone.to_string_lossy();
+        let error = ensure_recall_cwd_exists(&gone).unwrap_err().to_string();
+        assert!(error.contains(gone.as_ref()), "提示要点名原目录:{error}");
+        assert!(error.contains("mkdir -p"), "提示要给出重建办法:{error}");
+        assert!(ensure_recall_cwd_exists("").is_err());
+    }
+
+    #[test]
+    fn staging_startup_walks_the_trust_prompt_and_refuses_choices_it_must_not_make() {
+        const TRUST_ON_NO: &str = " Accessing workspace:\n\n /Users/me/demo\n\n Quick safety check: Is this a project you created or one you trust?\n\n Security guide\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+        const TRUST_ON_YES: &str = " Accessing workspace:\n\n /Users/me/demo\n\n Quick safety check: Is this a project you created or one you trust?\n\n Security guide\n\n   No, exit\n ❯ Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+        const MCP: &str = "  2 new MCP servers found in this project\n  Select any you wish to enable.\n  ❯ [✔] sample-lsp\n    [✔] sample-design-tool\n       Enable selected\n Space to select · Esc to reject all\n";
+        assert_eq!(
+            staging_startup_action(TRUST_ON_NO),
+            StagingStartup::Press("Down")
+        );
+        assert_eq!(
+            staging_startup_action(TRUST_ON_YES),
+            StagingStartup::Press("Enter")
+        );
+        assert_eq!(staging_startup_action(""), StagingStartup::Wait);
+        assert_eq!(
+            staging_startup_action(MCP),
+            StagingStartup::Refuse(FirstRunDialog::ProjectMcpServers)
+        );
     }
 
     #[test]

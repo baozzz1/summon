@@ -134,8 +134,7 @@ pub fn read_first_user_prompt<R: BufRead>(
         if is_claude_control_user_text(&message.text) {
             continue;
         }
-        let compact = message
-            .text
+        let compact = strip_pasted_content_tags(&message.text)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -148,6 +147,68 @@ pub fn read_first_user_prompt<R: BufRead>(
         )));
     }
     Ok(None)
+}
+
+/// Claude 给会话起的当前标题,Claude 自己的 `/resume` 列表显示的就是它。标题会变:会话里每隔
+/// 一阵追加一条新的 `ai-title`,`/rename` 追加 `custom-title`,所以只认**最后**一条;有用户起的
+/// 名字时优先用它。`summon:` 开头的名字是 summon 起托管会话时打的标记,不是标题。
+/// 调用方传入转录**末尾**一段(标题记录在会话里反复出现,末尾一段里就有最新的);开头那行可能
+/// 是被截断的半行,解析不了就跳过。
+pub fn read_session_title<R: BufRead>(
+    reader: R,
+    limits: PromptPreviewLimits,
+) -> io::Result<Option<String>> {
+    let mut reader = reader.take(limits.max_scan_bytes);
+    let mut custom = None;
+    let mut generated = None;
+    while let Some((line, oversized)) = read_bounded_line(&mut reader, limits.max_line_bytes)? {
+        if oversized || !line.windows(7).any(|window| window == b"-title\"") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let (field, slot) = match record.get("type").and_then(Value::as_str) {
+            Some("custom-title") => ("customTitle", &mut custom),
+            Some("ai-title") => ("aiTitle", &mut generated),
+            _ => continue,
+        };
+        let title = record
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !title.is_empty() && !title.starts_with("summon:") {
+            *slot = Some(title);
+        }
+    }
+    Ok(custom
+        .or(generated)
+        .map(|title| clip_chars_with_ellipsis(&title, limits.max_preview_chars)))
+}
+
+/// 粘贴进 Claude 的长文本(summon 注入的飞书消息就是这样进去的)在转录里包着
+/// `<pasted_content id="…">` 标签，有时没有闭合标签。标签只是包装，里面才是用户输入，
+/// 预览去掉标签、保留内容。
+fn strip_pasted_content_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = [rest.find("<pasted_content"), rest.find("</pasted_content>")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        out.push_str(&rest[..start]);
+        out.push(' ');
+        // 开、闭标签都止于第一个 `>`;标签没写完整就连同后面一起丢掉。
+        rest = rest[start..]
+            .find('>')
+            .map_or("", |end| &rest[start + end + 1..]);
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Claude 会把 slash command、local command 输出和异步通知伪装成 external user 字符串写进
@@ -328,6 +389,67 @@ mod tests {
         assert_eq!(capsule.messages[0].text, "message-3");
         assert_eq!(capsule.messages[1].text, "message-4");
         assert!(capsule.truncated);
+    }
+
+    #[test]
+    fn session_title_is_the_latest_one_claude_shows() {
+        let limits = PromptPreviewLimits {
+            max_scan_bytes: 64 * 1024,
+            max_line_bytes: 8 * 1024,
+            max_preview_chars: 240,
+        };
+        let title =
+            |input: &str| read_session_title(Cursor::new(input.to_string()), limits).unwrap();
+        // 开头是被截断的半行;标题改过几次,取最后一条。
+        let retitled = concat!(
+            "le\":\"截断的半行\"}\n",
+            "{\"type\":\"ai-title\",\"aiTitle\":\"最早的标题\",\"sessionId\":\"sid-demo\"}\n",
+            "{\"type\":\"user\",\"isSidechain\":false,\"userType\":\"external\",\"message\":{\"role\":\"user\",\"content\":\"第一句\"}}\n",
+            "{\"type\":\"ai-title\",\"aiTitle\":\"  示例   最新标题 \",\"sessionId\":\"sid-demo\"}\n"
+        );
+        assert_eq!(title(retitled), Some("示例 最新标题".to_string()));
+        // 用户起的名字优先;summon 打的托管标记不算标题。
+        let renamed = concat!(
+            "{\"type\":\"custom-title\",\"customTitle\":\"改过的名字\"}\n",
+            "{\"type\":\"ai-title\",\"aiTitle\":\"自动标题\"}\n",
+            "{\"type\":\"custom-title\",\"customTitle\":\"summon:soul-demo-g0001\"}\n"
+        );
+        assert_eq!(title(renamed), Some("改过的名字".to_string()));
+        let managed_only = "{\"type\":\"custom-title\",\"customTitle\":\"summon:soul-demo\"}\n";
+        assert_eq!(title(managed_only), None);
+        // 没有标题记录:交给调用方回退到第一条用户输入。
+        let untitled = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"aiTitle -title\\\"\"}}\n";
+        assert_eq!(title(untitled), None);
+    }
+
+    #[test]
+    fn first_user_prompt_drops_pasted_content_wrappers() {
+        let limits = PromptPreviewLimits {
+            max_scan_bytes: 64 * 1024,
+            max_line_bytes: 8 * 1024,
+            max_preview_chars: 240,
+        };
+        for (content, expected) in [
+            // summon 注入的消息:只有开标签、没有闭合标签。
+            (
+                "\\n\\n<pasted_content id=\\\"8a1f\\\">\\n示例用户 @你:「整理待办」",
+                "示例用户 @你:「整理待办」",
+            ),
+            (
+                "先看这段 <pasted_content id=\\\"0c2e\\\">日志正文</pasted_content> 再修",
+                "先看这段 日志正文 再修",
+            ),
+            // 标签没写完整:丢掉残缺标签，不把半截标签当标题。
+            ("修复崩溃 <pasted_content id=", "修复崩溃"),
+        ] {
+            let input = format!(
+                "{{\"type\":\"user\",\"isSidechain\":false,\"userType\":\"external\",\"message\":{{\"role\":\"user\",\"content\":\"{content}\"}}}}\n"
+            );
+            let preview = read_first_user_prompt(Cursor::new(input), limits)
+                .unwrap()
+                .unwrap();
+            assert_eq!(preview, expected);
+        }
     }
 
     #[test]

@@ -159,7 +159,10 @@ pub(crate) fn status_at(path: &Path) -> Result<InstallStatus> {
     status_at_with_executable(path, None)
 }
 
-fn status_at_with_executable(path: &Path, executable: Option<&Path>) -> Result<InstallStatus> {
+pub(crate) fn status_at_with_executable(
+    path: &Path,
+    executable: Option<&Path>,
+) -> Result<InstallStatus> {
     if !path.exists() {
         return Ok(InstallStatus::Absent);
     }
