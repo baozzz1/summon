@@ -40,7 +40,8 @@ pub(crate) const RECALL_RESUME_SCHEMA_VERSION: u32 = 1;
 pub(crate) const STAGING_PREFIX: &str = "summon-bridge-handoff-";
 
 /// ACK 等待窗口。历史会话无源、失败只清 staging,故给足时间等被恢复进程 SessionStart(resume)。
-const ACK_DEADLINE_MS: u64 = 60_000;
+pub(crate) const ACK_DEADLINE_SECS: u64 = 60;
+const ACK_DEADLINE_MS: u64 = ACK_DEADLINE_SECS * 1000;
 
 /// recall 全托管的持久相位。对比 handoff 的 11 相位:无源即无 source-exit 半段,只剩
 /// 起 staging → 验 ACK → 改名绑群 3 步 + 终态。
@@ -399,7 +400,7 @@ fn advance_launched(
             return Ok(RecallResumeStep::Failed);
         }
         if now > attempt.ack_deadline_ms {
-            fail_recall_resume(store, outbox, attempt, summon_i18n::text!("r3e82666e70"))?;
+            fail_recall_resume(store, outbox, attempt, &ack_timeout_reason())?;
             return Ok(RecallResumeStep::Failed);
         }
         return Ok(RecallResumeStep::Waiting);
@@ -444,14 +445,7 @@ fn drive_staging_startup(attempt: &RecallResumeAttempt) -> Option<String> {
     let key = match staging_startup_action(&pane) {
         StagingStartup::Wait => return None,
         StagingStartup::Press(key) => key,
-        StagingStartup::Refuse(dialog) => {
-            let dialog = match dialog {
-                FirstRunDialog::ProjectMcpServers => summon_i18n::text!("r85bd4b16d1"),
-                FirstRunDialog::BypassPermissions => summon_i18n::text!("raaebfc2455"),
-            };
-            let cwd = &attempt.cwd;
-            return Some(summon_i18n::format!("rba21b0d076"));
-        }
+        StagingStartup::Refuse(dialog) => return Some(dialog_refusal_reason(dialog, &attempt.cwd)),
     };
     match staging.send_key(key) {
         // tick 只隔 100ms,不等 TUI 重画就再读屏,会对着旧画面多按一次方向键。
@@ -459,6 +453,27 @@ fn drive_staging_startup(attempt: &RecallResumeAttempt) -> Option<String> {
         Err(error) => log(&summon_i18n::format!("r86d1702a79", attempt.id)),
     }
     None
+}
+
+/// 认出要人来选的确认框时的回执。两个框的处理办法不同:项目 MCP 服务按项目目录批准,要在
+/// 原目录里跑一次 `claude`;Bypass Permissions 只在带这个模式启动时才弹,接受后记在用户级
+/// settings 里、与目录无关,要用同一个模式跑一次。
+fn dialog_refusal_reason(dialog: FirstRunDialog, cwd: &str) -> String {
+    match dialog {
+        FirstRunDialog::ProjectMcpServers => {
+            let dialog = summon_i18n::text!("r85bd4b16d1");
+            summon_i18n::format!("rba21b0d076")
+        }
+        FirstRunDialog::BypassPermissions => {
+            let dialog = summon_i18n::text!("raaebfc2455");
+            summon_i18n::format!("rd3d8d34af1")
+        }
+    }
+}
+
+fn ack_timeout_reason() -> String {
+    let secs = ACK_DEADLINE_SECS;
+    summon_i18n::format!("r3e82666e70")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -863,6 +878,26 @@ mod tests {
         assert!(error.contains(gone.as_ref()), "提示要点名原目录:{error}");
         assert!(error.contains("mkdir -p"), "提示要给出重建办法:{error}");
         assert!(ensure_recall_cwd_exists("").is_err());
+    }
+
+    #[test]
+    fn dialog_receipts_give_the_fix_that_matches_each_dialog() {
+        let cwd = "/Users/me/demo-repo";
+        let mcp = dialog_refusal_reason(FirstRunDialog::ProjectMcpServers, cwd);
+        assert!(mcp.contains(cwd), "MCP 服务按项目批准,要在原目录处理:{mcp}");
+        // Bypass 只在带这个模式启动时才弹,接受后记在用户级 settings,与目录无关。
+        let bypass = dialog_refusal_reason(FirstRunDialog::BypassPermissions, cwd);
+        assert!(
+            bypass.contains("claude --permission-mode bypassPermissions"),
+            "{bypass}"
+        );
+        assert!(!bypass.contains(cwd), "Bypass 的处理与目录无关:{bypass}");
+    }
+
+    #[test]
+    fn timeout_receipt_states_the_actual_deadline() {
+        assert_eq!(ACK_DEADLINE_MS, ACK_DEADLINE_SECS * 1000);
+        assert!(ack_timeout_reason().contains(&ACK_DEADLINE_SECS.to_string()));
     }
 
     #[test]

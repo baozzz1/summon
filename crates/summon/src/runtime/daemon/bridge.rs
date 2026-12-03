@@ -2029,6 +2029,7 @@ fn recall_resume_into_group(
     match launch.launch_staging() {
         Ok(_staging) => {
             log(&summon_i18n::format!("r1526dc4344", agent.name));
+            let secs = crate::bridge::recall_resume::ACK_DEADLINE_SECS;
             summon_i18n::format!(
                 "rd85c0727d4",
                 if candidate.name.is_empty() {

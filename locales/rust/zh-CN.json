@@ -1720,7 +1720,7 @@
   "rb4126d3e9e": "枚举 {projects:?}",
   "r56474b35ee": "在目标 Bot 默认 Claude 配置里找不到会话 {sid} 的 transcript",
   "rbe0b587bb6": "recall_resume tick 暂停本 attempt={}(保持 fail-closed):{error:#}",
-  "r3e82666e70": "等了 60 秒,恢复出来的 Claude 会话仍没有就绪",
+  "r3e82666e70": "等了 {secs} 秒,恢复出来的 Claude 会话仍没有就绪",
   "rfc3bb6cfe7": "ACK 到达但 staging 已消失",
   "r0583e6e3f2": "ACK 未过源无关三重锁:{error:#}",
   "re79f8b2756": "Acked 恢复 staging 所有权",
@@ -3634,7 +3634,7 @@
   "r359f39811c": "恢复已停止(无法证明没有活跃源):{error:#}\n未启动任何会话，请刷新 `/bridge` 后重试。",
   "r9dfb55fc65": "恢复失败(落盘):{error:#}",
   "r1526dc4344": "[{}] recall 全托管已起 staging attempt={attempt_id} canonical={canonical}",
-  "rd85c0727d4": "已在原群发起恢复,正在续接会话「{}」。成功或失败都会在群里发回执,通常几秒内完成,最长约一分钟。",
+  "rd85c0727d4": "已在原群发起恢复,正在续接会话「{}」。成功或失败都会在群里发回执,通常几秒内完成,最长约 {secs} 秒。",
   "rae670bf41e": "恢复失败(起会话):{error:#}",
   "rb4db0d8698": "召回卡 CLI 参数无效。",
   "rc5e58b95a1": "召回卡与当前 agent 的 CLI 不匹配，已拒绝跨 CLI 恢复。",
@@ -7083,5 +7083,6 @@
   "r7c4dc51df1": "会话原来的工作目录已不存在:{cwd}。Claude 按目录找这段对话,换个目录恢复只会开出一个新会话。要接着这段对话,先重建这个目录(`mkdir -p {cwd}`)再重新恢复;原目录里的文件不会因此回来",
   "rba21b0d076": "{dialog}。恢复不会替你做这个选择:先在终端里进入 {cwd} 运行一次 `claude`,处理完这个确认框后退出,再重新 @我 发 `/bridge`",
   "r86d1702a79": "recall staging 发启动确认键失败 attempt={}:{error:#}",
-  "r897e52a8b3": "恢复要靠 Claude 的 SessionStart hook 确认会话已经续上,但这台机器还没装好 summon bridge 的 Claude hooks({settings})。先在终端执行 `summon bridge install-hooks`(只合并 summon 自己的 hook,保留已有配置),再重新 @我 发 `/bridge`"
+  "r897e52a8b3": "恢复要靠 Claude 的 SessionStart hook 确认会话已经续上,但这台机器还没装好 summon bridge 的 Claude hooks({settings})。先在终端执行 `summon bridge install-hooks`(只合并 summon 自己的 hook,保留已有配置),再重新 @我 发 `/bridge`",
+  "rd3d8d34af1": "{dialog}。恢复不会替你做这个选择:先在终端运行一次 `claude --permission-mode bypassPermissions`,选「Yes, I accept」后退出(这是整台机器的设置,在哪个目录运行都行),再重新 @我 发 `/bridge`"
 }

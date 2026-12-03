@@ -1720,7 +1720,7 @@
   "rb4126d3e9e": "Enumerate {projects:?}",
   "r56474b35ee": "Transcript for session {sid} not found in target bot's default Claude configuration",
   "rbe0b587bb6": "recall_resume tick paused attempt={} (remaining fail-closed): {error:#}",
-  "r3e82666e70": "the resumed Claude session was not ready after 60 seconds",
+  "r3e82666e70": "the resumed Claude session was not ready after {secs} seconds",
   "rfc3bb6cfe7": "ACK arrived but staging disappeared",
   "r0583e6e3f2": "ACK failed source-independent triple checks: {error:#}",
   "re79f8b2756": "Restore staging ownership after Acked",
@@ -3634,7 +3634,7 @@
   "r359f39811c": "Recovery stopped (cannot prove absence of live source): {error:#}\nNo session started; refresh `/bridge` and retry.",
   "r9dfb55fc65": "Recovery failed (persistence): {error:#}",
   "r1526dc4344": "[{}] Fully managed recall staging started attempt={attempt_id} canonical={canonical}",
-  "rd85c0727d4": "Recovery started in the original chat for session “{}”. A receipt will be posted there when it succeeds or fails, usually within seconds and at most about a minute.",
+  "rd85c0727d4": "Recovery started in the original chat for session “{}”. A receipt will be posted there when it succeeds or fails, usually within seconds and at most about {secs} seconds.",
   "rae670bf41e": "Recovery failed (session startup): {error:#}",
   "rb4db0d8698": "Invalid recall card CLI argument.",
   "rc5e58b95a1": "Recall card mismatches current agent CLI; cross-CLI recovery rejected.",
@@ -7083,5 +7083,6 @@
   "r7c4dc51df1": "The session's original working directory no longer exists: {cwd}. Claude finds the conversation by directory, so resuming anywhere else would only start a new session. To continue it, recreate the directory (`mkdir -p {cwd}`) and resume again; the files that were in it will not come back",
   "rba21b0d076": "{dialog}. Recovery will not make this choice for you: run `claude` once in a terminal inside {cwd}, answer the prompt, exit, then @mention me with `/bridge` again",
   "r86d1702a79": "recall staging failed to send a startup prompt key attempt={}: {error:#}",
-  "r897e52a8b3": "Recovery relies on Claude's SessionStart hook to confirm the session resumed, but summon bridge's Claude hooks are not fully installed on this machine ({settings}). Run `summon bridge install-hooks` in a terminal (it only merges summon's own hooks and keeps existing settings), then @mention me with `/bridge` again"
+  "r897e52a8b3": "Recovery relies on Claude's SessionStart hook to confirm the session resumed, but summon bridge's Claude hooks are not fully installed on this machine ({settings}). Run `summon bridge install-hooks` in a terminal (it only merges summon's own hooks and keeps existing settings), then @mention me with `/bridge` again",
+  "rd3d8d34af1": "{dialog}. Recovery will not make this choice for you: run `claude --permission-mode bypassPermissions` once in a terminal, choose “Yes, I accept”, exit (this is a machine-wide setting, so any directory works), then @mention me with `/bridge` again"
 }
