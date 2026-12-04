@@ -1150,9 +1150,10 @@ fn stream_resume_refusal(state: summon_core::pane_input::PaneState) -> Option<St
     }
 }
 
-/// 拒绝注入时留进 daemon 日志的屏底形状:最后几行非空行各记「首个符号、有没有省略号、字符数」。
-/// 拒因事后能对着真机那一屏核对(spinner 行、输入行、托盘行各自长什么样);首字符是字母数字时
-/// 记成 `_`,正文(可能有凭据)一个字也不进日志。
+/// 拒绝注入时留进 daemon 日志的屏底形状:最后几行非空行各记「行首标记、有没有省略号、字符数」。
+/// 拒因事后能对着真机那一屏核对(spinner 行、输入行、托盘行各自长什么样)。行首只在是 TUI 自己
+/// 画的标记(见 [`is_tui_marker`])时原样记,其余一律记成 `_`:正文可能是凭据,
+/// 连首字符也不进日志。
 fn pane_shape_for_log(pane: &str) -> String {
     const LINES: usize = 8;
     let plain = summon_core::scrubber::strip_ansi(pane);
@@ -1161,17 +1162,25 @@ fn pane_shape_for_log(pane: &str) -> String {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(|l| {
-            // 只留 TUI 自己画的符号(spinner、`❯`、框线、`⏺`);字母数字可能是正文或凭据的开头。
             let head = l
                 .chars()
                 .next()
-                .filter(|c| !c.is_alphanumeric())
+                .filter(|&c| is_tui_marker(c))
                 .unwrap_or('_');
             let ellipsis = if l.contains('…') { "…" } else { "" };
             format!("{head}{ellipsis}/{}", l.chars().count())
         })
         .collect();
     shapes[shapes.len().saturating_sub(LINES)..].join(" | ")
+}
+
+/// Claude TUI 画在行首的标记:spinner 字形、输入提示符、助手与工具输出标记、模式提示、框线与方块。
+fn is_tui_marker(c: char) -> bool {
+    matches!(
+        c,
+        '❯' | '⏺' | '⎿' | '⏵' | '·' | '✢' | '✳' | '∗' | '✻' | '✽' | '✶' | '▰' | '▱'
+    ) || ('\u{2500}'..='\u{259f}').contains(&c)
+        || ('\u{2800}'..='\u{28ff}').contains(&c)
 }
 
 /// 简单注入成功后写回原卡的确认行，按实际送出的按键写：「继续」按钮在流中断卡上只送「继续」，
@@ -5910,16 +5919,19 @@ mod tests {
     }
 
     #[test]
-    fn pane_shape_for_log_keeps_only_head_char_ellipsis_and_length() {
+    fn pane_shape_for_log_keeps_tui_markers_and_hides_text() {
         let pane = (1..=20)
             .map(|i| format!("\u{1b}[2mline {i}\u{1b}[0m"))
-            .chain(["✽ Composing… (3s)".to_string(), "❯".to_string()])
+            .chain(["-----BEGIN", "+abc/def", "✽ Composing… (3s)", "─────", "❯"].map(String::from))
             .collect::<Vec<_>>()
             .join("\n\n");
         let shape = super::pane_shape_for_log(&pane);
         assert_eq!(shape.split(" | ").count(), 8, "{shape}");
         assert!(shape.starts_with("_/7 | "), "{shape}");
-        assert!(shape.ends_with("✽…/17 | ❯/1"), "{shape}");
+        assert!(
+            shape.ends_with("_/10 | _/8 | ✽…/17 | ─/5 | ❯/1"),
+            "正文行(含标点开头)只记 `_`,TUI 标记原样记:{shape}"
+        );
         assert!(
             !shape.contains("line") && !shape.contains("Composing"),
             "{shape}"
