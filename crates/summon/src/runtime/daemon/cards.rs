@@ -964,18 +964,17 @@ pub(super) fn handle_tui_inject(
             }
             // 流中断卡是静态卡,没有心跳替它抹掉按钮:证明不了空输入框时必须回执拒因,否则这一下
             // 在用户那边就是「点了没反应」。卡片不定格,会话回到空输入框后还能再点。
-            let state = crate::session::input_gate::observe_idle_state(
+            let (state, frame) = crate::session::input_gate::observe_idle_frame(
                 &tmux,
                 crate::session::input_gate::GateTiming::default(),
             );
-            if state != summon_core::pane_input::PaneState::InputReady {
-                let shape = pane_shape_for_log(&tmux.capture_visible().unwrap_or_default());
+            if let Some(receipt) = stream_resume_refusal(state) {
+                let shape = pane_shape_for_log(&frame);
                 let attached = tmux
                     .pane_cursor()
                     .map_or_else(|_| "?".to_string(), |c| c.attached_clients.to_string());
                 log(&summon_i18n::format!("r5771d6022b", agent.name));
                 let chat_type = card_chat_type(chats, chat_id);
-                let receipt = stream_resume_refused_receipt(state);
                 if let Err(e) =
                     send_markdown_archived(fc, &agent.state_dir(), &chat_type, chat_id, &receipt)
                 {
@@ -1135,10 +1134,15 @@ pub(super) fn handle_tui_inject(
     }
 }
 
-/// 流中断卡上的「继续」没有发出去时给用户的回执:说清没发、为什么、什么时候可以再点。
-fn stream_resume_refused_receipt(state: summon_core::pane_input::PaneState) -> String {
+/// 流中断卡上的「继续」能不能注入:只有被证明是空输入框才注入(`None`);否则不按任何键,
+/// 返回给用户的回执 —— 说清没发、为什么,以及判定误判时的出路(直接在群里发「继续」走正常
+/// 消息队列,不依赖这道判定)。
+fn stream_resume_refusal(state: summon_core::pane_input::PaneState) -> Option<String> {
+    if state == summon_core::pane_input::PaneState::InputReady {
+        return None;
+    }
     let reason = summon_core::pane_input::refusal_reason(state);
-    summon_i18n::format!("r2fb4dcdd4c")
+    Some(summon_i18n::format!("r2fb4dcdd4c"))
 }
 
 /// 拒绝注入时留进 daemon 日志的屏底形状:最后几行非空行各记「首字符、有没有省略号、字符数」。
@@ -5850,18 +5854,41 @@ mod model_candidates_tests {
 mod tests {
     #[test]
     fn stream_resume_refusal_says_not_sent_and_why() {
-        use summon_core::pane_input::PaneState;
-        let running = super::stream_resume_refused_receipt(PaneState::Running);
-        assert!(running.contains("没有发送"), "{running}");
+        use summon_core::pane_input::{ModalKind, PaneState};
+        assert_eq!(super::stream_resume_refusal(PaneState::InputReady), None);
+        for state in [
+            PaneState::Running,
+            PaneState::Draft,
+            PaneState::Unknown,
+            PaneState::Modal(ModalKind::Menu),
+            PaneState::Modal(ModalKind::Panel),
+        ] {
+            let receipt = super::stream_resume_refusal(state).expect("非空输入框一律拒绝并回执");
+            assert!(receipt.contains("没有发送"), "{receipt}");
+            assert!(receipt.contains("在群里发"), "误判时要有出路:{receipt}");
+            assert!(
+                receipt.contains(summon_core::pane_input::refusal_reason(state)),
+                "{receipt}"
+            );
+        }
+    }
+
+    /// 接线守卫:流中断卡的「继续」被拒时,回执确实发出去并在注入之前 return。
+    #[test]
+    fn stream_resume_refusal_is_sent_before_any_injection() {
+        let src = include_str!("cards.rs");
+        let start = src
+            .find("if let Some(receipt) = stream_resume_refusal(state)")
+            .expect("拒绝分支要经 stream_resume_refusal 判定");
+        let branch = &src[start..start + src[start..].find("resume_idle = true;").unwrap()];
+        let send = branch
+            .find("send_markdown_archived(fc, &agent.state_dir(), &chat_type, chat_id, &receipt)")
+            .expect("拒绝分支要把回执发到群里");
         assert!(
-            running.contains(summon_core::pane_input::refusal_reason(PaneState::Running)),
-            "{running}"
+            branch[send..].contains("return;"),
+            "回执之后必须 return,不能继续注入"
         );
-        assert_ne!(
-            running,
-            super::stream_resume_refused_receipt(PaneState::Draft),
-            "不同拒因要回不同的原因"
-        );
+        assert!(!branch.contains("send_line"), "拒绝分支不能发任何键");
     }
 
     #[test]

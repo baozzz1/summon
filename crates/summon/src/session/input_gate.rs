@@ -171,10 +171,16 @@ pub fn observe_idle_prompt(probe: &impl PaneProbe, timing: GateTiming) -> bool {
 /// 回执拒因。草稿被证明是 claude 画的字 → `InputReady`;首次确认框 → `Unknown`(不按任何键);
 /// 抓屏失败 → `Unknown`。
 pub fn observe_idle_state(probe: &impl PaneProbe, timing: GateTiming) -> PaneState {
+    observe_idle_frame(probe, timing).0
+}
+
+/// [`observe_idle_state`] 连同判定所用的那一屏一起返回,调用方留痕时记的就是被判的那一帧。
+/// 抓屏失败时那一屏为空串。
+pub fn observe_idle_frame(probe: &impl PaneProbe, timing: GateTiming) -> (PaneState, String) {
     let Ok(pane) = probe.capture() else {
-        return PaneState::Unknown;
+        return (PaneState::Unknown, String::new());
     };
-    match classify_pane(&pane) {
+    let state = match classify_pane(&pane) {
         PaneState::Draft if first_run_dialog(&pane).is_some() => PaneState::Unknown,
         PaneState::Draft
             if prompt_is_claude_drawn(probe)
@@ -183,7 +189,8 @@ pub fn observe_idle_state(probe: &impl PaneProbe, timing: GateTiming) -> PaneSta
             PaneState::InputReady
         }
         state => state,
-    }
+    };
+    (state, pane)
 }
 
 /// 纯文本判成 `Draft` 之后,用样式证否:输入行上那段字是暗色(SGR 2),就是 claude 画在空编辑器
