@@ -7089,5 +7089,8 @@
   "r1100a17041": "读不了 Claude 配置 {settings}(读取失败或不是合法的 JSON),没法确认恢复需要的 hooks 是否装好。先修好这个文件,再执行 `summon bridge install-hooks`",
   "rdf106788da": "Claude 配置 {settings} 里 summon bridge 的 SessionStart hook 指向的程序已不存在或不可执行,恢复等不到会话已续上的确认。重新执行一次 `summon bridge install-hooks`,让它指向当前的 summon",
   "r2bba6f03f8": "转录里没有记录这个会话的工作目录,不知道该在哪个目录恢复它:Claude 只在原目录下找得到这段对话",
-  "rc71309bbf2": "recall staging 已确认信任,但记录这一状态失败,下一次读屏可能再按一次 attempt={}:{error:#}"
+  "rc71309bbf2": "recall staging 已确认信任,但记录这一状态失败,下一次读屏可能再按一次 attempt={}:{error:#}",
+  "r5771d6022b": "[{}] 流中断后继续未发送:会话判为 {state:?},attach 数 {attached} → chat={chat_id} 屏底形状:{shape}",
+  "r2fb4dcdd4c": "「继续」没有发送:{reason}。等会话回到空输入框后再点一次即可。",
+  "r9c1e5b7a3d": "[{}] 流中断后继续的拒绝回执发送失败 chat={chat_id}:{e:#}"
 }

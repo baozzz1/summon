@@ -164,17 +164,25 @@ pub fn prove_injectable(
 /// [`input_buffer_is_proven_empty`] —— 那条路只按一次 End 复核光标位置,不动编辑缓冲区、
 /// 不改 TUI 状态,认出真草稿还会 Home 复位。
 pub fn observe_idle_prompt(probe: &impl PaneProbe, timing: GateTiming) -> bool {
+    observe_idle_state(probe, timing) == PaneState::InputReady
+}
+
+/// [`observe_idle_prompt`] 的判定本体,证明不了空输入框时返回那一屏判成的状态,调用方据它
+/// 回执拒因。草稿被证明是 claude 画的字 → `InputReady`;首次确认框 → `Unknown`(不按任何键);
+/// 抓屏失败 → `Unknown`。
+pub fn observe_idle_state(probe: &impl PaneProbe, timing: GateTiming) -> PaneState {
     let Ok(pane) = probe.capture() else {
-        return false;
+        return PaneState::Unknown;
     };
     match classify_pane(&pane) {
-        PaneState::InputReady => true,
-        PaneState::Draft => {
-            first_run_dialog(&pane).is_none()
-                && (prompt_is_claude_drawn(probe)
-                    || input_buffer_is_proven_empty(probe, &pane, timing.cursor_redraw))
+        PaneState::Draft if first_run_dialog(&pane).is_some() => PaneState::Unknown,
+        PaneState::Draft
+            if prompt_is_claude_drawn(probe)
+                || input_buffer_is_proven_empty(probe, &pane, timing.cursor_redraw) =>
+        {
+            PaneState::InputReady
         }
-        _ => false,
+        state => state,
     }
 }
 
@@ -713,6 +721,44 @@ mod tests {
         }
     }
 
+    /// 证明不了空输入框时带回那一屏判成的状态,流中断卡的「继续」据它回执拒因;
+    /// 暗色建议句在有人 attach 时也判空输入框。
+    #[test]
+    fn observe_idle_state_reports_what_the_screen_was() {
+        for (pane, want) in [
+            (RUNNING, PaneState::Running),
+            (
+                PANEL,
+                PaneState::Modal(summon_core::pane_input::ModalKind::Panel),
+            ),
+            (
+                MENU,
+                PaneState::Modal(summon_core::pane_input::ModalKind::Menu),
+            ),
+            (DRAFT, PaneState::Draft),
+            (IDLE, PaneState::InputReady),
+            ("", PaneState::Unknown),
+        ] {
+            let p = FakeProbe::new(&[pane, pane]);
+            assert_eq!(observe_idle_state(&p, fast()), want, "{pane:?}");
+            assert_eq!(p.escapes(), 0, "{pane:?}");
+        }
+        assert_eq!(
+            observe_idle_state(&FakeProbe::failing(), fast()),
+            PaneState::Unknown
+        );
+        let attached = PaneCursor {
+            x: 2,
+            y: 2,
+            visible: true,
+            attached_clients: 1,
+        };
+        let drawn =
+            FakeProbe::with_cursors(&[PLACEHOLDER], &[attached]).with_styled(PLACEHOLDER_STYLED);
+        assert_eq!(observe_idle_state(&drawn, fast()), PaneState::InputReady);
+        assert_eq!(drawn.ends(), 0);
+    }
+
     /// 抓屏失败与死会话的 `Ok("")` 都证明不了输入态,一律 false —— 方向与 `prove_injectable`
     /// 的 fail-closed 相同,代价只是接管多等一拍。
     #[test]
@@ -851,7 +897,7 @@ Current week (all models)\n   ███████████▌  23% used\n  
                     assert_eq!(p.homes(), 0);
                 }
                 let observed = FakeProbe::with_cursors(&[screen], &[cursor]);
-                assert!(!observe_idle_prompt(&observed, fast()));
+                assert_eq!(observe_idle_state(&observed, fast()), PaneState::Unknown);
                 assert_eq!(observed.ends(), 0);
             }
         }

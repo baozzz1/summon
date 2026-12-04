@@ -958,13 +958,29 @@ pub(super) fn handle_tui_inject(
                 .get(summon_core::feishu::STREAM_ERROR_RETRY_FLAG)
                 .and_then(serde_json::Value::as_bool)
                 == Some(true);
-            if !after_stream_error
-                || !crate::session::input_gate::observe_idle_prompt(
-                    &tmux,
-                    crate::session::input_gate::GateTiming::default(),
-                )
-            {
+            if !after_stream_error {
                 log(&summon_i18n::format!("r3350e76a1a", agent.name));
+                return;
+            }
+            // 流中断卡是静态卡,没有心跳替它抹掉按钮:证明不了空输入框时必须回执拒因,否则这一下
+            // 在用户那边就是「点了没反应」。卡片不定格,会话回到空输入框后还能再点。
+            let state = crate::session::input_gate::observe_idle_state(
+                &tmux,
+                crate::session::input_gate::GateTiming::default(),
+            );
+            if state != summon_core::pane_input::PaneState::InputReady {
+                let shape = pane_shape_for_log(&tmux.capture_visible().unwrap_or_default());
+                let attached = tmux
+                    .pane_cursor()
+                    .map_or_else(|_| "?".to_string(), |c| c.attached_clients.to_string());
+                log(&summon_i18n::format!("r5771d6022b", agent.name));
+                let chat_type = card_chat_type(chats, chat_id);
+                let receipt = stream_resume_refused_receipt(state);
+                if let Err(e) =
+                    send_markdown_archived(fc, &agent.state_dir(), &chat_type, chat_id, &receipt)
+                {
+                    log(&summon_i18n::format!("r9c1e5b7a3d", agent.name));
+                }
                 return;
             }
             resume_idle = true;
@@ -1117,6 +1133,31 @@ pub(super) fn handle_tui_inject(
             );
         }
     }
+}
+
+/// 流中断卡上的「继续」没有发出去时给用户的回执:说清没发、为什么、什么时候可以再点。
+fn stream_resume_refused_receipt(state: summon_core::pane_input::PaneState) -> String {
+    let reason = summon_core::pane_input::refusal_reason(state);
+    summon_i18n::format!("r2fb4dcdd4c")
+}
+
+/// 拒绝注入时留进 daemon 日志的屏底形状:最后几行非空行各记「首字符、有没有省略号、字符数」。
+/// 拒因事后能对着真机那一屏核对(spinner 行、输入行、托盘行各自长什么样),又不把屏上的
+/// 正文(可能有凭据)写进日志。
+fn pane_shape_for_log(pane: &str) -> String {
+    const LINES: usize = 8;
+    let plain = summon_core::scrubber::strip_ansi(pane);
+    let shapes: Vec<String> = plain
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let head = l.chars().next().unwrap_or(' ');
+            let ellipsis = if l.contains('…') { "…" } else { "" };
+            format!("{head}{ellipsis}/{}", l.chars().count())
+        })
+        .collect();
+    shapes[shapes.len().saturating_sub(LINES)..].join(" | ")
 }
 
 /// 简单注入成功后写回原卡的确认行，按实际送出的按键写：「继续」按钮在流中断卡上只送「继续」，
@@ -5807,6 +5848,39 @@ mod model_candidates_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stream_resume_refusal_says_not_sent_and_why() {
+        use summon_core::pane_input::PaneState;
+        let running = super::stream_resume_refused_receipt(PaneState::Running);
+        assert!(running.contains("没有发送"), "{running}");
+        assert!(
+            running.contains(summon_core::pane_input::refusal_reason(PaneState::Running)),
+            "{running}"
+        );
+        assert_ne!(
+            running,
+            super::stream_resume_refused_receipt(PaneState::Draft),
+            "不同拒因要回不同的原因"
+        );
+    }
+
+    #[test]
+    fn pane_shape_for_log_keeps_line_shapes_but_no_text() {
+        let pane = (1..=20)
+            .map(|i| format!("\u{1b}[2mline {i}\u{1b}[0m"))
+            .chain(["✽ Composing… (3s)".to_string(), "❯".to_string()])
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let shape = super::pane_shape_for_log(&pane);
+        assert_eq!(shape.split(" | ").count(), 8, "{shape}");
+        assert!(shape.starts_with("l/7 | "), "{shape}");
+        assert!(shape.ends_with("✽…/17 | ❯/1"), "{shape}");
+        assert!(
+            !shape.contains("line") && !shape.contains("Composing"),
+            "{shape}"
+        );
+    }
+
     #[test]
     fn injection_receipt_names_the_keys_actually_sent() {
         let resume = super::injection_receipt("retry_now", true);

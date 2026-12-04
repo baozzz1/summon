@@ -508,7 +508,13 @@ fn has_panel_tabs(lines: &[&str]) -> bool {
 /// fail-closed 的用户回执:**必须**说清「本条没有执行」和「怎么办」。绝不静默丢、绝不谎报成功;
 /// 被拒消息不自动重试 —— 用户重发是唯一重试途径,重发仍过同一道闸。
 pub fn refusal_notice(state: PaneState) -> String {
-    let body = match state {
+    let body = refusal_reason(state);
+    summon_i18n::format!("r7c6c2ca1d5")
+}
+
+/// 拒因本身(一句话,不带「怎么办」),供各回执按自己的处境补后半句。
+pub fn refusal_reason(state: PaneState) -> &'static str {
+    match state {
         PaneState::Modal(ModalKind::Panel) => {
             summon_i18n::text!("r9411ba9313")
         }
@@ -522,8 +528,7 @@ pub fn refusal_notice(state: PaneState) -> String {
         PaneState::InputReady | PaneState::Unknown => {
             summon_i18n::text!("r02f13193e9")
         }
-    };
-    summon_i18n::format!("r7c6c2ca1d5")
+    }
 }
 
 /// Esc 自愈失败后的回执:必须写清「已经试过一次」,否则用户会以为我们什么都没做。
