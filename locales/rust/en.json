@@ -7091,6 +7091,7 @@
   "r2bba6f03f8": "The transcript does not record this session's working directory, so there is no directory to resume it in: Claude only finds the conversation in its original directory",
   "rc71309bbf2": "recall staging confirmed trust but failed to record it; the next screen read may press again attempt={}: {error:#}",
   "r5771d6022b": "[{}] Continue after stream error not sent: session classified as {state:?}, attached clients {attached} → chat={chat_id} screen tail shape: {shape}",
-  "r2fb4dcdd4c": "\"Continue\" was not sent: {reason}. Tap it again once the session is back at an empty prompt, or send \"Continue\" in the chat.",
-  "r9c1e5b7a3d": "[{}] Failed to send the refusal receipt for continue after stream error chat={chat_id}: {e:#}"
+  "r2fb4dcdd4c": "\"Continue\" was not sent: {reason}. Tap it again after this turn finishes, or send \"Continue\" in the chat to queue it after this turn.",
+  "r9c1e5b7a3d": "[{}] Failed to send the refusal receipt for continue after stream error chat={chat_id}: {e:#}",
+  "rb8af700f9b": "\"Continue\" was not sent: {reason}. Sort it out with `summon agents attach`, then tap it again."
 }

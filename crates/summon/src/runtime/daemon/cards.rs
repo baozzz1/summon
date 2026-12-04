@@ -1135,19 +1135,24 @@ pub(super) fn handle_tui_inject(
 }
 
 /// 流中断卡上的「继续」能不能注入:只有被证明是空输入框才注入(`None`);否则不按任何键,
-/// 返回给用户的回执 —— 说清没发、为什么,以及判定误判时的出路(直接在群里发「继续」走正常
-/// 消息队列,不依赖这道判定)。
+/// 返回给用户的回执,说清没发、为什么、接下来怎么办。
+///
+/// 判成在跑时,群里发一条「继续」是可用的出路:普通消息的注入闸(`InjectGate::PromptQueue`)
+/// 接受在跑的会话,把它排进 claude 自己的队列。草稿、菜单、认不出的屏普通消息同样会被拒,
+/// 那几种只能 attach 进去处理。
 fn stream_resume_refusal(state: summon_core::pane_input::PaneState) -> Option<String> {
-    if state == summon_core::pane_input::PaneState::InputReady {
-        return None;
-    }
+    use summon_core::pane_input::PaneState;
     let reason = summon_core::pane_input::refusal_reason(state);
-    Some(summon_i18n::format!("r2fb4dcdd4c"))
+    match state {
+        PaneState::InputReady => None,
+        PaneState::Running => Some(summon_i18n::format!("r2fb4dcdd4c")),
+        _ => Some(summon_i18n::format!("rb8af700f9b")),
+    }
 }
 
 /// 拒绝注入时留进 daemon 日志的屏底形状:最后几行非空行各记「首字符、有没有省略号、字符数」。
-/// 拒因事后能对着真机那一屏核对(spinner 行、输入行、托盘行各自长什么样),又不把屏上的
-/// 正文(可能有凭据)写进日志。
+/// 拒因事后能对着真机那一屏核对(spinner 行、输入行、托盘行各自长什么样);每行只留首字符,
+/// 不把整行正文(可能有凭据)写进日志。
 fn pane_shape_for_log(pane: &str) -> String {
     const LINES: usize = 8;
     let plain = summon_core::scrubber::strip_ansi(pane);
@@ -5865,7 +5870,15 @@ mod tests {
         ] {
             let receipt = super::stream_resume_refusal(state).expect("非空输入框一律拒绝并回执");
             assert!(receipt.contains("没有发送"), "{receipt}");
-            assert!(receipt.contains("在群里发"), "误判时要有出路:{receipt}");
+            // 只有在跑时普通消息能过注入闸,别的状态给这条出路是空头承诺。
+            assert_eq!(
+                receipt.contains("在群里发"),
+                summon_core::pane_input::gate_accepts(
+                    summon_core::pane_input::InjectGate::PromptQueue,
+                    state
+                ),
+                "{receipt}"
+            );
             assert!(
                 receipt.contains(summon_core::pane_input::refusal_reason(state)),
                 "{receipt}"
@@ -5892,7 +5905,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_shape_for_log_keeps_line_shapes_but_no_text() {
+    fn pane_shape_for_log_keeps_only_head_char_ellipsis_and_length() {
         let pane = (1..=20)
             .map(|i| format!("\u{1b}[2mline {i}\u{1b}[0m"))
             .chain(["✽ Composing… (3s)".to_string(), "❯".to_string()])
