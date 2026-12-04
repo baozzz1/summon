@@ -7089,5 +7089,9 @@
   "r1100a17041": "Cannot read the Claude settings {settings} (read error or invalid JSON), so the hooks recovery needs cannot be checked. Fix that file, then run `summon bridge install-hooks`",
   "rdf106788da": "In the Claude settings {settings}, summon bridge's SessionStart hook points to a program that no longer exists or is not executable, so recovery can never confirm the session resumed. Run `summon bridge install-hooks` again so it points to the current summon",
   "r2bba6f03f8": "The transcript does not record this session's working directory, so there is no directory to resume it in: Claude only finds the conversation in its original directory",
-  "rc71309bbf2": "recall staging confirmed trust but failed to record it; the next screen read may press again attempt={}: {error:#}"
+  "rc71309bbf2": "recall staging confirmed trust but failed to record it; the next screen read may press again attempt={}: {error:#}",
+  "r5771d6022b": "[{}] Continue after stream error not sent: session classified as {state:?}, attached clients {attached} → chat={chat_id} screen tail shape: {shape}",
+  "r2fb4dcdd4c": "\"Continue\" was not sent: {reason}. Tap it again after this turn finishes, or send \"Continue\" in the chat to queue it after this turn.",
+  "r9c1e5b7a3d": "[{}] Failed to send the refusal receipt for continue after stream error chat={chat_id}: {e:#}",
+  "rb8af700f9b": "\"Continue\" was not sent: {reason}. Sort it out with `summon agents attach`, then tap it again."
 }

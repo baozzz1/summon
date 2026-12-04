@@ -958,13 +958,28 @@ pub(super) fn handle_tui_inject(
                 .get(summon_core::feishu::STREAM_ERROR_RETRY_FLAG)
                 .and_then(serde_json::Value::as_bool)
                 == Some(true);
-            if !after_stream_error
-                || !crate::session::input_gate::observe_idle_prompt(
-                    &tmux,
-                    crate::session::input_gate::GateTiming::default(),
-                )
-            {
+            if !after_stream_error {
                 log(&summon_i18n::format!("r3350e76a1a", agent.name));
+                return;
+            }
+            // 流中断卡是静态卡,没有心跳替它抹掉按钮:证明不了空输入框时必须回执拒因,否则这一下
+            // 在用户那边就是「点了没反应」。卡片不定格,会话回到空输入框后还能再点。
+            let (state, frame) = crate::session::input_gate::observe_idle_frame(
+                &tmux,
+                crate::session::input_gate::GateTiming::default(),
+            );
+            if let Some(receipt) = stream_resume_refusal(state) {
+                let shape = pane_shape_for_log(&frame);
+                let attached = tmux
+                    .pane_cursor()
+                    .map_or_else(|_| "?".to_string(), |c| c.attached_clients.to_string());
+                log(&summon_i18n::format!("r5771d6022b", agent.name));
+                let chat_type = card_chat_type(chats, chat_id);
+                if let Err(e) =
+                    send_markdown_archived(fc, &agent.state_dir(), &chat_type, chat_id, &receipt)
+                {
+                    log(&summon_i18n::format!("r9c1e5b7a3d", agent.name));
+                }
                 return;
             }
             resume_idle = true;
@@ -1117,6 +1132,55 @@ pub(super) fn handle_tui_inject(
             );
         }
     }
+}
+
+/// 流中断卡上的「继续」能不能注入:只有被证明是空输入框才注入(`None`);否则不按任何键,
+/// 返回给用户的回执,说清没发、为什么、接下来怎么办。
+///
+/// 判成在跑时,群里发一条「继续」是可用的出路:普通消息的注入闸(`InjectGate::PromptQueue`)
+/// 接受在跑的会话,把它排进 claude 自己的队列。草稿、菜单、认不出的屏普通消息同样会被拒,
+/// 那几种只能 attach 进去处理。
+fn stream_resume_refusal(state: summon_core::pane_input::PaneState) -> Option<String> {
+    use summon_core::pane_input::PaneState;
+    let reason = summon_core::pane_input::refusal_reason(state);
+    match state {
+        PaneState::InputReady => None,
+        PaneState::Running => Some(summon_i18n::format!("r2fb4dcdd4c")),
+        _ => Some(summon_i18n::format!("rb8af700f9b")),
+    }
+}
+
+/// 拒绝注入时留进 daemon 日志的屏底形状:最后几行非空行各记「行首标记、有没有省略号、字符数」。
+/// 拒因事后能对着真机那一屏核对(spinner 行、输入行、托盘行各自长什么样)。行首只在是 TUI 自己
+/// 画的标记(见 [`is_tui_marker`])时原样记,其余一律记成 `_`:正文可能是凭据,
+/// 连首字符也不进日志。
+fn pane_shape_for_log(pane: &str) -> String {
+    const LINES: usize = 8;
+    let plain = summon_core::scrubber::strip_ansi(pane);
+    let shapes: Vec<String> = plain
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let head = l
+                .chars()
+                .next()
+                .filter(|&c| is_tui_marker(c))
+                .unwrap_or('_');
+            let ellipsis = if l.contains('…') { "…" } else { "" };
+            format!("{head}{ellipsis}/{}", l.chars().count())
+        })
+        .collect();
+    shapes[shapes.len().saturating_sub(LINES)..].join(" | ")
+}
+
+/// Claude TUI 画在行首的标记:spinner 字形、输入提示符、助手与工具输出标记、模式提示、框线与方块。
+fn is_tui_marker(c: char) -> bool {
+    matches!(
+        c,
+        '❯' | '⏺' | '⎿' | '⏵' | '·' | '✢' | '✳' | '∗' | '✻' | '✽' | '✶' | '▰' | '▱'
+    ) || ('\u{2500}'..='\u{259f}').contains(&c)
+        || ('\u{2800}'..='\u{28ff}').contains(&c)
 }
 
 /// 简单注入成功后写回原卡的确认行，按实际送出的按键写：「继续」按钮在流中断卡上只送「继续」，
@@ -5807,6 +5871,73 @@ mod model_candidates_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stream_resume_refusal_says_not_sent_and_why() {
+        use summon_core::pane_input::{ModalKind, PaneState};
+        assert_eq!(super::stream_resume_refusal(PaneState::InputReady), None);
+        for state in [
+            PaneState::Running,
+            PaneState::Draft,
+            PaneState::Unknown,
+            PaneState::Modal(ModalKind::Menu),
+            PaneState::Modal(ModalKind::Panel),
+        ] {
+            let receipt = super::stream_resume_refusal(state).expect("非空输入框一律拒绝并回执");
+            assert!(receipt.contains("没有发送"), "{receipt}");
+            // 只有在跑时普通消息能过注入闸,别的状态给这条出路是空头承诺。
+            assert_eq!(
+                receipt.contains("在群里发"),
+                summon_core::pane_input::gate_accepts(
+                    summon_core::pane_input::InjectGate::PromptQueue,
+                    state
+                ),
+                "{receipt}"
+            );
+            assert!(
+                receipt.contains(summon_core::pane_input::refusal_reason(state)),
+                "{receipt}"
+            );
+        }
+    }
+
+    /// 接线守卫:流中断卡的「继续」被拒时,回执确实发出去并在注入之前 return。
+    #[test]
+    fn stream_resume_refusal_is_sent_before_any_injection() {
+        let src = include_str!("cards.rs");
+        let start = src
+            .find("if let Some(receipt) = stream_resume_refusal(state)")
+            .expect("拒绝分支要经 stream_resume_refusal 判定");
+        let branch = &src[start..start + src[start..].find("resume_idle = true;").unwrap()];
+        let send = branch
+            .find("send_markdown_archived(fc, &agent.state_dir(), &chat_type, chat_id, &receipt)")
+            .expect("拒绝分支要把回执发到群里");
+        assert!(
+            branch[send..].contains("return;"),
+            "回执之后必须 return,不能继续注入"
+        );
+        assert!(!branch.contains("send_line"), "拒绝分支不能发任何键");
+    }
+
+    #[test]
+    fn pane_shape_for_log_keeps_tui_markers_and_hides_text() {
+        let pane = (1..=20)
+            .map(|i| format!("\u{1b}[2mline {i}\u{1b}[0m"))
+            .chain(["-----BEGIN", "+abc/def", "✽ Composing… (3s)", "─────", "❯"].map(String::from))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let shape = super::pane_shape_for_log(&pane);
+        assert_eq!(shape.split(" | ").count(), 8, "{shape}");
+        assert!(shape.starts_with("_/7 | "), "{shape}");
+        assert!(
+            shape.ends_with("_/10 | _/8 | ✽…/17 | ─/5 | ❯/1"),
+            "正文行(含标点开头)只记 `_`,TUI 标记原样记:{shape}"
+        );
+        assert!(
+            !shape.contains("line") && !shape.contains("Composing"),
+            "{shape}"
+        );
+    }
+
     #[test]
     fn injection_receipt_names_the_keys_actually_sent() {
         let resume = super::injection_receipt("retry_now", true);

@@ -80,10 +80,13 @@ and graceful restart reattachments do not send generic failure cards. After a ha
 crash, use recovery card choices; inspect daemon status and logs.
 Claude API errors reach the chat whether they land before or after the turn ends: a stream
 interruption (`API Error: The response stopped arriving…` and similar) sends the stream
-interruption card with a Continue button and keeps the partial reply already sent; other
-errors send a failure notice with the original text. Errors that appear after the turn has
-ended are sent by the session mirror (`messaging.session_mirror`); with the mirror off, only
-errors read during the turn are sent.
+interruption card with a Continue button and keeps the partial reply already sent. If the
+session is not at an empty prompt when Continue is tapped, nothing is sent and the chat gets
+a reply saying why: while a turn is still running, tap it again afterwards or send "Continue"
+in the chat to queue it; on a menu, a panel, unsent text, or an unrecognized screen, sort
+it out with `summon agents attach` first. Other errors send a failure notice with the original text.
+Errors that appear after the turn has ended are sent by the session mirror
+(`messaging.session_mirror`); with the mirror off, only errors read during the turn are sent.
 A subagent's API error sends a separate "Subagent hit an API error" notice naming the subagent,
 the error category, and the original text. It does not end the main agent's turn and has no
 Continue button. It is sent during the turn, after the turn ends, and for turns started from the
