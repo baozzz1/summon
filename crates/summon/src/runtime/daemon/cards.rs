@@ -1150,9 +1150,9 @@ fn stream_resume_refusal(state: summon_core::pane_input::PaneState) -> Option<St
     }
 }
 
-/// 拒绝注入时留进 daemon 日志的屏底形状:最后几行非空行各记「首字符、有没有省略号、字符数」。
-/// 拒因事后能对着真机那一屏核对(spinner 行、输入行、托盘行各自长什么样);每行只留首字符,
-/// 不把整行正文(可能有凭据)写进日志。
+/// 拒绝注入时留进 daemon 日志的屏底形状:最后几行非空行各记「首个符号、有没有省略号、字符数」。
+/// 拒因事后能对着真机那一屏核对(spinner 行、输入行、托盘行各自长什么样);首字符是字母数字时
+/// 记成 `_`,正文(可能有凭据)一个字也不进日志。
 fn pane_shape_for_log(pane: &str) -> String {
     const LINES: usize = 8;
     let plain = summon_core::scrubber::strip_ansi(pane);
@@ -1161,7 +1161,12 @@ fn pane_shape_for_log(pane: &str) -> String {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(|l| {
-            let head = l.chars().next().unwrap_or(' ');
+            // 只留 TUI 自己画的符号(spinner、`❯`、框线、`⏺`);字母数字可能是正文或凭据的开头。
+            let head = l
+                .chars()
+                .next()
+                .filter(|c| !c.is_alphanumeric())
+                .unwrap_or('_');
             let ellipsis = if l.contains('…') { "…" } else { "" };
             format!("{head}{ellipsis}/{}", l.chars().count())
         })
@@ -5913,7 +5918,7 @@ mod tests {
             .join("\n\n");
         let shape = super::pane_shape_for_log(&pane);
         assert_eq!(shape.split(" | ").count(), 8, "{shape}");
-        assert!(shape.starts_with("l/7 | "), "{shape}");
+        assert!(shape.starts_with("_/7 | "), "{shape}");
         assert!(shape.ends_with("✽…/17 | ❯/1"), "{shape}");
         assert!(
             !shape.contains("line") && !shape.contains("Composing"),
