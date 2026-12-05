@@ -1501,9 +1501,16 @@ fn compact_after_handoff(
     let outcome = match sess.driver().compact_spec(agent.capture_mode()) {
         CompactSpec::Tmux { command } => compact_measured(agent, sess, command).map_err(|error| {
             log(&summon_i18n::format!("r5f6edf5719", agent.name));
-            match crate::session::input_gate::refusal_notice_of(&error) {
-                Some(notice) => summon_i18n::format!("r2ae6174eb5"),
-                None => summon_i18n::text!("r4c35143677").to_string(),
+            match (
+                crate::session::input_gate::refusal_notice_of(&error),
+                compaction_failure_of(&error),
+            ) {
+                (Some(notice), _) => summon_i18n::format!("r2ae6174eb5"),
+                (None, Some(failure)) => {
+                    let reason = compaction_reason(failure);
+                    summon_i18n::format!("r94a07ce5d1")
+                }
+                (None, None) => summon_i18n::text!("r4c35143677").to_string(),
             }
         }),
         CompactSpec::Unsupported => Err(summon_i18n::text!("re06958ec55").to_string()),
@@ -1528,9 +1535,13 @@ fn compact_after_handoff(
     }
 }
 
-/// summon 发起的压缩都走这里:注入前登记在途、记下转录长度,压完读压缩结果(没读到压缩边界为
-/// `None`)并认领那条边界 —— claude 的 PostCompact hook 也会报这次压缩,见 `compact_ledger`。
-/// 调用方先给出自己的结果反馈,再用 [`send_context_usage_card`] 推长度卡。
+/// summon 发起的压缩都走这里:注入前登记在途、记下转录长度,压完读压缩结果并认领那条边界 ——
+/// claude 的 PostCompact hook 也会报这次压缩,见 `compact_ledger`。调用方先给出自己的结果反馈,
+/// 再用 [`send_context_usage_card`] 推长度卡。
+///
+/// 三种出口分开:claude 报了压缩失败 → [`CompactionFailed`](调用方据此说「没压成」);压成了 →
+/// `Ok(Some)`(边界行缺摘要体量时 `Ok(None)`);等满了既没有边界也没有失败记录 → `Ok(None)`。
+/// 失败那一支从前是和「量不到」混在一起走 `Ok(None)` 的,等于把一次没发生的压缩报成成功。
 fn compact_measured(
     agent: &Agent,
     sess: &Session,
@@ -1539,16 +1550,42 @@ fn compact_measured(
     let _compacting = super::compact_ledger::begin_summon_compaction(&sess.tmux.session);
     let probe = CompactProbe::before(agent, sess);
     sess.compact_and_wait(command)?;
-    let Some((probe, (compacted, boundary_end))) = probe
-        .as_ref()
-        .and_then(|probe| probe.compacted().map(|measured| (probe, measured)))
-    else {
+    let Some(probe) = probe else {
         return Ok(None);
     };
-    if !super::compact_ledger::claim(&probe.transcript, boundary_end) {
-        log(&summon_i18n::format!("rdc2c0569d2", agent.name));
+    match probe.seen() {
+        CompactSeen::Failed(reason) => Err(CompactionFailed(reason).into()),
+        CompactSeen::Unknown => Ok(None),
+        CompactSeen::Done(compacted, boundary_end) => {
+            if !super::compact_ledger::claim(&probe.transcript, boundary_end) {
+                log(&summon_i18n::format!("rdc2c0569d2", agent.name));
+            }
+            Ok(compacted)
+        }
     }
-    Ok(compacted)
+}
+
+/// claude 自己报的「这次压缩失败了」。和「被闸拒」「等待超时」分开:命令确实发出去了、claude 也
+/// 确实压缩失败了,上下文一字未动,所以回执要说「没压成」,而不是「可能没压成」。
+#[derive(Debug, thiserror::Error)]
+#[error("{}", summon_i18n::format!("r7c41e0ab93", .0))]
+struct CompactionFailed(String);
+
+/// 从错误链里认出 claude 报的压缩失败,取它写在转录里的原因(claude 没写原因时是空串)。
+fn compaction_failure_of(err: &anyhow::Error) -> Option<&str> {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<CompactionFailed>())
+        .map(|failed| failed.0.as_str())
+}
+
+/// 压缩失败回执里的原因。claude 没把原因写进转录时给一句占位 —— 回执不能落成「没压成:」。
+fn compaction_reason(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        summon_i18n::text!("rb63d2914f7").to_string()
+    } else {
+        reason.to_string()
+    }
 }
 
 /// 压缩完成后的上下文长度卡。附加信息:发不出去只记日志,不影响已经压完的会话。
@@ -1691,6 +1728,17 @@ fn compacted_context(
     }
 }
 
+/// 一次压缩在转录里留下的结果。
+#[derive(Debug, PartialEq, Eq)]
+enum CompactSeen {
+    /// 压缩边界已落盘:压缩后的上下文(边界行缺摘要体量时为 `None`)与边界行在转录里的结束位置。
+    Done(Option<summon_core::context_budget::CompactedContext>, u64),
+    /// claude 报了这次压缩失败,原因取自转录(claude 没写原因时是空串)。
+    Failed(String),
+    /// 等满了,既没有边界也没有失败记录。
+    Unknown,
+}
+
 /// 压缩开始前记下转录长度,压完从那里往后找压缩边界读摘要体量;基础占用取转录开头第一轮请求。
 struct CompactProbe {
     transcript: std::path::PathBuf,
@@ -1710,9 +1758,12 @@ impl CompactProbe {
         })
     }
 
-    /// 边界行在压缩完成时落盘,与输入框回到空闲几乎同时;没读到就再等一会儿。返回压缩后的上下文
-    /// (边界行缺摘要体量时为 `None`)与边界行在转录里的结束位置。
-    fn compacted(&self) -> Option<(Option<summon_core::context_budget::CompactedContext>, u64)> {
+    /// 边界行在压缩完成时落盘,与输入框回到空闲几乎同时;没读到就再等一会儿。压缩失败时一条边界
+    /// 都不落,claude 另写一条带 `commandOutcome.kind = "failed"` 的命令记录 —— 认出它就不必再等
+    /// 满这十次,也不会把一次没发生的压缩当成「压成了只是量不到」。
+    ///
+    /// 边界先看:万一两者都在(claude 先压成、这段里又有一条别的压缩失败),以压成为准。
+    fn seen(&self) -> CompactSeen {
         for attempt in 0..10 {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_millis(500));
@@ -1724,10 +1775,13 @@ impl CompactProbe {
                 let compacted = boundary.post_tokens.map(|summary_tokens| {
                     compacted_context(&self.transcript, summary_tokens, self.window)
                 });
-                return Some((compacted, start + boundary.end as u64));
+                return CompactSeen::Done(compacted, start + boundary.end as u64);
+            }
+            if let Some(reason) = summon_core::claude_log::compaction_failure(&appended) {
+                return CompactSeen::Failed(reason);
             }
         }
-        None
+        CompactSeen::Unknown
     }
 }
 
@@ -3666,11 +3720,19 @@ pub(super) fn handle_compact(
                     close_context_warn_unfinished(
                         agent, fc, chat_type, chat_id, message_id, origin,
                     );
-                    // 被闸拒 ≠ 等待超时:前者一个键都没发出去,说成「可能未正常完成」就是谎报
-                    // 一次不存在的执行。两种收尾语义必须分开外显。
-                    let text = match crate::session::input_gate::refusal_notice_of(&e) {
-                        Some(notice) => summon_i18n::format!("rd2e3cb62b9"),
-                        None => {
+                    // 被闸拒 ≠ claude 报的压缩失败 ≠ 等待超时:第一种一个键都没发出去,第二种
+                    // 命令跑了、claude 明说没压成,第三种只是我们没等到结果。说成「可能未正常
+                    // 完成」就是谎报一次不存在的执行;说成「可能没压成」则把确凿的失败说含糊。
+                    let text = match (
+                        crate::session::input_gate::refusal_notice_of(&e),
+                        compaction_failure_of(&e),
+                    ) {
+                        (Some(notice), _) => summon_i18n::format!("rd2e3cb62b9"),
+                        (None, Some(failure)) => {
+                            let reason = compaction_reason(failure);
+                            summon_i18n::format!("r2fd58b61ce")
+                        }
+                        (None, None) => {
                             summon_i18n::format!("r6fd9c1a242")
                         }
                     };
@@ -24868,17 +24930,91 @@ runtime:
             window: Some(1_000_000),
         };
         assert_eq!(
-            probe.compacted(),
-            Some((
+            probe.seen(),
+            CompactSeen::Done(
                 Some(summon_core::context_budget::CompactedContext {
                     summary_tokens: 20_854,
                     base_tokens: Some(58_000),
                     window_tokens: Some(1_000_000),
                 }),
                 offset + boundary(20_854).len() as u64,
-            )),
+            ),
             "基础占用取转录开头第一轮请求;边界位置是它在转录里的结束处"
         );
+    }
+
+    /// claude 报了压缩失败:没有边界可量,但失败这件事是确凿的,不能和「量不到」混成一个出口。
+    #[test]
+    fn the_compact_probe_reports_a_failure_claude_recorded_instead_of_waiting_it_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let transcript = tmp.path().join("sid.jsonl");
+        std::fs::write(
+            &transcript,
+            "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":58000}}}\n",
+        )
+        .unwrap();
+        let offset = std::fs::metadata(&transcript).unwrap().len();
+        let probe = CompactProbe {
+            transcript: transcript.clone(),
+            offset,
+            window: Some(1_000_000),
+        };
+        let reason = "Error during compaction: summarization produced empty response";
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            format!(
+                "{{\"type\":\"system\",\"subtype\":\"local_command\",\"content\":\"<local-command-stderr>{reason}</local-command-stderr>\",\"commandRun\":{{\"command\":\"compact\",\"args\":\"\"}},\"commandOutcome\":{{\"kind\":\"failed\"}}}}\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(probe.seen(), CompactSeen::Failed(reason.to_string()));
+    }
+
+    /// 压缩失败的回执走自己的文案:被闸拒、claude 报的失败、等待超时三种说法互不顶替。
+    #[test]
+    fn a_compaction_failure_gets_its_own_receipt_text() {
+        let failed: anyhow::Error = CompactionFailed(
+            "Error during compaction: summarization produced empty response".into(),
+        )
+        .into();
+        assert_eq!(
+            compaction_failure_of(&failed),
+            Some("Error during compaction: summarization produced empty response")
+        );
+        assert_eq!(compaction_failure_of(&anyhow::anyhow!("别的错")), None);
+        assert_eq!(
+            crate::session::input_gate::refusal_notice_of(&failed),
+            None,
+            "压缩失败不是被闸拒"
+        );
+        // claude 没写原因时回执给占位,不落成「没压成:」。
+        assert_eq!(
+            compaction_reason(
+                compaction_failure_of(&CompactionFailed(String::new()).into()).unwrap()
+            ),
+            summon_i18n::text!("rb63d2914f7")
+        );
+    }
+
+    /// 两个调用方都要把 claude 报的压缩失败单独外显,别退回通用文案。
+    #[test]
+    fn both_compaction_callers_tell_a_recorded_failure_apart() {
+        let src = include_str!("chat_thread.rs").to_string();
+        let body_of = |head: &str| {
+            let start = src.find(head).unwrap();
+            src[start..start + src[start..].find("\n}\n").unwrap()].to_string()
+        };
+        for caller in ["pub(super) fn handle_compact(", "fn compact_after_handoff("] {
+            assert!(
+                body_of(caller).contains("compaction_failure_of("),
+                "{caller}"
+            );
+        }
     }
 
     /// hook 报来的压缩只认新鲜、没报过的边界;summon 发起的压缩在途时让给发起方。
