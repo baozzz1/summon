@@ -1539,9 +1539,9 @@ fn compact_after_handoff(
 /// claude 的 PostCompact hook 也会报这次压缩,见 `compact_ledger`。调用方先给出自己的结果反馈,
 /// 再用 [`send_context_usage_card`] 推长度卡。
 ///
-/// 三种出口分开:claude 报了压缩失败 → [`CompactionFailed`](调用方据此说「没压成」);压成了 →
-/// `Ok(Some)`(边界行缺摘要体量时 `Ok(None)`);等满了既没有边界也没有失败记录 → `Ok(None)`。
-/// 失败那一支从前是和「量不到」混在一起走 `Ok(None)` 的,等于把一次没发生的压缩报成成功。
+/// 三种出口分开:压成了 → `Ok`(边界行缺摘要体量时 `Ok(None)`);claude 报了压缩失败 →
+/// [`CompactionFailed`];等满了既没有边界也没有失败记录 → 普通错误,与「等待超时」同一出口。
+/// 只有读到边界才是 `Ok`。
 fn compact_measured(
     agent: &Agent,
     sess: &Session,
@@ -1555,7 +1555,7 @@ fn compact_measured(
     };
     match probe.seen() {
         CompactSeen::Failed(reason) => Err(CompactionFailed(reason).into()),
-        CompactSeen::Unknown => Ok(None),
+        CompactSeen::Unknown => Err(anyhow::anyhow!(summon_i18n::text!("r5a8e13c7f0"))),
         CompactSeen::Done(compacted, boundary_end) => {
             if !super::compact_ledger::claim(&probe.transcript, boundary_end) {
                 log(&summon_i18n::format!("rdc2c0569d2", agent.name));
@@ -1565,8 +1565,8 @@ fn compact_measured(
     }
 }
 
-/// claude 自己报的「这次压缩失败了」。和「被闸拒」「等待超时」分开:命令确实发出去了、claude 也
-/// 确实压缩失败了,上下文一字未动,所以回执要说「没压成」,而不是「可能没压成」。
+/// claude 自己报的「这次压缩失败了」。和「被闸拒」「等待超时」分开:命令发出去了,claude 也明说
+/// 没压成,所以回执说的是「没压成」而不是「可能没压成」。
 #[derive(Debug, thiserror::Error)]
 #[error("{}", summon_i18n::format!("r7c41e0ab93", .0))]
 struct CompactionFailed(String);
@@ -1578,7 +1578,7 @@ fn compaction_failure_of(err: &anyhow::Error) -> Option<&str> {
         .map(|failed| failed.0.as_str())
 }
 
-/// 压缩失败回执里的原因。claude 没把原因写进转录时给一句占位 —— 回执不能落成「没压成:」。
+/// 压缩失败回执里的原因。claude 没把原因写进转录时给一句占位。
 fn compaction_reason(reason: &str) -> String {
     let reason = reason.trim();
     if reason.is_empty() {
@@ -1759,10 +1759,9 @@ impl CompactProbe {
     }
 
     /// 边界行在压缩完成时落盘,与输入框回到空闲几乎同时;没读到就再等一会儿。压缩失败时一条边界
-    /// 都不落,claude 另写一条带 `commandOutcome.kind = "failed"` 的命令记录 —— 认出它就不必再等
-    /// 满这十次,也不会把一次没发生的压缩当成「压成了只是量不到」。
+    /// 都不落,claude 另写一条带 `commandOutcome.kind = "failed"` 的命令记录,认出它即可收尾。
     ///
-    /// 边界先看:万一两者都在(claude 先压成、这段里又有一条别的压缩失败),以压成为准。
+    /// 边界先看:两者都在这一段里时(压成了,段里另有一条压缩失败记录)以压成为准。
     fn seen(&self) -> CompactSeen {
         for attempt in 0..10 {
             if attempt > 0 {
@@ -3720,9 +3719,8 @@ pub(super) fn handle_compact(
                     close_context_warn_unfinished(
                         agent, fc, chat_type, chat_id, message_id, origin,
                     );
-                    // 被闸拒 ≠ claude 报的压缩失败 ≠ 等待超时:第一种一个键都没发出去,第二种
-                    // 命令跑了、claude 明说没压成,第三种只是我们没等到结果。说成「可能未正常
-                    // 完成」就是谎报一次不存在的执行;说成「可能没压成」则把确凿的失败说含糊。
+                    // 三种收尾语义分开外显:被闸拒是一个键都没发出去,claude 报的失败是命令跑了
+                    // 而压缩没成,等待超时是我们没等到结果。
                     let text = match (
                         crate::session::input_gate::refusal_notice_of(&e),
                         compaction_failure_of(&e),
@@ -24943,7 +24941,7 @@ runtime:
         );
     }
 
-    /// claude 报了压缩失败:没有边界可量,但失败这件事是确凿的,不能和「量不到」混成一个出口。
+    /// claude 报了压缩失败:没有边界可量,失败这件事取自 claude 自己写下的那条命令记录。
     #[test]
     fn the_compact_probe_reports_a_failure_claude_recorded_instead_of_waiting_it_out() {
         let tmp = tempfile::tempdir().unwrap();
@@ -24973,6 +24971,33 @@ runtime:
         )
         .unwrap();
         assert_eq!(probe.seen(), CompactSeen::Failed(reason.to_string()));
+
+        // 这一段里既有失败记录又有边界:压成了就是压成了,以边界为准。
+        std::io::Write::write_all(
+            &mut file,
+            "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"compactMetadata\":{\"postTokens\":20854}}\n".as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(probe.seen(), CompactSeen::Done(Some(_), _)));
+    }
+
+    /// 等满了既没有边界也没有失败记录:返回 `Unknown`。
+    #[test]
+    fn the_compact_probe_reports_nothing_when_the_wait_runs_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let transcript = tmp.path().join("sid.jsonl");
+        std::fs::write(
+            &transcript,
+            "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":58000}}}\n",
+        )
+        .unwrap();
+        let offset = std::fs::metadata(&transcript).unwrap().len();
+        let probe = CompactProbe {
+            transcript,
+            offset,
+            window: None,
+        };
+        assert_eq!(probe.seen(), CompactSeen::Unknown);
     }
 
     /// 压缩失败的回执走自己的文案:被闸拒、claude 报的失败、等待超时三种说法互不顶替。
@@ -25001,7 +25026,8 @@ runtime:
         );
     }
 
-    /// 两个调用方都要把 claude 报的压缩失败单独外显,别退回通用文案。
+    /// 两个调用方都要把 claude 报的压缩失败单独外显:自己认出它,并用自己的那条文案。文案 key
+    /// 钉在断言里。
     #[test]
     fn both_compaction_callers_tell_a_recorded_failure_apart() {
         let src = include_str!("chat_thread.rs").to_string();
@@ -25009,11 +25035,13 @@ runtime:
             let start = src.find(head).unwrap();
             src[start..start + src[start..].find("\n}\n").unwrap()].to_string()
         };
-        for caller in ["pub(super) fn handle_compact(", "fn compact_after_handoff("] {
-            assert!(
-                body_of(caller).contains("compaction_failure_of("),
-                "{caller}"
-            );
+        for (caller, key) in [
+            ("pub(super) fn handle_compact(", "r2fd58b61ce"),
+            ("fn compact_after_handoff(", "r94a07ce5d1"),
+        ] {
+            let body = body_of(caller);
+            assert!(body.contains("compaction_failure_of("), "{caller}");
+            assert!(body.contains(key), "{caller} 要用 {key} 这条回执");
         }
     }
 

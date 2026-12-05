@@ -93,20 +93,13 @@ pub fn last_compact_boundary(bytes: &[u8]) -> Option<CompactBoundary> {
     }
 }
 
-/// claude 写进转录的「这次压缩失败了」。压缩成功时 claude 先落一条 `compact_boundary`
-/// 边界行,失败时一条边界都不落 —— 所以上游只凭「找不到边界」判不出是真没压成还是边界还没写完,
-/// 两者都会被当成「压成了只是量不到」。失败那条命令记录带着结构化的
-/// `commandRun.command = "compact"` 与 `commandOutcome.kind = "failed"`,正文是
-/// `<local-command-stderr>`,这才是判据。
+/// claude 写进转录的「这次压缩失败了」:一条 `commandRun.command = "compact"` 加
+/// `commandOutcome.kind = "failed"` 的命令记录,正文是 `<local-command-stderr>`。
 ///
-/// 为什么值得单独认出来:2026-12-05 一次 `/compact` 在 gemini 上拿回空摘要
-/// (`Error during compaction: summarization produced empty response`),上下文一字未压,
-/// 而失败之后的第一次请求只带了 31k 出去(前后两轮分别是 493k 与 626k),模型当场失忆、
-/// 还自称「无工具权限」。提醒卡那次定格成「已压缩」,等于把一次没发生的压缩报成了成功。
-///
-/// 返回失败原因(`local-command-stderr` 正文,trim 过);认出了失败但没有正文时是空串。
-/// 结构化字段是 claude 2.1.336 起的形态,旧版只有正文,所以 `Error during compaction` 这句
-/// 单独也算一条判据。
+/// 压缩失败时 claude 一条 `compact_boundary` 都不落,所以「找不到边界」分不出压缩失败与边界
+/// 尚未写完,得靠这条记录。返回失败原因(`local-command-stderr` 正文,trim 过);认出了失败但
+/// 没有正文时是空串。结构化字段是 claude 2.1.336 起的形态,旧版只有正文,所以
+/// `Error during compaction` 这句单独也算一条判据。
 pub fn compaction_failure(appended: &[u8]) -> Option<String> {
     const REPORTED: &str = "Error during compaction";
     for entry in appended
@@ -380,6 +373,13 @@ mod tests {
         );
         assert_eq!(
             compaction_failure(format!("{body_only}\n").as_bytes()),
+            Some(reason.into())
+        );
+        // `/compact <指令>`:参数是给 claude 的压缩指令,命令名仍是 compact。
+        let with_args =
+            compaction_failed_line(reason).replace(r#""args":"""#, r#""args":"只保留结论""#);
+        assert_eq!(
+            compaction_failure(format!("{with_args}\n").as_bytes()),
             Some(reason.into())
         );
         // 结构化字段认出了失败,正文没写出来:失败这件事照报,原因留空。

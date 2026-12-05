@@ -7095,7 +7095,8 @@
   "r9c1e5b7a3d": "[{}] Failed to send the refusal receipt for continue after stream error chat={chat_id}: {e:#}",
   "rb8af700f9b": "\"Continue\" was not sent: {reason}. Sort it out with `summon agents attach`, then tap it again.",
   "r7c41e0ab93": "compaction failed: {}",
-  "r2fd58b61ce": "`{command}` did not compact: {reason}. The session context is unchanged; the first request after the failure may go out without the full context, so resend that message if needed.",
-  "r94a07ce5d1": "not compacted ({reason}); session context unchanged",
-  "rb63d2914f7": "no reason recorded by claude"
+  "r2fd58b61ce": "`{command}` did not compact: {reason}. The first request after the failure may go out without the full context, so resend that message if needed.",
+  "r94a07ce5d1": "failed: {reason}; the first request after the failure may go out without the full context, so resend that message if needed",
+  "rb63d2914f7": "no reason recorded by claude",
+  "r5a8e13c7f0": "no compaction result within the wait"
 }
