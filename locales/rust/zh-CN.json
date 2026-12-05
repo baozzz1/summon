@@ -7093,5 +7093,10 @@
   "r5771d6022b": "[{}] 流中断后继续未发送:会话判为 {state:?},attach 数 {attached} → chat={chat_id} 屏底形状:{shape}",
   "r2fb4dcdd4c": "「继续」没有发送:{reason}。等这一轮跑完再点一次;也可以直接在群里发一条「继续」,会排在这一轮之后。",
   "r9c1e5b7a3d": "[{}] 流中断后继续的拒绝回执发送失败 chat={chat_id}:{e:#}",
-  "rb8af700f9b": "「继续」没有发送:{reason}。`summon agents attach` 处理好之后再点一次。"
+  "rb8af700f9b": "「继续」没有发送:{reason}。`summon agents attach` 处理好之后再点一次。",
+  "r7c41e0ab93": "压缩失败:{}",
+  "r2fd58b61ce": "`{command}` 没压成:{reason}。失败之后的第一次请求可能不带完整上文,必要时重发那条消息。",
+  "r94a07ce5d1": "没压成:{reason};失败之后的第一次请求可能不带完整上文,必要时重发那条消息",
+  "rb63d2914f7": "claude 未写入原因",
+  "r5a8e13c7f0": "等满了没看到压缩结果"
 }

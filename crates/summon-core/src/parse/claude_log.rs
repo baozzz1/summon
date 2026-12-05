@@ -93,6 +93,45 @@ pub fn last_compact_boundary(bytes: &[u8]) -> Option<CompactBoundary> {
     }
 }
 
+/// claude 写进转录的「这次压缩失败了」:一条 `commandRun.command = "compact"` 加
+/// `commandOutcome.kind = "failed"` 的命令记录,正文是 `<local-command-stderr>`。
+///
+/// 压缩失败时 claude 一条 `compact_boundary` 都不落,所以「找不到边界」分不出压缩失败与边界
+/// 尚未写完,得靠这条记录。返回失败原因(`local-command-stderr` 正文,trim 过);认出了失败但
+/// 没有正文时是空串。结构化字段是 claude 2.1.336 起的形态,旧版只有正文,所以
+/// `Error during compaction` 这句单独也算一条判据。
+pub fn compaction_failure(appended: &[u8]) -> Option<String> {
+    const REPORTED: &str = "Error during compaction";
+    for entry in appended
+        .split(|&b| b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+    {
+        let stderr = entry_text(&entry)
+            .as_deref()
+            .and_then(|text| tag_text(text, "local-command-stderr"));
+        // 结构化字段要连命令一起核:压缩之后用户在终端里敲的别的命令失败了,不算这次压缩的失败。
+        let outcome_failed = entry
+            .pointer("/commandOutcome/kind")
+            .and_then(serde_json::Value::as_str)
+            == Some("failed")
+            && entry
+                .pointer("/commandRun/command")
+                .and_then(serde_json::Value::as_str)
+                == Some("compact");
+        let reported = stderr
+            .as_deref()
+            .is_some_and(|text| text.trim_start().starts_with(REPORTED));
+        if outcome_failed || reported {
+            return Some(
+                stderr
+                    .map(|text| text.trim().to_string())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    None
+}
+
 /// 会话第一轮请求的输入量(input + 两块缓存):系统提示、工具定义、记忆文件这些每轮都带的基础
 /// 占用,加上第一条消息。`head` 是转录开头一段;子 agent 的记录不算。首条带用量的 assistant 之前
 /// 出现压缩边界或压缩摘要行时,那一轮已经带着摘要,当不了基础占用,返回 `None`。
@@ -310,6 +349,61 @@ mod tests {
         // 压缩发生在第一轮之后,不影响第一轮的取值。
         let later = format!("{first}\n{boundary}\n");
         assert_eq!(first_turn_context_tokens(later.as_bytes()), Some(80_000));
+    }
+
+    /// claude 2.1.336 落盘的失败形态,取自真实转录(去掉了与判定无关的字段)。
+    fn compaction_failed_line(reason: &str) -> String {
+        format!(
+            r#"{{"type":"system","subtype":"local_command","content":"<local-command-stderr>{reason}</local-command-stderr>","commandRun":{{"command":"compact","args":""}},"commandOutcome":{{"kind":"failed"}}}}"#
+        )
+    }
+
+    #[test]
+    fn compaction_failure_reads_the_failure_claude_recorded() {
+        let reason = "Error during compaction: summarization produced empty response";
+        let injected = concat!(
+            r#"{"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>\n            <command-args></command-args>"}}"#,
+            "\n"
+        );
+        let appended = format!("{injected}{}\n", compaction_failed_line(reason));
+        assert_eq!(compaction_failure(appended.as_bytes()), Some(reason.into()));
+        // 旧版只写正文、没有结构化字段。
+        let body_only = format!(
+            r#"{{"type":"system","subtype":"local_command","content":"<local-command-stderr>{reason}</local-command-stderr>"}}"#
+        );
+        assert_eq!(
+            compaction_failure(format!("{body_only}\n").as_bytes()),
+            Some(reason.into())
+        );
+        // `/compact <指令>`:参数是给 claude 的压缩指令,命令名仍是 compact。
+        let with_args =
+            compaction_failed_line(reason).replace(r#""args":"""#, r#""args":"只保留结论""#);
+        assert_eq!(
+            compaction_failure(format!("{with_args}\n").as_bytes()),
+            Some(reason.into())
+        );
+        // 结构化字段认出了失败,正文没写出来:失败这件事照报,原因留空。
+        let no_body = r#"{"type":"system","subtype":"local_command","commandRun":{"command":"compact","args":""},"commandOutcome":{"kind":"failed"}}"#;
+        assert_eq!(
+            compaction_failure(format!("{no_body}\n").as_bytes()),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn compaction_failure_ignores_a_successful_compaction_and_other_commands() {
+        // 压成了:边界行 + 「Compacted」的 stdout,没有失败记录。
+        let done = concat!(
+            r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":20854}}"#,
+            "\n",
+            r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Compacted (ctrl+o to see full summary)</local-command-stdout>"}}"#,
+            "\n"
+        );
+        assert_eq!(compaction_failure(done.as_bytes()), None);
+        // 别的命令失败了:不是这次压缩的事。
+        let other = r#"{"type":"system","subtype":"local_command","content":"<local-command-stderr>boom</local-command-stderr>","commandRun":{"command":"cost","args":""},"commandOutcome":{"kind":"failed"}}"#;
+        assert_eq!(compaction_failure(format!("{other}\n").as_bytes()), None);
+        assert_eq!(compaction_failure(b""), None);
     }
 
     #[test]
