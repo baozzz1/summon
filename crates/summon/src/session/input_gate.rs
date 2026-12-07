@@ -615,6 +615,32 @@ mod tests {
         assert_eq!(observed.ends(), 0);
     }
 
+    #[test]
+    fn version_prefixed_prompt_text_is_checked_for_suggestion_style() {
+        let attached = PaneCursor {
+            x: 2,
+            y: 2,
+            visible: true,
+            attached_clients: 1,
+        };
+        let pane =
+            "──────── summon:soul-x ────────\n❯ 4.6 示例消息\n───────────────────────────────\n";
+        let suggestion = pane.replace("4.6 示例消息", "\u{1b}[2m4.6 示例消息\u{1b}[0m");
+        let probe = FakeProbe::with_cursors(&[pane], &[attached]).with_styled(&suggestion);
+        assert_eq!(
+            prove_injectable(&probe, InjectGate::PromptQueue, fast()).unwrap(),
+            PaneState::InputReady
+        );
+        assert_eq!(probe.ends(), 0);
+        assert_eq!(probe.escapes(), 0);
+
+        let probe = FakeProbe::with_cursors(&[pane], &[attached]).with_styled(pane);
+        let refused = prove_injectable(&probe, InjectGate::PromptQueue, fast()).unwrap_err();
+        assert_eq!(refused.state, PaneState::Draft);
+        assert_eq!(probe.ends(), 0);
+        assert_eq!(probe.escapes(), 0);
+    }
+
     /// 样式不是暗色(用户自己打的字)时照旧按草稿拒,attach 着也不发探测键。
     #[test]
     fn attached_real_draft_is_still_refused_when_the_style_is_not_dim() {

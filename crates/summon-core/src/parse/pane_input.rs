@@ -462,9 +462,14 @@ fn is_box_drawing(c: char) -> bool {
 }
 
 /// `1. Yes, switch to xhigh` 这种编号选项形态(菜单光标停在选项上)。
+/// 编号后的点要和选项文字隔开,避免把 `4.6` 开头的输入判成菜单。仅显示编号时仍按菜单处理。
 pub(crate) fn is_menu_option(rest: &str) -> bool {
     match rest.split_once('.') {
-        Some((num, _)) => !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()),
+        Some((num, label)) => {
+            !num.is_empty()
+                && num.chars().all(|c| c.is_ascii_digit())
+                && (label.is_empty() || label.starts_with(char::is_whitespace))
+        }
         None => false,
     }
 }
@@ -941,6 +946,20 @@ trust?\n\n Claude Code'll be able to read, edit, and execute files here.\n";
             classify_pane(scrollback_echo),
             PaneState::Draft,
             "只剩回显、没有输入框的画面证明不了就绪(判成非就绪即可,方向安全)"
+        );
+    }
+
+    /// 编号后的点紧跟着字(`4.6 …`)是正文,不是菜单光标;运行中也照样判草稿,否则会把消息拼到草稿后面。
+    #[test]
+    fn number_dot_without_space_is_text_not_a_menu_option() {
+        let idle = "────────── summon:soul-x ──\n❯ 4.6 示例消息\n──────────────────────────────\n";
+        assert_eq!(classify_pane(idle), PaneState::Draft);
+        let running = format!("✽ Composing… (3s)\n{idle}");
+        assert_eq!(classify_pane(&running), PaneState::Draft);
+        let bare_number = "确认?\n❯ 1.\n  2. No\n";
+        assert_eq!(
+            classify_pane(bare_number),
+            PaneState::Modal(ModalKind::Menu)
         );
     }
 
