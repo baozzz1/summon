@@ -1086,7 +1086,7 @@ fn cursor_config_apply_rank(id: &str) -> u8 {
     match id {
         "context" => 10,
         "thinking" => 20,
-        "reasoning" | "effort" => 30,
+        "reasoning" | "reasoning_effort" | "effort" => 30,
         "fast" => 50,
         _ => 40,
     }
@@ -6996,9 +6996,11 @@ mod tests {
         let first = pool.checkout(&chat(&agent)).unwrap();
         let pgid = first.pgid();
         drop(first);
+        // 轮初的档位故意与会话里的 reasoning=medium 不同:收尾要换成会话已生效的值。
         let seed = summon_core::feishu::TurnBadge {
             cli: "cursor".into(),
             model: pool.current_model(&agent.name, TAG),
+            effort: Some("xhigh".into()),
             ..Default::default()
         };
         assert_eq!(seed.model.as_deref(), Some("gpt-5.6-sol"));
@@ -7017,9 +7019,12 @@ mod tests {
             TAG,
         );
         assert_eq!(completed.model.as_deref(), Some("composer-2.5"));
+        assert_eq!(completed.effort.as_deref(), Some("medium"));
         let rendered = completed.render().unwrap();
         assert!(rendered.contains("composer-2.5"));
+        assert!(rendered.contains("medium"));
         assert!(!rendered.contains("gpt-5.6-sol"));
+        assert!(!rendered.contains("xhigh"));
         let other_chat = crate::runtime::daemon::completion_badge_for_test(
             &seed,
             &agent.name,
@@ -7027,6 +7032,10 @@ mod tests {
             "other-chat",
         );
         assert_eq!(other_chat.model, seed.model);
+        assert_eq!(
+            other_chat.effort, seed.effort,
+            "没有 live 会话的 chat 保留轮初值"
+        );
         let codex_seed = summon_core::feishu::TurnBadge {
             cli: "codex".into(),
             ..seed.clone()
@@ -7038,6 +7047,7 @@ mod tests {
             TAG,
         );
         assert_eq!(codex.model, seed.model);
+        assert_eq!(codex.effort, seed.effort);
         assert_eq!(sent(tmp.path(), "session/new").len(), 1);
         assert!(sent(tmp.path(), "session/load").is_empty());
         drop(switched);
@@ -7051,6 +7061,7 @@ mod tests {
             "effort",
             "other",
             "reasoning",
+            "reasoning_effort",
             "thinking",
             "context",
         ];
@@ -7062,6 +7073,7 @@ mod tests {
                 "thinking",
                 "effort",
                 "reasoning",
+                "reasoning_effort",
                 "other",
                 "fast"
             ]

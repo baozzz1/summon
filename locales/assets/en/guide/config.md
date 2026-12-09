@@ -160,7 +160,8 @@ the catalog use local `summon agents model <agent> <id>`.
   Cursor parameterized ACP defaults use state/cursor-parameters.json; chat files store
   only changed axes. With capture: cli, a background one-shot ACP probe supplies the
   parameter catalog (state/cursor-cli-parameter-catalog.json) and each turn passes the
-  model with every axis as --model 'base[k=v,...]', refusing the turn if that is invalid;
+  model with every axis as --model 'base[k=v,...]', refusing the turn if that is invalid. A model id that is in the catalog with no parameters
+  chosen gets the catalog defaults, or starts bare if they cannot be composed;
   before any probe succeeds the panel lists flat models. Claude /model and /effort also update local user settings
   (~/.claude/settings.json model and modelSettings.<model>.effortLevel), affecting later
   unparameterized Claude launches. Summon explicitly passes configured values.

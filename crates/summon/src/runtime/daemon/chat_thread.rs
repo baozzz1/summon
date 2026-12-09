@@ -8193,7 +8193,7 @@ fn badge_seed_for(
             agent,
         ),
         use_cursor_quota,
-        // 配置里那个**会被真正下发**的档位(本会话覆盖 > agent.yaml;无 effort 轴的 CLI 为 None)。
+        // **会被真正下发**的档位:cursor 取模型参数里的档位轴,其余取配置(本会话覆盖 > agent.yaml)。
         // claude 收尾时若读到 statusLine 的实时档位会覆盖它。
         effort: super::cards::badge_effort(agent, tag),
         hide_effort: !settings.badge_effort(),
@@ -8257,9 +8257,14 @@ fn completion_badge(
         badge.quota_window = bucket.map(|b| b.long_window_kind(&seed.cli));
     }
     if driver == summon_core::driver::CliDriver::Cursor {
-        // Cursor 在 checkout 时确认模型，晚于轮初角标快照；收尾使用会话已生效的值。
+        // Cursor 在 checkout 时确认模型与参数，晚于轮初角标快照；收尾使用会话已生效的值。
         badge.model =
             crate::capture::rpc_pool::current_model_shared(agent_name, tag).or(badge.model);
+        // 只有 ACP 会话有 live 参数；CLI 通道没有，保留轮初按 `--model` 算出的档位。
+        let live = crate::capture::rpc_pool::cursor_config_options_shared(agent_name, tag);
+        if !live.is_empty() {
+            badge.effort = super::cards::cursor_badge_effort(&live);
+        }
     }
     let latest_rpc_quota = match bucket {
         Some(crate::capture::rpc_pool::QuotaBucket::Codex) if seed.merge_default_codex_quota => {
