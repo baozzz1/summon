@@ -3,7 +3,8 @@
 //! `cursor-agent models` 只列平铺 id,没有参数化基座模型，也没有参数轴;`-p --model` 却接受
 //! `base[k=v,...]`。cursor-agent 2026.11.22 真机验证的规则：
 //! - 括号里必须是该模型的**全部**参数轴，并按目录顺序；缺一个轴或换个顺序都被拒(`Cannot use this model`)。
-//! - 不带括号的 base id 也能跑，但参数取 CLI 配置根里上一次留下的值，不确定。
+//! - 不带括号的 base id 也能跑，但参数取 CLI 配置根里上一次留下的值(任何一次带参数的运行都会改写它),
+//!   不确定。
 //!
 //! 所以轴与合法取值只能来自真实目录，而目录只有 ACP 给：后台一次性起 `cursor-agent acp`(独立临时
 //! 配置根),initialize + `session/new` 拿模型列表，再对每个模型 `session/set_config_option model=<id>`
@@ -13,7 +14,8 @@
 //!
 //! 意图存储复用 [`super::cursor_config`] 的两层 bundle。一轮的模型按这个顺序取：本群 bundle 模型 >
 //! 本群平铺模型(`threads/<tag>/model`) > 默认 bundle 模型 > agent.yaml `model`;取到 bundle 模型时
-//! 拼成完整参数向量传给 `--model`,拼不出合法值就拒绝这一轮，不换成别的模型。
+//! 拼成完整参数向量传给 `--model`,拼不出合法值就拒绝这一轮，不换成别的模型。平铺模型恰是目录里的
+//! base id 时同样按目录默认值拼完整向量，面板显示的参数就是下发的参数；拼不出时按裸 id 启动。
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -451,8 +453,8 @@ pub fn compose_model_id(
     Ok(format!("{model}[{}]", parts.join(",")))
 }
 
-/// 本轮 `--model` 的值。`Ok(None)`:没有参数目录或没有参数化选择，调用方照旧用平铺模型。
-/// `Err` 是给用户看的原因：选择存在但拼不出合法值，这一轮不该启动。
+/// 本轮 `--model` 的值。`Ok(None)`:没有参数目录，或按平铺模型原样启动(不在目录里、或拼不出完整参数),
+/// 调用方照旧用平铺模型。`Err` 是给用户看的原因：参数化选择存在但拼不出合法值，这一轮不该启动。
 pub fn model_for_turn(agent: &Agent, tag: &str) -> Result<Option<String>, String> {
     let Some(catalog) = cached(agent) else {
         return Ok(None);
@@ -474,11 +476,37 @@ fn model_for_turn_with(
         error.to_string()
     })?;
     let Some(selection) = selection else {
-        return Ok(None);
+        return Ok(flat_model_for_turn(agent, tag, catalog));
     };
     compose_model_id(catalog, &selection.model, &selection.options)
         .map(Some)
         .map_err(|error| error.to_string())
+}
+
+/// 没有参数化选择、生效的平铺模型恰是目录里的 base id:按目录默认值拼出完整向量。裸 id 会沿用 CLI
+/// 配置里上一次的参数，面板与角标无从得知这一轮实际的档位。拼不出(目录缺默认值)时按裸 id 启动，
+/// 与没有参数目录时一样，不因用户没设过的参数拒绝这一轮。
+fn flat_model_for_turn(
+    agent: &Agent,
+    tag: &str,
+    catalog: &CursorParameterCatalog,
+) -> Option<String> {
+    let model = crate::runtime::chat_model::effective(agent, Some(tag)).model?;
+    if !catalog.models.contains(&model) {
+        return None;
+    }
+    match compose_model_id(catalog, &model, &BTreeMap::new()) {
+        Ok(composed) => Some(composed),
+        Err(error) => {
+            log(&summon_i18n::format!(
+                "cursor_cli_params.flat_model_bare",
+                agent.name,
+                model,
+                error
+            ));
+            None
+        }
+    }
 }
 
 /// 面板用的「当前会话目录」:`model` 项 + 该模型的参数轴，`current_value` 是下一轮会带上的值
@@ -537,7 +565,7 @@ pub(crate) mod tests {
     use crate::capture::cursor_acp::CursorAcpConfigValue;
     use crate::capture::cursor_config::{self, CursorConfigLayer};
 
-    fn axis(id: &str, values: &[&str], default: &str) -> CursorAcpConfigOption {
+    pub(crate) fn axis(id: &str, values: &[&str], default: &str) -> CursorAcpConfigOption {
         CursorAcpConfigOption {
             id: id.into(),
             name: id.into(),
@@ -956,8 +984,12 @@ done
         .expect("探测应成功")
         .expect("未被打断");
         assert!(!catalog.models.is_empty());
-        let open =
-            |id: &str| matches!(id, "context" | "reasoning" | "effort" | "thinking" | "fast");
+        let open = |id: &str| {
+            matches!(
+                id,
+                "context" | "reasoning" | "reasoning_effort" | "effort" | "thinking" | "fast"
+            )
+        };
         assert!(
             catalog
                 .axes

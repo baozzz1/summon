@@ -1086,7 +1086,7 @@ fn cursor_config_apply_rank(id: &str) -> u8 {
     match id {
         "context" => 10,
         "thinking" => 20,
-        "reasoning" | "effort" => 30,
+        "reasoning" | "reasoning_effort" | "effort" => 30,
         "fast" => 50,
         _ => 40,
     }
@@ -7061,6 +7061,7 @@ mod tests {
             "effort",
             "other",
             "reasoning",
+            "reasoning_effort",
             "thinking",
             "context",
         ];
@@ -7072,6 +7073,7 @@ mod tests {
                 "thinking",
                 "effort",
                 "reasoning",
+                "reasoning_effort",
                 "other",
                 "fast"
             ]

@@ -2518,7 +2518,8 @@ fn cursor_parameter_view(agent: &Agent, tag: &str) -> CursorParameterView {
     }
 }
 
-/// CLI 通道的当前模型：参数化选择优先；没有时平铺模型恰在参数目录里也算(面板能直接调它的参数)。
+/// CLI 通道的当前模型：参数化选择优先；没有时平铺模型恰在参数目录里也算(面板能直接调它的参数,
+/// 这一轮也按目录默认值拼出它的完整参数，见 `cursor_cli_params::model_for_turn`)。
 fn cursor_cli_parameter_view(
     agent: &Agent,
     tag: &str,
@@ -2619,59 +2620,41 @@ pub(super) fn panel_model(agent: &Agent, tag: &str) -> Option<String> {
 /// [`resolve_effort`] 的合法性判定 —— **没有独立 effort 轴的 CLI(cursor/other)不渲 agent.yaml 的值**:
 /// 那个值不会被下发,渲上角标就是假信息。
 ///
-/// cursor 的档位是模型参数:走 ACP 取会话此刻的参数,走 CLI 取每轮拼进 `--model` 的那组参数
-/// (见 [`cursor_badge_effort`])。档位写在平铺模型名里(如 `gpt-5.6-sol-high`)时这一项为 None,
-/// 模型那一项已经带着它。
+/// cursor 的档位是模型参数,与 `/session` 面板读同一份(见 [`cursor_parameter_view`]):走 ACP 是会话
+/// 此刻的参数,走 CLI 是这一轮拼进 `--model` 的那组。档位写在平铺模型名里(如 `gpt-5.6-sol-high`)
+/// 时这一项为 None,模型那一项已经带着它。
 ///
 /// 与 [`panel_model`] 同一条原则:**不含默认回退**。没配 effort 时 CLI 用自己的默认档,
 /// summon 不知道那是什么,缺项好过猜一个。claude 另有 statusLine 实时值,收尾时覆盖这里的配置值。
 ///
 /// [`resolve_effort`]: summon_core::model_effort::resolve_effort
 pub(super) fn badge_effort(agent: &Agent, tag: &str) -> Option<String> {
-    if uses_rpc_model(agent) {
-        return cursor_badge_effort(&crate::capture::rpc_pool::cursor_config_options_shared(
-            &agent.name,
-            tag,
-        ));
-    }
-    if let Some(catalog) = cursor_cli_parameter_catalog(agent) {
-        return cursor_cli_badge_effort(&fresh_cursor_agent(agent), tag, &catalog);
+    if uses_cursor_parameters(agent) {
+        return cursor_badge_effort(&cursor_parameter_view(agent, tag).options);
     }
     summon_core::model_effort::resolve_effort(agent.cli_kind(), effort_for(agent, tag).as_deref())
         .value
 }
 
 /// Cursor 参数里的分级思考档位轴,按目录里实际出现的轴名列出,同一模型有多个时取靠前的。
-/// `thinking` 只有 true / false 两档,单独一个 `true` 渲在角标上读不出含义,不在其列。
-/// `reasoning_effort` 面板还不开放调节,但它照样随模型下发,角标如实显示。
-const CURSOR_BADGE_EFFORT_AXES: [&str; 3] = ["reasoning", "reasoning_effort", "effort"];
+const CURSOR_EFFORT_AXES: [&str; 3] = ["reasoning", "reasoning_effort", "effort"];
 
-/// 从一组 Cursor 参数里取角标的思考档位。参数为空(会话还没公布目录)或模型没有分级档位轴 → None。
+fn cursor_effort_axis(
+    options: &[crate::capture::cursor_acp::CursorAcpConfigOption],
+) -> Option<&crate::capture::cursor_acp::CursorAcpConfigOption> {
+    CURSOR_EFFORT_AXES
+        .iter()
+        .find_map(|id| options.iter().find(|option| option.id == *id))
+}
+
+/// 角标的 Cursor 思考档位。参数为空(会话还没公布目录)或模型没有分级档位轴 → None:
+/// `thinking` 只有 true / false 两档,单独一个 `true` 渲在角标上读不出含义。
 pub(super) fn cursor_badge_effort(
     options: &[crate::capture::cursor_acp::CursorAcpConfigOption],
 ) -> Option<String> {
-    CURSOR_BADGE_EFFORT_AXES
-        .iter()
-        .find_map(|id| options.iter().find(|option| option.id == *id))
+    cursor_effort_axis(options)
         .and_then(|axis| axis.current_value.clone())
         .filter(|value| !value.trim().is_empty())
-}
-
-/// CLI 通道只在有参数化选择时把整组参数拼进 `--model`(见 `cursor_cli_params::model_for_turn`),
-/// 未设的轴取目录默认值。按平铺模型跑时参数沿用 CLI 配置根里上一次的值,summon 不知道是哪一档。
-fn cursor_cli_badge_effort(
-    agent: &Agent,
-    tag: &str,
-    catalog: &crate::capture::cursor_cli_params::CursorParameterCatalog,
-) -> Option<String> {
-    let selection = crate::capture::cursor_cli_params::selection(agent, tag)
-        .ok()
-        .flatten()?;
-    cursor_badge_effort(&crate::capture::cursor_cli_params::session_options(
-        catalog,
-        &selection.model,
-        &selection.options,
-    ))
 }
 
 /// 面板摘要区的「生效值 + 来源」原料(owned,调用方按需 collapse/借用)。
@@ -2804,7 +2787,8 @@ pub(super) fn panel_summary_inputs(
     }
 }
 
-/// Cursor 参数化 ACP 的思考档位摘要:reasoning / effort / thinking 里第一个出现的轴此刻的值。
+/// Cursor 参数的思考档位摘要:分级档位轴(见 [`CURSOR_EFFORT_AXES`])此刻的值;模型没有分级档位时
+/// 退到 `thinking` 开关。
 fn cursor_effort_summary(agent: &Agent, tag: &str) -> summon_core::model_effort::ResolvedEffort {
     use summon_core::model_effort::{EffortSource, ResolvedEffort};
     let live = cursor_parameter_view(agent, tag).options;
@@ -2814,9 +2798,8 @@ fn cursor_effort_summary(agent: &Agent, tag: &str) -> summon_core::model_effort:
             source: EffortSource::CursorParameterUnknown,
         };
     }
-    let axis = ["reasoning", "effort", "thinking"]
-        .iter()
-        .find_map(|id| live.iter().find(|option| option.id == *id));
+    let axis =
+        cursor_effort_axis(&live).or_else(|| live.iter().find(|option| option.id == "thinking"));
     ResolvedEffort {
         value: axis.and_then(|axis| axis.current_value.clone()),
         source: EffortSource::CursorParameter,
@@ -4038,7 +4021,10 @@ const CURSOR_PARAMETER_VALUE_CHAR_CAP: usize = 256;
 const CURSOR_PARAMETER_PERSISTENCE_PUBLIC_ERROR: &str = "r303686a87b";
 
 fn cursor_parameter_axis_is_open(id: &str) -> bool {
-    matches!(id, "context" | "reasoning" | "effort" | "thinking" | "fast")
+    matches!(
+        id,
+        "context" | "reasoning" | "reasoning_effort" | "effort" | "thinking" | "fast"
+    )
 }
 
 fn fresh_cursor_agent(agent: &Agent) -> Agent {
@@ -7217,7 +7203,14 @@ mod tests {
 
     #[test]
     fn cursor_parameter_card_allowlist_never_auto_opens_future_server_axes() {
-        for open in ["context", "reasoning", "effort", "thinking", "fast"] {
+        for open in [
+            "context",
+            "reasoning",
+            "reasoning_effort",
+            "effort",
+            "thinking",
+            "fast",
+        ] {
             assert!(cursor_parameter_axis_is_open(open));
         }
         for closed in ["model", "mode", "mcp", "approval", "network", "terminal"] {
@@ -9269,10 +9262,52 @@ mod cursor_cli_parameter_tests {
         );
     }
 
+    /// 参数目录里加上真机目录里的三种档位写法:`reasoning_effort`(gemini-4-neon)、`thinking` 与
+    /// `reasoning_effort` 并存(claude-haiku-5-5)、只有 `thinking`(claude-sonnet-4-5)。
+    fn catalog_with_reasoning_effort() -> cursor_cli_params::CursorParameterCatalog {
+        use cursor_cli_params::tests::axis;
+        let mut catalog = sample_catalog();
+        for (model, axes) in [
+            (
+                "gemini-4-neon",
+                vec![
+                    axis("context", &["300k", "1m"], "300k"),
+                    axis(
+                        "reasoning_effort",
+                        &["low", "medium", "high", "xhigh"],
+                        "high",
+                    ),
+                ],
+            ),
+            (
+                "claude-haiku-5-5",
+                vec![
+                    axis("thinking", &["false", "true"], "true"),
+                    axis("context", &["300k", "1m"], "300k"),
+                    axis("reasoning_effort", &["low", "medium", "high"], "medium"),
+                ],
+            ),
+            (
+                "claude-sonnet-4-5",
+                vec![axis("thinking", &["false", "true"], "true")],
+            ),
+        ] {
+            catalog.models.push(model.to_string());
+            catalog.axes.insert(model.to_string(), axes);
+        }
+        catalog
+    }
+
+    fn panel_effort(agent: &Agent, tag: &str) -> summon_core::model_effort::ResolvedEffort {
+        panel_summary_inputs(agent, tag, &resolve_messaging(agent)).effort
+    }
+
     #[test]
-    fn cli_badge_effort_is_the_effort_axis_the_turn_ships() {
+    fn cli_turn_panel_and_badge_agree_on_the_effort_that_ships() {
+        use summon_core::model_effort::EffortSource;
         let (agent, _tmp) = cli_agent("model: claude-opus-5\n");
         let tag = chat_tag("p2p", "oc_cli_badge_effort");
+        assert_eq!(cursor_cli_params::model_for_turn(&agent, &tag), Ok(None));
         assert_eq!(
             badge_effort(&agent, &tag),
             None,
@@ -9280,12 +9315,19 @@ mod cursor_cli_parameter_tests {
         );
 
         cursor_cli_params::record_for_test(&agent, sample_catalog());
-        assert_eq!(cursor_cli_params::model_for_turn(&agent, &tag), Ok(None));
         assert_eq!(
-            badge_effort(&agent, &tag),
-            None,
-            "平铺模型还没固定参数:下发裸 id,档位沿用 CLI 上一次的值"
+            cursor_cli_params::model_for_turn(&agent, &tag)
+                .unwrap()
+                .as_deref(),
+            Some("claude-opus-5[thinking=true,context=300k,effort=high,fast=false]"),
+            "平铺模型在目录里:按目录默认值拼完整参数，不沿用 CLI 上一次的参数"
         );
+        assert_eq!(panel_effort(&agent, &tag).value.as_deref(), Some("high"));
+        assert_eq!(
+            panel_effort(&agent, &tag).source,
+            EffortSource::CursorParameter
+        );
+        assert_eq!(badge_effort(&agent, &tag).as_deref(), Some("high"));
 
         apply_cursor_config_option(&agent, &tag, "effort", Some("low")).unwrap();
         assert_eq!(
@@ -9294,6 +9336,7 @@ mod cursor_cli_parameter_tests {
                 .as_deref(),
             Some("claude-opus-5[thinking=true,context=300k,effort=low,fast=false]")
         );
+        assert_eq!(panel_effort(&agent, &tag).value.as_deref(), Some("low"));
         assert_eq!(badge_effort(&agent, &tag).as_deref(), Some("low"));
 
         apply_cursor_selected_model(&agent, &tag, Some("gpt-5.6-sol"), LayerTarget::Chat).unwrap();
@@ -9311,7 +9354,308 @@ mod cursor_cli_parameter_tests {
 
         apply_cursor_selected_model(&agent, &tag, Some("gemini-3.1-pro"), LayerTarget::Chat)
             .unwrap();
+        assert_eq!(
+            cursor_cli_params::model_for_turn(&agent, &tag)
+                .unwrap()
+                .as_deref(),
+            Some("gemini-3.1-pro")
+        );
         assert_eq!(badge_effort(&agent, &tag), None, "模型没有参数轴");
+    }
+
+    #[test]
+    fn a_flat_model_outside_the_catalog_or_without_defaults_starts_bare() {
+        let (agent, _tmp) = cli_agent("model: gpt-5.6-sol-high\n");
+        let tag = chat_tag("p2p", "oc_cli_flat_bare");
+        let mut catalog = sample_catalog();
+        catalog
+            .axes
+            .get_mut("claude-opus-5")
+            .unwrap()
+            .iter_mut()
+            .find(|axis| axis.id == "context")
+            .unwrap()
+            .current_value = None;
+        cursor_cli_params::record_for_test(&agent, catalog);
+        assert_eq!(
+            cursor_cli_params::model_for_turn(&agent, &tag),
+            Ok(None),
+            "不在目录里的平铺模型(档位写在名字里)原样下发"
+        );
+        assert_eq!(badge_effort(&agent, &tag), None);
+
+        crate::runtime::chat_model::set_chat_model(&agent, &tag, Some("claude-opus-5")).unwrap();
+        assert_eq!(
+            cursor_cli_params::model_for_turn(&agent, &tag),
+            Ok(None),
+            "目录缺默认值、拼不出完整参数：按裸 id 启动，不因没设过的参数拒绝这一轮"
+        );
+    }
+
+    #[test]
+    fn reasoning_effort_is_an_effort_axis_the_panel_shows_and_changes() {
+        use summon_core::model_effort::EffortSource;
+        let (agent, _tmp) = cli_agent("model: gemini-4-neon\n");
+        let tag = chat_tag("p2p", "oc_cli_reasoning_effort");
+        cursor_cli_params::record_for_test(&agent, catalog_with_reasoning_effort());
+        assert_eq!(panel_effort(&agent, &tag).value.as_deref(), Some("high"));
+        assert_eq!(
+            panel_effort(&agent, &tag).source,
+            EffortSource::CursorParameter
+        );
+        assert_eq!(badge_effort(&agent, &tag).as_deref(), Some("high"));
+        let shown = panel(&agent, &tag).unwrap();
+        assert_eq!(
+            axes(&shown),
+            [
+                ("context".to_string(), Some("300k".to_string())),
+                ("reasoning_effort".to_string(), Some("high".to_string())),
+            ],
+            "reasoning_effort 在 Cursor 参数段里可调"
+        );
+
+        apply_cursor_config_option(&agent, &tag, "reasoning_effort", Some("low")).unwrap();
+        assert_eq!(
+            cursor_cli_params::model_for_turn(&agent, &tag)
+                .unwrap()
+                .as_deref(),
+            Some("gemini-4-neon[context=300k,reasoning_effort=low]")
+        );
+        assert_eq!(panel_effort(&agent, &tag).value.as_deref(), Some("low"));
+        assert_eq!(badge_effort(&agent, &tag).as_deref(), Some("low"));
+        assert!(
+            apply_cursor_config_option(&agent, &tag, "reasoning_effort", Some("max")).is_err(),
+            "目录外的值照旧拒绝"
+        );
+
+        apply_cursor_selected_model(&agent, &tag, Some("claude-haiku-5-5"), LayerTarget::Chat)
+            .unwrap();
+        assert_eq!(
+            panel_effort(&agent, &tag).value.as_deref(),
+            Some("medium"),
+            "thinking 排在前面也以分级档位为准"
+        );
+        assert_eq!(badge_effort(&agent, &tag).as_deref(), Some("medium"));
+
+        apply_cursor_selected_model(&agent, &tag, Some("claude-sonnet-4-5"), LayerTarget::Chat)
+            .unwrap();
+        assert_eq!(
+            panel_effort(&agent, &tag).value.as_deref(),
+            Some("true"),
+            "只有 thinking 开关时面板照旧显示它"
+        );
+        assert_eq!(badge_effort(&agent, &tag), None, "角标不显示单独的 true");
+    }
+
+    fn real_cursor_program() -> String {
+        summon_core::tools::resolve(summon_core::tools::Tool::CursorAgent)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// 真机验收(消耗少量 Cursor 额度):CLI 通道按平铺模型跑时，下发的参数就是面板与角标显示的那组，
+    /// 不沿用 CLI 配置里上一次的参数；`reasoning_effort` 在面板里改了之后随 `--model` 下发。
+    /// 每轮都用 `~/.cursor/cli-config.json` 的私有副本，不改本机的 Cursor 配置。
+    #[test]
+    #[ignore = "需要本机已登录 cursor-agent;跑法 cargo test -p summon -- --ignored real_cursor_cli_turn_ships_the_effort_the_panel_shows"]
+    fn real_cursor_cli_turn_ships_the_effort_the_panel_shows() {
+        let (agent, tmp) = cli_agent("");
+        let tag = chat_tag("p2p", "oc_real_cli_effort");
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        assert!(cursor_cli_params::refresh(
+            &agent,
+            &real_cursor_program(),
+            &crate::runtime::daemon::essential_system_env(),
+            &stopped,
+            &mut |_| {},
+        )
+        .expect("参数目录探测应成功"));
+        let catalog = cursor_cli_params::cached(&agent).unwrap();
+        let (model, axis) = catalog
+            .axes
+            .iter()
+            .filter(|(model, _)| !model.starts_with("claude"))
+            .find_map(|(model, axes)| {
+                axes.iter()
+                    .find(|axis| axis.id == "reasoning_effort")
+                    .map(|axis| (model.clone(), axis.clone()))
+            })
+            .expect("目录里应有带 reasoning_effort 的模型");
+        let default = axis.current_value.clone().unwrap();
+        let other = axis
+            .options
+            .iter()
+            .map(|option| option.value.clone())
+            .find(|value| *value != default)
+            .unwrap();
+        crate::runtime::chat_model::set_chat_model(&agent, &tag, Some(&model)).unwrap();
+
+        let config = tmp.path().join("cursor-config");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let source = dirs::home_dir().unwrap().join(".cursor/cli-config.json");
+        if source.is_file() {
+            std::fs::copy(&source, config.join("cli-config.json")).unwrap();
+        }
+        let work_dir = work.display().to_string();
+        // 跑一轮，返回 Cursor 记下的这一轮所用参数。
+        let run = |model_arg: &str| -> Vec<(String, String)> {
+            let ctx = crate::capture::TurnCtx {
+                work_dir: Some(&work_dir),
+                model: Some(model_arg),
+                run_env: vec![("CURSOR_CONFIG_DIR".into(), config.display().to_string())],
+                ..Default::default()
+            };
+            let mut reply = String::new();
+            crate::capture::Subprocess::new(crate::runtime::executor::LocalExecutor)
+                .run_turn(
+                    summon_core::driver::CliDriver::Cursor,
+                    "Reply with exactly: OK. Do not use tools.",
+                    &ctx,
+                    &mut |body| reply = body.to_string(),
+                    &mut |_| {},
+                    &mut |_| {},
+                    &mut |_| {},
+                )
+                .unwrap();
+            assert!(reply.contains("OK"), "{model_arg}: {reply}");
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(config.join("cli-config.json")).unwrap())
+                    .unwrap();
+            assert_eq!(saved["selectedModel"]["modelId"], model.as_str());
+            saved["selectedModel"]["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    (
+                        p["id"].as_str().unwrap().to_string(),
+                        p["value"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        };
+        let effort_of = |params: Vec<(String, String)>| {
+            params
+                .into_iter()
+                .find(|(id, _)| id == "reasoning_effort")
+                .map(|(_, value)| value)
+        };
+
+        let seeded = cursor_cli_params::compose_model_id(
+            &catalog,
+            &model,
+            &[("reasoning_effort".to_string(), other.clone())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(effort_of(run(&seeded)), Some(other.clone()));
+        assert_eq!(
+            effort_of(run(&model)),
+            Some(other.clone()),
+            "对照：裸 id 沿用 CLI 配置里上一次的参数"
+        );
+
+        let turn = cursor_cli_params::model_for_turn(&agent, &tag)
+            .unwrap()
+            .expect("平铺模型在目录里，按目录默认值拼完整参数");
+        assert_eq!(effort_of(run(&turn)), Some(default.clone()));
+        assert_eq!(panel_effort(&agent, &tag).value, Some(default.clone()));
+        assert_eq!(badge_effort(&agent, &tag), Some(default.clone()));
+
+        apply_cursor_config_option(&agent, &tag, "reasoning_effort", Some(&other)).unwrap();
+        let changed = cursor_cli_params::model_for_turn(&agent, &tag)
+            .unwrap()
+            .unwrap();
+        assert_eq!(effort_of(run(&changed)), Some(other.clone()));
+        assert_eq!(panel_effort(&agent, &tag).value, Some(other.clone()));
+        assert_eq!(badge_effort(&agent, &tag), Some(other.clone()));
+        let badge = summon_core::feishu::TurnBadge {
+            cli: "cursor".into(),
+            model: panel_model(&agent, &tag),
+            effort: badge_effort(&agent, &tag),
+            ..Default::default()
+        };
+        eprintln!(
+            "[real] model={model} default={default} turn={turn} changed={changed} badge={:?}",
+            badge.render()
+        );
+    }
+
+    /// 真机验收(不发 prompt):ACP 会话把面板设定的 `reasoning_effort` 收敛到会话上，面板、角标与
+    /// 收尾角标读到的都是会话里的值。
+    #[test]
+    #[ignore = "需要本机已登录 cursor-agent;跑法 cargo test -p summon -- --ignored real_cursor_acp_reasoning_effort_reaches_the_session"]
+    fn real_cursor_acp_reasoning_effort_reaches_the_session() {
+        let (agent, _tmp) = crate::test_support::agent_dir("cursor", "  capture: rpc\n");
+        let tag = chat_tag("p2p", "oc_real_acp_effort");
+        let pool = crate::capture::rpc_pool::shared_for_tests();
+        let chat = crate::capture::rpc_pool::RpcChat {
+            agent: &agent,
+            session: "soul-real-acp-effort",
+            tag: &tag,
+            chat_id: "oc_real_acp_effort",
+            cwd: None,
+            primer: None,
+            model: None,
+            service_tier: None,
+            cursor_mode: None,
+            codex_policy: Default::default(),
+            register_platform_tools: false,
+        };
+        drop(pool.checkout(&chat).expect("冷启 ACP 会话"));
+        let models = crate::capture::rpc_pool::available_models_shared(&agent.name, &tag);
+        let model = ["gemini-4-neon", "grok-4.7", "gemini-4-carbon"]
+            .into_iter()
+            .find(|candidate| models.iter().any(|model| model == candidate))
+            .unwrap_or_else(|| panic!("没有已知带 reasoning_effort 的模型: {models:?}"));
+        apply_cursor_selected_model(&agent, &tag, Some(model), LayerTarget::Chat).unwrap();
+        drop(pool.checkout(&chat).expect("切模型"));
+        let live = crate::capture::rpc_pool::cursor_config_options_shared(&agent.name, &tag);
+        let axis = live
+            .iter()
+            .find(|option| option.id == "reasoning_effort")
+            .unwrap_or_else(|| panic!("{model} 没有 reasoning_effort: {live:?}"))
+            .clone();
+        let default = axis.current_value.clone().unwrap();
+        assert_eq!(badge_effort(&agent, &tag), Some(default.clone()));
+        let other = axis
+            .options
+            .iter()
+            .map(|option| option.value.clone())
+            .find(|value| *value != default)
+            .unwrap();
+
+        apply_cursor_config_option(&agent, &tag, "reasoning_effort", Some(&other)).unwrap();
+        drop(pool.checkout(&chat).expect("收敛 reasoning_effort"));
+        let live = crate::capture::rpc_pool::cursor_config_options_shared(&agent.name, &tag);
+        assert_eq!(
+            live.iter()
+                .find(|option| option.id == "reasoning_effort")
+                .and_then(|option| option.current_value.clone()),
+            Some(other.clone()),
+            "会话里的 reasoning_effort 收敛到面板设定"
+        );
+        assert_eq!(panel_effort(&agent, &tag).value, Some(other.clone()));
+        assert_eq!(badge_effort(&agent, &tag), Some(other.clone()));
+        let completed = crate::runtime::daemon::completion_badge_for_test(
+            &summon_core::feishu::TurnBadge {
+                cli: "cursor".into(),
+                effort: Some(default.clone()),
+                ..Default::default()
+            },
+            &agent.name,
+            &agent.state_dir(),
+            &tag,
+        );
+        assert_eq!(completed.effort, Some(other.clone()));
+        eprintln!(
+            "[real] acp model={model} default={default} set={other} badge={:?}",
+            completed.render()
+        );
+        pool.evict(&agent.name, &tag);
     }
 
     #[test]

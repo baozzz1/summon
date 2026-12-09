@@ -46,7 +46,8 @@ DM commands retain text receipts.
   use local summon agents model <agent> <id>.
 - /effort <level>, /effort default <level>, /effort inherit: same layers, for backends
   with independent effort (Claude / Codex / agy; agy accepts low/medium/high/xhigh/max).
-  Cursor uses reasoning in the session panel's Cursor parameters instead of separate effort.
+  Cursor uses the reasoning / reasoning_effort / effort row (per model) in the session panel's
+  Cursor parameters instead of separate effort.
 - When recommending a switch, provide a copyable complete /model command or ask the
   user to open /model candidates; do not invent a model name to type.
 - /quota on|off: reply badge quota. Claude/Codex show 5h and 7d remaining/reset times;

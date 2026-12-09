@@ -12,9 +12,12 @@
 
 ### 改进
 
-- Cursor 的回复卡角标显示思考档位：走 ACP 时取会话当前的模型参数，走 CLI（`runtime.capture: cli`）时取每轮随 `--model` 下发的参数，认 `reasoning`、`reasoning_effort`、`effort` 三种档位参数。模型只有 `thinking` 开关或没有参数、或 CLI 通道按平铺模型名运行时（档位写在模型名里，或沿用 Cursor CLI 上一次的参数），不显示这一项。显示与否照旧由 `badge.effort` 控制。
+- Cursor 的回复卡角标显示思考档位，与 `/session` 面板的 effort 一行读同一份参数：走 ACP 时是会话当前的模型参数，走 CLI（`runtime.capture: cli`）时是这一轮随 `--model` 下发的参数，认 `reasoning`、`reasoning_effort`、`effort` 三种档位参数。模型只有 `thinking` 开关、没有参数，或档位写在模型名里时，不显示这一项。显示与否照旧由 `badge.effort` 控制。
+- `/session` 面板的 Cursor 参数段可以调 `reasoning_effort`（claude-sonnet-5-5、grok-4.7、gemini-4 系列等模型的档位参数），effort 一行也显示它，此前显示「当前模型没有思考档位参数」。同时有 `thinking` 开关和档位参数的模型（如 claude-haiku-5-5）显示档位，不再显示 `true`。
 
 ### 修复
+
+- 走 CLI 的 Cursor agent 用模型名（agent.yaml 的 `model` 或本群 `/model`）运行、且该模型在 Cursor 参数目录里时，每轮按目录默认值下发完整参数，不再沿用 Cursor CLI 配置里上一次留下的参数（本机任何一次带参数的 `cursor-agent` 运行都会改写它）；`/session` 面板显示的参数就是实际下发的参数，要换档位在面板的 Cursor 参数段里调。目录缺某个参数的默认值、拼不出完整参数时，照旧按模型名启动。
 
 - 输入框里 Claude 画的灰色建议句以 `4.6` 这类「数字.数字」开头时，飞书消息不再被当成停在编号菜单上而拒收：只有编号后的点和文字之间隔着空格（如 `1. Yes`）才算菜单选项。以这种形式开头的真草稿照旧拒收；会话正在跑一轮时，也不再把消息接在这类草稿后面发出去。
 

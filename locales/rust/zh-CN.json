@@ -6982,6 +6982,7 @@
   "cursor_cli_params.probe_axes_skipped": "[{}] Cursor 参数目录探测：读模型 {} 的参数轴失败，已跳过: {error}",
   "cursor_cli_params.probe_failed": "[{}] Cursor 参数目录探测失败，沿用已有目录(没有则面板保持平铺模型列表): {error}",
   "cursor_cli_params.selection_unreadable": "[{}] Cursor 参数设置不可读: {}",
+  "cursor_cli_params.flat_model_bare": "[{}] Cursor CLI 平铺模型 {} 拼不出完整参数，本轮按裸模型 id 启动: {}",
   "cursor_cli_params.turn_refused": "[{}] Cursor CLI 参数合成失败，本轮未启动: {}",
   "cursor_cli_params.unknown_model": "Cursor 参数目录里没有模型 `{model}`,本轮未启动(不会换成别的模型)。请在 `/session` 面板或 `/model` 里重新选择。",
   "cursor_cli_params.missing_axes": "Cursor 参数目录没有读到模型 `{model}` 的参数轴，带参数启动不了，本轮未启动。请稍后重试，或在 `/session` 面板把本群参数恢复为默认。",

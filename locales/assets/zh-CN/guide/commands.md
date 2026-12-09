@@ -40,7 +40,7 @@
   按钮;裸 `/model` 回用法和候选按钮。按钮在 `/session` 面板里也有,分「本群」「设为默认」两组;
   目录之外的 id 用本机 `summon agents model <agent> <id>` 设(改的是默认)。
 - `/effort <档位>` / `/effort default <档位>` / `/effort inherit` —— 思考档位,分层同 `/model`，适用于支持独立 effort 的后端(claude / codex / agy，其中 agy 支持 `low/medium/high/xhigh/max`)。
-  Cursor 没有独立 effort,思考档位在 `/session` 面板 Cursor 参数段的 reasoning 一行。
+  Cursor 没有独立 effort,思考档位在 `/session` 面板 Cursor 参数段的 reasoning / reasoning_effort / effort 一行(随模型而定)。
 - 提示别人切模型时,给能直接复制的完整命令(`/model <候选里的 id>`),或让对方发 `/model` 打开
   候选按钮;不要给需要手打、猜出来的模型名。
 - `/quota on` / `/quota off` —— 回复卡角标的剩余额度显示开关(claude/codex 显示「5h N% ↻重置时刻 7d N% ↻重置日期时刻」,其余显示

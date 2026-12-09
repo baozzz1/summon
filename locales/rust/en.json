@@ -6982,6 +6982,7 @@
   "cursor_cli_params.probe_axes_skipped": "[{}] Cursor parameter probe skipped model {}: {error}",
   "cursor_cli_params.probe_failed": "[{}] Cursor parameter probe failed; keeping the existing catalog (the panel keeps the flat model list if none): {error}",
   "cursor_cli_params.selection_unreadable": "[{}] Cursor parameter settings unreadable: {}",
+  "cursor_cli_params.flat_model_bare": "[{}] Cursor CLI flat model {} has no complete parameter set; starting this turn with the bare model id: {}",
   "cursor_cli_params.turn_refused": "[{}] Cursor CLI parameters could not be composed; turn not started: {}",
   "cursor_cli_params.unknown_model": "Model `{model}` is not in the Cursor parameter catalog; turn not started (no other model is substituted). Pick again in the `/session` panel or with `/model`.",
   "cursor_cli_params.missing_axes": "The Cursor parameter catalog has no parameters for model `{model}`, so it cannot start with parameters; turn not started. Retry later, or reset this chat's parameters to default in the `/session` panel.",
