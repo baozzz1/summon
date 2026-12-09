@@ -1444,8 +1444,9 @@ pub struct TurnBadge {
     /// 该 agent 的额度来源为 Cursor 个人额度(`cli: cursor` 或显式配了
     /// `runtime.cursor_quota_token_command`)；仅供收尾刷新选择 Cursor 分桶，不参与卡片渲染。
     pub use_cursor_quota: bool,
-    /// 思考档位(如 `xhigh`)。claude 取 statusLine 的 `effort.level`(实时),其余取配置里会被下发的值
-    /// (本会话覆盖 > agent.yaml);没配、或 CLI 没有独立 effort 轴(cursor 烤进模型名)→ None。
+    /// 思考档位(如 `xhigh`)。claude 取 statusLine 的 `effort.level`(实时);cursor 取模型参数里的
+    /// 档位轴(ACP 会话的实时值 / CLI 每轮拼进 `--model` 的值);其余取配置里会被下发的值
+    /// (本会话覆盖 > agent.yaml)。没配、或档位写在平铺模型名里 → None。
     pub effort: Option<String>,
     /// 是否**不**渲染档位项。分级开关 `badge.effort` 的取反,**出厂开**(见 `messaging.default.yaml`)。
     ///

@@ -2616,16 +2616,62 @@ pub(super) fn panel_model(agent: &Agent, tag: &str) -> Option<String> {
 }
 
 /// 角标「本轮在跑的思考档位」值。链与 [`effort_for`] 一致(本会话覆盖 > agent.yaml),外面再套一层
-/// [`resolve_effort`] 的合法性判定 —— **没有独立 effort 轴的 CLI(cursor/other)恒 None**:
-/// 它们的档位烤在模型名里,把 agent.yaml 里那个不会被下发的值渲上角标就是假信息。
+/// [`resolve_effort`] 的合法性判定 —— **没有独立 effort 轴的 CLI(cursor/other)不渲 agent.yaml 的值**:
+/// 那个值不会被下发,渲上角标就是假信息。
+///
+/// cursor 的档位是模型参数:走 ACP 取会话此刻的参数,走 CLI 取每轮拼进 `--model` 的那组参数
+/// (见 [`cursor_badge_effort`])。档位写在平铺模型名里(如 `gpt-5.6-sol-high`)时这一项为 None,
+/// 模型那一项已经带着它。
 ///
 /// 与 [`panel_model`] 同一条原则:**不含默认回退**。没配 effort 时 CLI 用自己的默认档,
 /// summon 不知道那是什么,缺项好过猜一个。claude 另有 statusLine 实时值,收尾时覆盖这里的配置值。
 ///
 /// [`resolve_effort`]: summon_core::model_effort::resolve_effort
 pub(super) fn badge_effort(agent: &Agent, tag: &str) -> Option<String> {
+    if uses_rpc_model(agent) {
+        return cursor_badge_effort(&crate::capture::rpc_pool::cursor_config_options_shared(
+            &agent.name,
+            tag,
+        ));
+    }
+    if let Some(catalog) = cursor_cli_parameter_catalog(agent) {
+        return cursor_cli_badge_effort(&fresh_cursor_agent(agent), tag, &catalog);
+    }
     summon_core::model_effort::resolve_effort(agent.cli_kind(), effort_for(agent, tag).as_deref())
         .value
+}
+
+/// Cursor 参数里的分级思考档位轴,按目录里实际出现的轴名列出,同一模型有多个时取靠前的。
+/// `thinking` 只有 true / false 两档,单独一个 `true` 渲在角标上读不出含义,不在其列。
+/// `reasoning_effort` 面板还不开放调节,但它照样随模型下发,角标如实显示。
+const CURSOR_BADGE_EFFORT_AXES: [&str; 3] = ["reasoning", "reasoning_effort", "effort"];
+
+/// 从一组 Cursor 参数里取角标的思考档位。参数为空(会话还没公布目录)或模型没有分级档位轴 → None。
+pub(super) fn cursor_badge_effort(
+    options: &[crate::capture::cursor_acp::CursorAcpConfigOption],
+) -> Option<String> {
+    CURSOR_BADGE_EFFORT_AXES
+        .iter()
+        .find_map(|id| options.iter().find(|option| option.id == *id))
+        .and_then(|axis| axis.current_value.clone())
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// CLI 通道只在有参数化选择时把整组参数拼进 `--model`(见 `cursor_cli_params::model_for_turn`),
+/// 未设的轴取目录默认值。按平铺模型跑时参数沿用 CLI 配置根里上一次的值,summon 不知道是哪一档。
+fn cursor_cli_badge_effort(
+    agent: &Agent,
+    tag: &str,
+    catalog: &crate::capture::cursor_cli_params::CursorParameterCatalog,
+) -> Option<String> {
+    let selection = crate::capture::cursor_cli_params::selection(agent, tag)
+        .ok()
+        .flatten()?;
+    cursor_badge_effort(&crate::capture::cursor_cli_params::session_options(
+        catalog,
+        &selection.model,
+        &selection.options,
+    ))
 }
 
 /// 面板摘要区的「生效值 + 来源」原料(owned,调用方按需 collapse/借用)。
@@ -9221,6 +9267,85 @@ mod cursor_cli_parameter_tests {
                 .as_deref(),
             Some("claude-opus-5[thinking=true,context=300k,effort=low,fast=false]")
         );
+    }
+
+    #[test]
+    fn cli_badge_effort_is_the_effort_axis_the_turn_ships() {
+        let (agent, _tmp) = cli_agent("model: claude-opus-5\n");
+        let tag = chat_tag("p2p", "oc_cli_badge_effort");
+        assert_eq!(
+            badge_effort(&agent, &tag),
+            None,
+            "没有参数目录:档位只能写在模型名里"
+        );
+
+        cursor_cli_params::record_for_test(&agent, sample_catalog());
+        assert_eq!(cursor_cli_params::model_for_turn(&agent, &tag), Ok(None));
+        assert_eq!(
+            badge_effort(&agent, &tag),
+            None,
+            "平铺模型还没固定参数:下发裸 id,档位沿用 CLI 上一次的值"
+        );
+
+        apply_cursor_config_option(&agent, &tag, "effort", Some("low")).unwrap();
+        assert_eq!(
+            cursor_cli_params::model_for_turn(&agent, &tag)
+                .unwrap()
+                .as_deref(),
+            Some("claude-opus-5[thinking=true,context=300k,effort=low,fast=false]")
+        );
+        assert_eq!(badge_effort(&agent, &tag).as_deref(), Some("low"));
+
+        apply_cursor_selected_model(&agent, &tag, Some("gpt-5.6-sol"), LayerTarget::Chat).unwrap();
+        assert_eq!(
+            cursor_cli_params::model_for_turn(&agent, &tag)
+                .unwrap()
+                .as_deref(),
+            Some("gpt-5.6-sol[context=272k,reasoning=medium,fast=false]")
+        );
+        assert_eq!(
+            badge_effort(&agent, &tag).as_deref(),
+            Some("medium"),
+            "没调过的档位轴取目录默认值,与 `--model` 一致"
+        );
+
+        apply_cursor_selected_model(&agent, &tag, Some("gemini-3.1-pro"), LayerTarget::Chat)
+            .unwrap();
+        assert_eq!(badge_effort(&agent, &tag), None, "模型没有参数轴");
+    }
+
+    #[test]
+    fn cursor_badge_effort_reads_graded_axes_and_skips_thinking() {
+        let option = |id: &str, value: &str| crate::capture::cursor_acp::CursorAcpConfigOption {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            category: None,
+            option_type: Some("select".into()),
+            current_value: Some(value.into()),
+            options: Vec::new(),
+        };
+        assert_eq!(
+            cursor_badge_effort(&[
+                option("thinking", "true"),
+                option("context", "300k"),
+                option("reasoning_effort", "high"),
+            ])
+            .as_deref(),
+            Some("high"),
+            "thinking 排在前面也不挡档位轴"
+        );
+        assert_eq!(
+            cursor_badge_effort(&[option("context", "272k"), option("reasoning", "xhigh")])
+                .as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(cursor_badge_effort(&[option("thinking", "true")]), None);
+        assert_eq!(
+            cursor_badge_effort(&[option("optimize_for", "balanced")]),
+            None
+        );
+        assert_eq!(cursor_badge_effort(&[]), None);
     }
 
     #[test]
