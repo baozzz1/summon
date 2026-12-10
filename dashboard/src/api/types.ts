@@ -304,6 +304,7 @@ export interface ScheduleView {
   enabled: boolean;
   created_by: string;
   editable: boolean;
+  agent_options: string[];
 }
 
 export interface WhenCheck {
@@ -315,6 +316,7 @@ export interface WhenCheck {
 }
 
 export interface ScheduleEdit {
+  agent?: string;
   when?: string;
   prompt?: string;
   output?: string;

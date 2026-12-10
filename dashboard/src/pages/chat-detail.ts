@@ -452,8 +452,11 @@ class ChatPage extends PageBase {
               if (v) replace(v);
             },
             onEdit: async (x) => {
-              const v = await editScheduleDialog(this.call, x);
-              if (v) replace(v);
+              const v = await editScheduleDialog(this.call, x, (a) => this.agentName(a));
+              if (v) {
+                if (v.agent !== x.agent) await this.refresh();
+                else replace(v);
+              }
             },
           }),
         )}

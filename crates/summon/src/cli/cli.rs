@@ -1933,6 +1933,8 @@ fn schedules_cmd(cfg: &Config, action: Option<SchedulesAction>) -> anyhow::Resul
             let (updated, rescheduled) = st.edit(
                 &id,
                 crate::schedule::schedule_store::SchedulePatch {
+                    expected_agent: None,
+                    agent: None,
                     rhythm,
                     prompt,
                     output,

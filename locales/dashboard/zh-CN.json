@@ -831,5 +831,9 @@
   "range.unit": "时间单位",
   "range.hint": "从查询时刻往前倒推，1 天按 24 小时计算",
   "range.invalid": "请输入正整数，起点须在 1970-01-01 之后",
-  "range.executedTimes": "{0} ～ {1} · 服务端时间"
+  "range.executedTimes": "{0} ～ {1} · 服务端时间",
+  "da80c77": "#{0} 已切换为 {1} 执行",
+  "d7cf2e3": "切换失败：{0}",
+  "d550006": "切换 #{0} 的执行 Agent",
+  "dc1691e": "执行 Agent"
 }

@@ -81,3 +81,47 @@ describe('冲突', () => {
     expect(JSON.stringify(s.global)).toBe(before);
   });
 });
+
+describe('定时任务切换 Agent', () => {
+  test('switches_group_schedule_and_rejects_p2p_or_unavailable_targets', async () => {
+    const s = srv();
+    const { createMockTransport } = await import('./mock');
+    const call = createMockTransport(s);
+
+    const listed = await call('schedules.list', {}, {});
+    expect(listed.ok).toBe(true);
+    const items = listed.ok ? (listed.data as Array<{ id: string; agent_options: string[] }>) : [];
+    const groupItem = items.find((x) => x.id === 'SCH-1')!;
+    const p2pItem = items.find((x) => x.id === 'SCH-3')!;
+    expect(groupItem.agent_options).toContain('arcadia');
+    expect(groupItem.agent_options).not.toContain('saturn');
+    expect(p2pItem.agent_options).toEqual([]);
+
+    const moved = await call('schedules.edit', { id: 'SCH-1', edit: { agent: 'arcadia' } }, {});
+    expect(moved.ok).toBe(true);
+    expect(moved.ok && (moved.data as { agent: string }).agent).toBe('arcadia');
+
+    const p2pErr = await call('schedules.edit', { id: 'SCH-3', edit: { agent: 'arcadia' } }, {});
+    expect(p2pErr.ok).toBe(false);
+    expect(!p2pErr.ok && p2pErr.error.code).toBe('invalid');
+    expect(!p2pErr.ok && p2pErr.error.key).toBe('agent');
+
+    const badErr = await call('schedules.edit', { id: 'SCH-1', edit: { agent: 'saturn' } }, {});
+    expect(badErr.ok).toBe(false);
+    expect(!badErr.ok && badErr.error.code).toBe('invalid');
+    expect(!badErr.ok && badErr.error.key).toBe('agent');
+
+    // 同一次编辑带合法 agent 与非法 when/prompt 时，校验失败不得污染内存里的 agent。
+    const mixedErr = await call('schedules.edit', { id: 'SCH-1', edit: { agent: 'starlight', when: 'not a rhythm' } }, {});
+    expect(mixedErr.ok).toBe(false);
+    expect(!mixedErr.ok && mixedErr.error.code).toBe('invalid');
+    expect(!mixedErr.ok && mixedErr.error.key).toBe('when');
+    expect(s.schedules.find((x) => x.id === 'SCH-1')?.agent).toBe('arcadia');
+
+    const emptyPromptErr = await call('schedules.edit', { id: 'SCH-1', edit: { agent: 'starlight', prompt: '   ' } }, {});
+    expect(emptyPromptErr.ok).toBe(false);
+    expect(!emptyPromptErr.ok && emptyPromptErr.error.code).toBe('invalid');
+    expect(!emptyPromptErr.ok && emptyPromptErr.error.key).toBe('prompt');
+    expect(s.schedules.find((x) => x.id === 'SCH-1')?.agent).toBe('arcadia');
+  });
+});

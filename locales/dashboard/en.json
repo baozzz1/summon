@@ -831,5 +831,9 @@
   "range.unit": "Time unit",
   "range.hint": "Counts back from query time; one day is exactly 24 hours",
   "range.invalid": "Enter a positive integer with a start after 1970-01-01",
-  "range.executedTimes": "{0} – {1} · Server time"
+  "range.executedTimes": "{0} – {1} · Server time",
+  "da80c77": "Switched #{0} to {1}",
+  "d7cf2e3": "Switch failed: {0}",
+  "d550006": "Switch agent for #{0}",
+  "dc1691e": "Agent"
 }

@@ -355,6 +355,7 @@ pub(crate) struct ScheduleView {
     pub(crate) enabled: bool,
     pub(crate) created_by: String,
     pub(crate) editable: bool,
+    pub(crate) agent_options: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,6 +372,8 @@ pub(crate) struct WhenCheck {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ScheduleEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) when: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
