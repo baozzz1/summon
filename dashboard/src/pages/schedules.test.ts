@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { ScheduleEdit, ScheduleView, StatusView } from '../api/types';
+import type { ScheduleEdit, ScheduleView, StatusView, TurnsPage } from '../api/types';
 import { store } from '../app/store';
 import { editScheduleDialog, scheduleAgentOptions } from '../components/schedule';
 import { setLanguage } from '../i18n';
@@ -217,5 +217,99 @@ describe('定时任务快速切换执行 Agent', () => {
     const { page } = await mountSchedules([baseSchedule]);
     const select = page.querySelector<HTMLSelectElement>('.sched-agent-select select')!;
     expect(select.getAttribute('aria-label')).toBe('Switch agent for #SCH-1');
+  });
+
+  test('keeps_agent_group_order_stable_after_switching_an_item_across_groups', async () => {
+    setAgents([
+      { alias: 'arcadia', display: '阿卡迪亚' },
+      { alias: 'starlight', display: '星光' },
+    ]);
+    const { page } = await mountSchedules([
+      { ...baseSchedule, id: 'SCH-1', agent: 'arcadia' },
+      { ...baseSchedule, id: 'SCH-2', agent: 'arcadia' },
+      { ...baseSchedule, id: 'SCH-3', agent: 'starlight' },
+    ]);
+
+    const groupIds = () => [...page.querySelectorAll<HTMLElement>('.sched-group h2')].map((el) => el.id);
+    expect(groupIds()).toEqual(['sg-arcadia', 'sg-starlight']);
+
+    const firstSelect = page.querySelector<HTMLSelectElement>('#s-SCH-1 .sched-agent-select select')!;
+    firstSelect.value = 'starlight';
+    firstSelect.dispatchEvent(new Event('change', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      const starlightGroup = page.querySelector('#sg-starlight')?.closest('.sched-group');
+      expect(starlightGroup?.querySelector('#s-SCH-1')).not.toBeNull();
+    });
+    expect(groupIds()).toEqual(['sg-arcadia', 'sg-starlight']);
+  });
+
+  test('drops_inflight_runs_response_from_previous_agent_after_switch', async () => {
+    setAgents([
+      { alias: 'arcadia', display: '阿卡迪亚' },
+      { alias: 'starlight', display: '星光' },
+    ]);
+    let resolveRuns!: (v: TurnsPage) => void;
+    const runsPending = new Promise<TurnsPage>((r) => {
+      resolveRuns = r;
+    });
+
+    const rows: ScheduleView[] = [{ ...baseSchedule }];
+    vi.spyOn(store, 'call').mockImplementation(async (method, params) => {
+      if (method === 'schedules.list') return rows.map((r) => ({ ...r }));
+      if (method === 'turns.list') return await runsPending;
+      if (method === 'schedules.edit') {
+        const p = params as { id: string; edit: ScheduleEdit };
+        const updated = { ...rows[0]!, agent: p.edit.agent ?? rows[0]!.agent };
+        rows[0] = updated;
+        return updated;
+      }
+      throw new Error(method);
+    });
+    vi.spyOn(store, 'refreshStatus').mockResolvedValue([]);
+
+    const page = new SchedulesPage();
+    pages.push(page);
+    document.body.append(page);
+    await vi.waitFor(() => expect(page.loading).toBe(false));
+    await page.updateComplete;
+
+    // 展开最近执行，发起旧 agent 的 turns.list（挂起未返回）
+    const details = page.querySelector<HTMLDetailsElement>('#s-SCH-1 details.sched-runs')!;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    await vi.waitFor(() => expect(page.runs.get('SCH-1')?.loading).toBe(true));
+
+    // 在 turns.list 返回前快速切换执行 Agent
+    const select = page.querySelector<HTMLSelectElement>('#s-SCH-1 .sched-agent-select select')!;
+    select.value = 'arcadia';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(page.querySelector('#sg-arcadia')).not.toBeNull());
+    expect(page.runs.has('SCH-1')).toBe(false);
+
+    // 旧 agent 的 turns.list 此时返回，必须被丢弃
+    resolveRuns({
+      turns: [
+        {
+          agent: 'starlight',
+          chat_id: baseSchedule.chat_id,
+          tag: 'g1',
+          origin: 'schedule',
+          schedule: 'SCH-1',
+          message_id: 'om_00000000000000000000000000000001',
+          started_at_ms: 1700000000000,
+          ended_at_ms: 1700000005000,
+          end: 'done',
+          tool_steps: 1,
+        },
+      ],
+      more: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await page.updateComplete;
+
+    expect(page.runs.has('SCH-1')).toBe(false);
+    expect(page.querySelector<HTMLDetailsElement>('#s-SCH-1 details.sched-runs')?.open).toBe(false);
   });
 });

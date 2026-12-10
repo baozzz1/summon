@@ -24,8 +24,26 @@ pub struct ScheduleStore {
     fail_after_write: AtomicU8,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleAgentMismatch {
+    pub expected: String,
+    pub actual: String,
+}
+
+impl std::fmt::Display for ScheduleAgentMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let expected = &self.expected;
+        let actual = &self.actual;
+        f.write_str(&summon_i18n::format!("r8b8ceee209"))
+    }
+}
+
+impl std::error::Error for ScheduleAgentMismatch {}
+
 #[derive(Debug, Default)]
 pub struct SchedulePatch {
+    /// 锁内前置校验：若指定，当前记录的 `agent` 必须一致才允许写入。
+    pub expected_agent: Option<String>,
     pub agent: Option<String>,
     pub rhythm: Option<(summon_core::Kind, String)>,
     pub prompt: Option<String>,
@@ -366,6 +384,15 @@ impl ScheduleStore {
                 .iter_mut()
                 .find(|schedule| schedule.id == id)
                 .with_context(|| summon_i18n::format!("rca76a985fd"))?;
+            if let Some(expected) = patch.expected_agent.as_deref() {
+                if schedule.agent != expected {
+                    return Err(ScheduleAgentMismatch {
+                        expected: expected.to_string(),
+                        actual: schedule.agent.clone(),
+                    }
+                    .into());
+                }
+            }
             let before = schedule.clone();
             let rescheduled = patch
                 .rhythm
@@ -450,6 +477,7 @@ impl ScheduleStore {
         self.edit(
             id,
             SchedulePatch {
+                expected_agent: None,
                 agent: None,
                 rhythm: Some((kind, spec.to_string())),
                 prompt: Some(prompt.to_string()),
@@ -990,6 +1018,48 @@ mod tests {
                 .unwrap();
             assert_eq!(same.revision, updated.revision);
         }
+    }
+
+    #[test]
+    fn edit_rejects_when_expected_agent_drifts_without_mutating_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = ScheduleStore::new(tmp.path());
+        let mut original = schedule("SCH-1");
+        original.chat_type = "group".into();
+        st.add(&original).unwrap();
+
+        st.edit(
+            "SCH-1",
+            SchedulePatch {
+                expected_agent: Some("a".into()),
+                agent: Some("b".into()),
+                ..Default::default()
+            },
+            "2026-08-28T09:00:00+08:00",
+        )
+        .unwrap();
+
+        let err = st
+            .edit(
+                "SCH-1",
+                SchedulePatch {
+                    expected_agent: Some("a".into()),
+                    prompt: Some("stale write".into()),
+                    ..Default::default()
+                },
+                "2026-08-28T09:01:00+08:00",
+            )
+            .unwrap_err();
+        let mismatch = err
+            .downcast_ref::<ScheduleAgentMismatch>()
+            .expect("expected ScheduleAgentMismatch");
+        assert_eq!(mismatch.expected, "a");
+        assert_eq!(mismatch.actual, "b");
+
+        let persisted = st.load().unwrap();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].agent, "b");
+        assert_eq!(persisted[0].prompt, original.prompt);
     }
 
     /// 编辑语义的核心:**改节律 → `last_fired` 置 now**(否则下一 tick 立刻补触发一次),

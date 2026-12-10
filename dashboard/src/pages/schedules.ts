@@ -62,6 +62,19 @@ export interface Group {
   subs: SubGroup[];
 }
 
+function cmpStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareSchedules(a: ScheduleView, b: ScheduleView): number {
+  return (
+    Number(!a.enabled) - Number(!b.enabled) ||
+    cmpStr(a.agent, b.agent) ||
+    cmpStr(a.chat_id, b.chat_id) ||
+    cmpStr(a.id, b.id)
+  );
+}
+
 const KIND_GROUPS = [
   { key: 'once', get title() { return translate('d3de42d'); }, kinds: ['once'] },
   { key: 'repeat', get title() { return translate('dad3221'); }, kinds: ['interval', 'cron'] },
@@ -140,7 +153,7 @@ export class SchedulesPage extends PageBase {
   }
 
   private replace(v: ScheduleView) {
-    this.list = this.list.map((x) => (x.id === v.id ? v : x));
+    this.list = this.list.map((x) => (x.id === v.id ? v : x)).sort(compareSchedules);
     this.requestUpdate();
   }
 
@@ -186,12 +199,17 @@ export class SchedulesPage extends PageBase {
     this.runs.set(s.id, { open, loading: need, ...(cur?.turns ? { turns: cur.turns } : {}) });
     this.requestUpdate();
     if (!need) return;
-    const keep = () => this.runs.get(s.id)?.open ?? open;
+    const isCurrent = () => {
+      const latest = this.list.find((x) => x.id === s.id);
+      return !!latest && latest.agent === s.agent && this.runs.has(s.id);
+    };
     try {
       const page = await this.call('turns.list', { agent: s.agent, schedule: s.id, limit: 10 });
-      this.runs.set(s.id, { open: keep(), loading: false, turns: page.turns });
+      if (!isCurrent()) return;
+      this.runs.set(s.id, { open: this.runs.get(s.id)!.open, loading: false, turns: page.turns });
     } catch (err) {
-      this.runs.set(s.id, { open: keep(), loading: false, error: errorMessage(err) });
+      if (!isCurrent()) return;
+      this.runs.set(s.id, { open: this.runs.get(s.id)!.open, loading: false, error: errorMessage(err) });
     }
     this.requestUpdate();
   }

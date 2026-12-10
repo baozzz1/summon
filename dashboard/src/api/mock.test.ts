@@ -110,5 +110,18 @@ describe('定时任务切换 Agent', () => {
     expect(badErr.ok).toBe(false);
     expect(!badErr.ok && badErr.error.code).toBe('invalid');
     expect(!badErr.ok && badErr.error.key).toBe('agent');
+
+    // 同一次编辑带合法 agent 与非法 when/prompt 时，校验失败不得污染内存里的 agent。
+    const mixedErr = await call('schedules.edit', { id: 'SCH-1', edit: { agent: 'starlight', when: 'not a rhythm' } }, {});
+    expect(mixedErr.ok).toBe(false);
+    expect(!mixedErr.ok && mixedErr.error.code).toBe('invalid');
+    expect(!mixedErr.ok && mixedErr.error.key).toBe('when');
+    expect(s.schedules.find((x) => x.id === 'SCH-1')?.agent).toBe('arcadia');
+
+    const emptyPromptErr = await call('schedules.edit', { id: 'SCH-1', edit: { agent: 'starlight', prompt: '   ' } }, {});
+    expect(emptyPromptErr.ok).toBe(false);
+    expect(!emptyPromptErr.ok && emptyPromptErr.error.code).toBe('invalid');
+    expect(!emptyPromptErr.ok && emptyPromptErr.error.key).toBe('prompt');
+    expect(s.schedules.find((x) => x.id === 'SCH-1')?.agent).toBe('arcadia');
   });
 });

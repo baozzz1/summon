@@ -1404,28 +1404,34 @@ const H: Record<string, Handler> = {
 
   'schedules.edit': (srv, p: { id: string; edit: { agent?: string; when?: string; prompt?: string; output?: string; context?: string } }) => {
     const s = srv.schedules.find((x) => x.id === p.id) ?? fail('not_found', '定时任务不存在');
+    let nextAgent: string | undefined;
     if (p.edit.agent !== undefined) {
       const target = p.edit.agent.trim();
       if (!target) fail('invalid', '执行 Agent 不能为空', 'agent');
       if (target !== s.agent) {
         const c = srv.chats.find((x) => x.chat_id === s.chat_id);
-        if (c?.kind === 'p2p') fail('invalid', '私聊定时任务绑定当前机器人，不能切换执行 Agent', 'agent');
+        if (c?.kind !== 'group') fail('invalid', '仅群聊定时任务支持切换执行 Agent', 'agent');
         const found = srv.agents.find((a) => a.alias === target);
         if (!found || found.load_error || !found.routable || !found.enabled) {
           fail('invalid', `目标 Agent「${target}」当前不可用于执行定时任务`, 'agent');
         }
-        s.agent = target;
+        nextAgent = target;
       }
     }
+    let nextWhen: { when: string; kind: string; spec: string; human: string; next_fire: string | undefined } | undefined;
     if (p.edit.when !== undefined) {
       const r = parseWhen(p.edit.when, new Date());
       if (!r.ok) fail('invalid', r.error, 'when');
-      else Object.assign(s, { when: p.edit.when, kind: r.kind, spec: r.spec, human: r.human, next_fire: s.enabled ? r.next[0] : undefined });
+      else nextWhen = { when: p.edit.when, kind: r.kind, spec: r.spec, human: r.human, next_fire: s.enabled ? r.next[0] : undefined };
     }
+    let nextPrompt: string | undefined;
     if (p.edit.prompt !== undefined) {
       if (!p.edit.prompt.trim()) fail('invalid', '提示词不能为空', 'prompt');
-      s.prompt = p.edit.prompt;
+      nextPrompt = p.edit.prompt;
     }
+    if (nextAgent !== undefined) s.agent = nextAgent;
+    if (nextWhen) Object.assign(s, nextWhen);
+    if (nextPrompt !== undefined) s.prompt = nextPrompt;
     if (p.edit.output !== undefined) s.output = p.edit.output;
     if (p.edit.context !== undefined) s.context = p.edit.context;
     srv.bump('schedules');
@@ -2138,7 +2144,7 @@ function scheduleView(srv: MockServer, s: MockSchedule): ScheduleView {
   const { when: _when, ...rest } = s;
   void _when;
   const agent_options =
-    c?.kind === 'p2p'
+    c?.kind !== 'group'
       ? []
       : srv.agents
           .filter((a) => !a.load_error && a.routable && a.enabled)

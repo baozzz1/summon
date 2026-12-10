@@ -7101,7 +7101,8 @@
   "rb63d2914f7": "no reason recorded by claude",
   "r5a8e13c7f0": "no compaction result within the wait",
   "ra6d9997b67": "Agent must not be empty",
-  "r6148be4487": "Direct-message schedules are bound to the current bot and cannot switch agent",
+  "r6148be4487": "Only group-chat schedules can switch agent",
   "re76cfd0b6d": "Target agent '{target}' does not exist or has invalid config",
-  "rce9dec9733": "Target agent '{target}' is not available to run schedules"
+  "rce9dec9733": "Target agent '{target}' is not available to run schedules",
+  "r8b8ceee209": "Schedule agent was changed concurrently (expected '{expected}', found '{actual}'); refresh and retry"
 }

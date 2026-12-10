@@ -11,7 +11,7 @@ use summon_core::{ScheduleContext, ScheduleOutput};
 use super::types::{ScheduleEdit, ScheduleView, WhenCheck};
 use super::{internal, invalid, outcome, params, reply, rfc3339, ApiEnv};
 use crate::runtime::dashboard::server::{ApiCtx, ApiError, ErrorCode};
-use crate::schedule::schedule_store::SchedulePatch;
+use crate::schedule::schedule_store::{ScheduleAgentMismatch, SchedulePatch};
 
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
@@ -94,7 +94,7 @@ impl<'a> Viewer<'a> {
             &self.snapshot,
         );
         let editable = decision.is_allowed();
-        let agent_options = if s.chat_type == "p2p" || !editable {
+        let agent_options = if !editable || !summon_core::authz::is_group_chat(&s.chat_type) {
             Vec::new()
         } else {
             self.agent_options.clone()
@@ -231,6 +231,14 @@ fn find(env: &ApiEnv, id: &str) -> Result<Schedule, ApiError> {
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, summon_i18n::format!("rc7b0c49dde")))
 }
 
+fn map_store_edit_error(e: anyhow::Error) -> ApiError {
+    if e.is::<ScheduleAgentMismatch>() {
+        ApiError::new(ErrorCode::Conflict, e.to_string())
+    } else {
+        internal(format!("{e:#}"))
+    }
+}
+
 #[derive(Deserialize)]
 struct EditParams {
     id: String,
@@ -262,7 +270,7 @@ pub(crate) fn edit(ctx: &ApiCtx, p: Value) -> Result<Value, ApiError> {
                     return Err(invalid(summon_i18n::text!("ra6d9997b67")).with_key("agent"));
                 }
                 if target != current.agent {
-                    if current.chat_type == "p2p" {
+                    if !summon_core::authz::is_group_chat(&current.chat_type) {
                         return Err(invalid(summon_i18n::text!("r6148be4487")).with_key("agent"));
                     }
                     let agents = env.agents();
@@ -279,6 +287,7 @@ pub(crate) fn edit(ctx: &ApiCtx, p: Value) -> Result<Value, ApiError> {
             None => None,
         };
         let patch = SchedulePatch {
+            expected_agent: Some(current.agent.clone()),
             agent,
             rhythm: req
                 .edit
@@ -327,7 +336,7 @@ pub(crate) fn edit(ctx: &ApiCtx, p: Value) -> Result<Value, ApiError> {
         let (updated, _) = env
             .schedule_store()
             .edit(&req.id, patch, &ctx.now.to_rfc3339())
-            .map_err(|e| internal(format!("{e:#}")))?;
+            .map_err(map_store_edit_error)?;
         Ok(view_of(env, ctx, &updated))
     })();
     env.audit(ctx, "schedules", &keys, &outcome(&result));
@@ -347,11 +356,20 @@ pub(crate) fn set_enabled(ctx: &ApiCtx, p: Value) -> Result<Value, ApiError> {
     let result = (|| {
         let current = find(env, &req.id)?;
         env.require(ctx, &Target::Agent(&current.agent))?;
-        // 停用即归档,重新启用移回来:存储层在锁内按启停状态迁移文件。
-        env.schedule_store()
-            .set_enabled(&req.id, req.enabled)
-            .map_err(|e| internal(format!("{e:#}")))?;
-        Ok(view_of(env, ctx, &find(env, &req.id)?))
+        // 停用即归档,重新启用移回来:存储层在锁内按启停状态迁移文件并校验归属未漂移。
+        let (updated, _) = env
+            .schedule_store()
+            .edit(
+                &req.id,
+                SchedulePatch {
+                    expected_agent: Some(current.agent.clone()),
+                    enabled: Some(req.enabled),
+                    ..Default::default()
+                },
+                &ctx.now.to_rfc3339(),
+            )
+            .map_err(map_store_edit_error)?;
+        Ok(view_of(env, ctx, &updated))
     })();
     env.audit(ctx, "schedules", &keys, &outcome(&result));
     reply(&result?)
@@ -661,5 +679,81 @@ mod tests {
             (err.code, err.key.as_deref()),
             (ErrorCode::Invalid, Some("agent"))
         );
+    }
+
+    #[test]
+    fn non_group_chat_types_fail_closed_and_topic_group_allows_switch() {
+        let kit = kit();
+        let store = kit.env().schedule_store();
+        for (id, chat_type) in [
+            ("SCH-EMPTY", ""),
+            ("SCH-UNKNOWN", "channel"),
+            ("SCH-TOPIC", "topic_group"),
+        ] {
+            store
+                .add(&Schedule {
+                    chat_type: chat_type.to_string(),
+                    ..schedule(id, "starlight", Kind::Cron, "0 9 * * *", true)
+                })
+                .unwrap();
+        }
+        let owner = kit.owner();
+        let list = kit.call(&owner, super::list, json!({})).unwrap();
+        let by_id = |id: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == id)
+                .unwrap()
+                .clone()
+        };
+
+        for id in ["SCH-EMPTY", "SCH-UNKNOWN"] {
+            assert_eq!(by_id(id)["agent_options"], json!([]), "{id}");
+            let err = kit
+                .call(
+                    &owner,
+                    edit,
+                    json!({"id": id, "edit": {"agent": "arcadia"}}),
+                )
+                .unwrap_err();
+            assert_eq!(
+                (err.code, err.key.as_deref()),
+                (ErrorCode::Invalid, Some("agent")),
+                "{id}"
+            );
+        }
+
+        assert_eq!(
+            by_id("SCH-TOPIC")["agent_options"],
+            json!(["arcadia", "starlight"])
+        );
+        let moved = kit
+            .call(
+                &owner,
+                edit,
+                json!({"id": "SCH-TOPIC", "edit": {"agent": "arcadia"}}),
+            )
+            .unwrap();
+        assert_eq!(moved["agent"], "arcadia");
+    }
+
+    #[test]
+    fn agent_drift_under_store_lock_maps_to_conflict() {
+        let kit = kit();
+        let store = kit.env().schedule_store();
+        let err = store
+            .edit(
+                "SCH-1",
+                SchedulePatch {
+                    expected_agent: Some("arcadia".into()),
+                    prompt: Some("stale".into()),
+                    ..Default::default()
+                },
+                "2026-10-21T09:30:00+08:00",
+            )
+            .unwrap_err();
+        let api_err = map_store_edit_error(err);
+        assert_eq!(api_err.code, ErrorCode::Conflict);
     }
 }
