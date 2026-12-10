@@ -1778,7 +1778,8 @@ fn task_text_and_addressing(
     }
 }
 
-/// 一条消息作为普通对话交给 agent 时的正文:去掉开头那个 @本 bot,其余 @ 渲染成 `@名字`。
+/// 一条消息作为普通对话交给 agent 时的正文:去掉开头那个 @本 bot,其余 @ 渲染成 `@名字`,
+/// 句中仍指向本 bot 的 @ 标明 `(你)` / `(you)` 以避免身份混淆。
 /// 返回值第二项 = 开头确实 @ 了本 bot。
 fn conversation_text(
     text: &str,
@@ -1793,9 +1794,72 @@ fn conversation_text(
         None => (text.to_string(), false),
     };
     (
-        summon_core::ipc::render_mentions(&visible, mentions),
+        summon_core::ipc::render_mentions_with_self(&visible, mentions, bot_open_id),
         was_stripped,
     )
+}
+
+/// 渲染正文前补齐本 bot 的 open_id:
+/// - 群聊直接复用准入阶段已取得的 `admission_bot_open_id`;
+/// - 私聊不带 @ 时直接返回 None,不发任何网络请求;
+/// - 私聊带 @ 时 best-effort 查询一次(命中缓存 0 HTTP,失败返回 None 绝不阻断私聊),
+///   用于剥离句首 `@自己` 并对句中 `@自己` 做消歧渲染。
+fn resolve_render_bot_open_id(
+    is_group: bool,
+    admission_bot_open_id: Option<String>,
+    mentions: &[summon_core::ipc::Mention],
+    fetch_bot_open_id: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if is_group || admission_bot_open_id.is_some() {
+        return admission_bot_open_id;
+    }
+    if mentions.is_empty() {
+        return None;
+    }
+    fetch_bot_open_id()
+}
+
+/// 收集群消息里除本 bot 之外被同时 @ 到的其他 bot 名字,供 prompt 末尾追加共 @ 提示:
+/// - 私聊始终返回空(私聊没有其他 bot);
+/// - `bot_open_id` 缺失时 fail-closed 返回空,绝不把未知归属的 mention(含自己)报成其他 bot;
+/// - 排除本 bot 自己,并过滤飞书 `mentioned_type` 或本群已知 peers 明确为真人的成员;
+/// - 对非空 trim 后的名字去重保序输出。
+fn collect_co_mentioned_bots(
+    is_group: bool,
+    bot_open_id: Option<&str>,
+    mentions: &[summon_core::ipc::Mention],
+    known_peers: &[summon_core::peers::Peer],
+) -> Vec<String> {
+    if !is_group {
+        return Vec::new();
+    }
+    let Some(me) = bot_open_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for m in mentions {
+        let oid = m.open_id.trim();
+        if oid.is_empty() || oid == me || m.key == "@_all" {
+            continue;
+        }
+        let observed_kind = summon_core::peers::PeerKind::from_mentioned_type(&m.kind);
+        if observed_kind == summon_core::peers::PeerKind::Human {
+            continue;
+        }
+        if observed_kind == summon_core::peers::PeerKind::Unknown
+            && known_peers
+                .iter()
+                .any(|p| p.open_id == oid && p.kind == summon_core::peers::PeerKind::Human)
+        {
+            continue;
+        }
+        let name = m.name.trim();
+        if !name.is_empty() && seen.insert(name.to_string()) {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 /// 获准的 `/new <内容>` 不转发给 agent:改写成以 `<内容>` 起头、要求新上下文的普通对话,chat 线程
@@ -4719,6 +4783,12 @@ pub(super) fn agent_dispatcher_with_stores(
                 //     字符就是用户真正写的第一个字;非开头的 @本bot 保留为信息(agent 据此判断
                 //     意图——可能只是被 CC,不需要响应)。
                 //   ② 把其余 @ 占位渲染成 @名字(不带 open_id;bot 回 @ 由出站层查 peers 解析)。
+                // 群聊准入已取得 bot_open_id;私聊仅在消息实际带有 @ 时 best-effort 补查一次,
+                // 查不到仍保持 None 绝不阻断私聊。
+                let bot_open_id =
+                    resolve_render_bot_open_id(is_group, bot_open_id, &msg.mentions, || {
+                        fc.bot_open_id().ok()
+                    });
                 let slash_addressed = command_is_addressed(
                     is_group,
                     bot_open_id.as_deref(),
@@ -4813,19 +4883,23 @@ pub(super) fn agent_dispatcher_with_stores(
                         log(&summon_i18n::format!("ra61317464a", agent.name));
                     }
                 }
-                // 多 bot 共 @ 提示:收集本条消息里 @ 到的其他 bot 名字(不含自己),
-                // 供 handle_task 在 prompt 末尾追加一条「同时 @ 了谁」的提示,
-                // 帮 agent 判断自己是不是主要收件人。best-effort,只看名字不看 open_id。
-                let co_mentioned: Vec<String> = msg
-                    .mentions
-                    .iter()
-                    .filter(|m| match bot_open_id.as_deref() {
-                        Some(me) => m.open_id != me,
-                        None => true,
-                    })
-                    .map(|m| m.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .collect();
+                // 多 bot 共 @ 提示:只在群聊且已知本 bot open_id 时收集其他非真人 bot 名字,
+                // 供 handle_task 在 prompt 末尾追加「同时 @ 了谁」的提示。
+                let known_peers = if is_group && !msg.mentions.is_empty() {
+                    let tag = chat_tag(&chat_type, &chat_id);
+                    peers_store
+                        .load(&tag)
+                        .map(|file| file.peers)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let co_mentioned = collect_co_mentioned_bots(
+                    is_group,
+                    bot_open_id.as_deref(),
+                    &msg.mentions,
+                    &known_peers,
+                );
                 let task = ChatTask {
                     // 普通入站消息不是定时任务。
                     schedule_notice: None,
@@ -10383,6 +10457,181 @@ mod peer_talk_gate_tests {
             GroupMentionAdmission::Admit,
             "p2p 不依赖 bot_open_id 网络查询"
         );
+    }
+
+    #[test]
+    fn conversation_text_strips_leading_self_and_annotates_mid_sentence_self() {
+        let mentions = vec![
+            summon_core::ipc::Mention {
+                open_id: "ou_me".into(),
+                key: "@_user_1".into(),
+                name: "青龙机器人".into(),
+                kind: "bot".into(),
+            },
+            summon_core::ipc::Mention {
+                open_id: "ou_human".into(),
+                key: "@_user_2".into(),
+                name: "张三".into(),
+                kind: "user".into(),
+            },
+        ];
+        // 句首 @自己 照常剥离，其他 mention 保持 @名字
+        let (leading_text, stripped) =
+            conversation_text("@_user_1 帮 @_user_2 看下", &mentions, Some("ou_me"));
+        assert!(stripped);
+        assert_eq!(leading_text, "帮 @张三 看下");
+
+        // 句中 @自己 保留并标注为自己（中英文均生效）
+        let (mid_zh, mid_stripped) =
+            summon_core::i18n::with_language(summon_core::i18n::Language::Chinese, || {
+                conversation_text(
+                    "帮我看下 @_user_1 和 @_user_2 的区别",
+                    &mentions,
+                    Some("ou_me"),
+                )
+            });
+        assert!(!mid_stripped);
+        assert_eq!(mid_zh, "帮我看下 @青龙机器人(你) 和 @张三 的区别");
+
+        let (mid_en, _) =
+            summon_core::i18n::with_language(summon_core::i18n::Language::English, || {
+                conversation_text("check @_user_1 and @_user_2", &mentions, Some("ou_me"))
+            });
+        assert_eq!(mid_en, "check @青龙机器人 (you) and @张三");
+
+        // 身份缓存、slash 与 handoff 解析仍使用原始 mentions，不受 (你) 标注污染
+        let raw_identities: Vec<(String, String)> = mentions
+            .iter()
+            .map(|m| (m.open_id.clone(), m.name.clone()))
+            .collect();
+        let cached = identities_to_cache("ou_human", "张三", "用户(ou_human)", &raw_identities);
+        assert!(cached.contains(&("ou_me".to_string(), "青龙机器人".to_string())));
+        assert_eq!(
+            summon_core::ipc::strip_mentions_text("@_user_1 /compact", &mentions),
+            "/compact"
+        );
+        assert_eq!(
+            summon_core::ipc::slash_command_text("@_user_1 /compact", &mentions, CliDriver::Claude),
+            Some("/compact".to_string())
+        );
+        let handoff = summon_core::handoff::handoff_command(
+            "@_user_1 /handoff @_user_2 收尾",
+            &mentions,
+            Some("ou_me"),
+        )
+        .expect("handoff 应解析成功");
+        assert_eq!(handoff.target.as_ref().unwrap().name, "张三");
+        assert_eq!(handoff.note, "收尾");
+    }
+
+    #[test]
+    fn collect_co_mentioned_bots_enforces_chat_identity_and_kind_boundaries() {
+        let make_mention =
+            |open_id: &str, key: &str, name: &str, kind: &str| summon_core::ipc::Mention {
+                open_id: open_id.into(),
+                key: key.into(),
+                name: name.into(),
+                kind: kind.into(),
+            };
+        let mentions = vec![
+            make_mention("ou_me", "@_user_1", "青龙机器人", "bot"),
+            make_mention("ou_human_kind", "@_user_2", "张三", "user"),
+            make_mention("ou_human_peer", "@_user_3", "李四", ""),
+            make_mention("ou_bot_a", "@_user_4", " 白虎 ", "bot"),
+            make_mention("ou_bot_b", "@_user_5", "朱雀", ""),
+            make_mention("ou_bot_a_dup", "@_user_6", "白虎", "bot"),
+            make_mention("ou_blank", "@_user_7", "   ", "bot"),
+            make_mention("", "@_all", "所有人", ""),
+            make_mention("", "@_user_8", "未知归属", ""),
+            make_mention("ou_all_sentinel", "@_all", "全员", "bot"),
+        ];
+        let known_peers = vec![
+            summon_core::peers::Peer {
+                open_id: "ou_human_peer".into(),
+                name: "李四".into(),
+                kind: summon_core::peers::PeerKind::Human,
+            },
+            summon_core::peers::Peer {
+                open_id: "ou_bot_b".into(),
+                name: "朱雀".into(),
+                kind: summon_core::peers::PeerKind::Bot,
+            },
+        ];
+
+        // 私聊始终为空
+        assert!(
+            collect_co_mentioned_bots(false, Some("ou_me"), &mentions, &known_peers).is_empty()
+        );
+        // bot_open_id 缺失或空串时 fail-closed 返回空
+        assert!(collect_co_mentioned_bots(true, None, &mentions, &known_peers).is_empty());
+        assert!(collect_co_mentioned_bots(true, Some("  "), &mentions, &known_peers).is_empty());
+        // 群聊排除自己、过滤 kind=="user" 与 peers 已知真人、保留其他 bot 且去重保序
+        assert_eq!(
+            collect_co_mentioned_bots(true, Some("ou_me"), &mentions, &known_peers),
+            vec!["白虎".to_string(), "朱雀".to_string()]
+        );
+    }
+
+    #[test]
+    fn p2p_render_bot_open_id_only_fetches_when_mentions_present() {
+        let self_mention = vec![summon_core::ipc::Mention {
+            open_id: "ou_me".into(),
+            key: "@_user_1".into(),
+            name: "飞书本名".into(),
+            kind: "bot".into(),
+        }];
+
+        // 私聊无 mention:绝不触发 bot_open_id 查询
+        let mut calls = 0;
+        let id = resolve_render_bot_open_id(false, None, &[], || {
+            calls += 1;
+            Some("ou_me".into())
+        });
+        assert_eq!(id, None);
+        assert_eq!(calls, 0);
+
+        // 私聊带 mention:best-effort 解析 bot_open_id，识别句首/句中 @自己，且 co_mentioned 始终为空
+        let mut calls = 0;
+        let resolved = resolve_render_bot_open_id(false, None, &self_mention, || {
+            calls += 1;
+            Some("ou_me".into())
+        });
+        assert_eq!(resolved.as_deref(), Some("ou_me"));
+        assert_eq!(calls, 1);
+        let (leading, stripped) =
+            conversation_text("@_user_1 你好", &self_mention, resolved.as_deref());
+        assert!(stripped);
+        assert_eq!(leading, "你好");
+        let (mid, mid_stripped) =
+            summon_core::i18n::with_language(summon_core::i18n::Language::Chinese, || {
+                conversation_text(
+                    "这里提一下 @_user_1 帮我看下",
+                    &self_mention,
+                    resolved.as_deref(),
+                )
+            });
+        assert!(!mid_stripped);
+        assert_eq!(mid, "这里提一下 @飞书本名(你) 帮我看下");
+        assert!(
+            collect_co_mentioned_bots(false, resolved.as_deref(), &self_mention, &[]).is_empty()
+        );
+
+        // 私聊带 mention 但查询失败:降级返回 None 不阻断，co_mentioned 仍为空
+        let degraded = resolve_render_bot_open_id(false, None, &self_mention, || None);
+        assert_eq!(degraded, None);
+        assert!(
+            collect_co_mentioned_bots(false, degraded.as_deref(), &self_mention, &[]).is_empty()
+        );
+
+        // 群聊复用准入阶段拿到的 bot_open_id，不再重复调用
+        let mut group_calls = 0;
+        let group_id =
+            resolve_render_bot_open_id(true, Some("ou_group_me".into()), &self_mention, || {
+                group_calls += 1;
+                Some("ou_other".into())
+            });
+        assert_eq!(group_id.as_deref(), Some("ou_group_me"));
+        assert_eq!(group_calls, 0);
     }
 
     #[test]

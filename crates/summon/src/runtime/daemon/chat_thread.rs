@@ -7,6 +7,42 @@ use summon_core::messaging::result_control::is_silent_reset_result;
 use summon_core::reply_card::ReplyInput;
 use summon_core::turn_gate::{GateSettings, Gated, ToolLedger};
 
+/// 生成 PRIMER 中的当前身份与会话声明:明确本地配置别名、展示名、飞书真实机器人名
+/// 以及当前是私聊还是群聊,避免飞书机器人名与本地配置名不同时发生身份错乱。
+pub(crate) fn compose_self_identity_primer(
+    agent: &Agent,
+    chat_type: &str,
+    feishu_bot_name: Option<&str>,
+) -> String {
+    let mut lines = vec![summon_i18n::text!("primer.self_identity.heading").to_string()];
+    let name = agent.name.trim();
+    let display = agent.display.trim();
+    if !display.is_empty() && display != name {
+        lines.push(summon_i18n::format!(
+            "primer.self_identity.local_name_with_display",
+            name = name,
+            display = display
+        ));
+    } else {
+        lines.push(summon_i18n::format!(
+            "primer.self_identity.local_name",
+            name = name
+        ));
+    }
+    if let Some(feishu_name) = feishu_bot_name.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(summon_i18n::format!(
+            "primer.self_identity.feishu_name",
+            feishu_name = feishu_name
+        ));
+    }
+    if summon_core::authz::is_group_chat(chat_type) {
+        lines.push(summon_i18n::text!("primer.self_identity.chat_group").to_string());
+    } else {
+        lines.push(summon_i18n::text!("primer.self_identity.chat_p2p").to_string());
+    }
+    lines.join("\n")
+}
+
 /// 普通 chat 与 Session Takeover 共用的目标 agent 身份合成。Takeover 在启动 staging 前调用，
 /// 保证 resume 的第一刻就使用目标 Bot 的 SOUL/记忆/peers，而不是源终端的 agent profile。
 pub(crate) fn compose_chat_primer(
@@ -18,6 +54,7 @@ pub(crate) fn compose_chat_primer(
     // 本会话生效的分级开关。`agent.reactions` / `agent.feed` 决定 PRIMER 的可选段;入口留成
     // 整份快照 —— 下一个「按开关注入/不注入某段」的需求不必再改这条签名。
     settings: ResolvedSettings,
+    feishu_bot_name: Option<&str>,
 ) -> String {
     let mut primer = system_prompt_with_instructions(
         agent,
@@ -34,6 +71,11 @@ pub(crate) fn compose_chat_primer(
             },
         ),
     );
+    let self_identity = compose_self_identity_primer(agent, chat_type, feishu_bot_name);
+    if !self_identity.is_empty() {
+        primer.push_str("\n\n");
+        primer.push_str(&self_identity);
+    }
     let memory = summon_core::memory::compose_memory_index(&crate::memory::resolve_layers(agent));
     if !memory.is_empty() {
         primer.push_str("\n\n");
@@ -71,11 +113,16 @@ pub(crate) fn compose_chat_primer(
     primer
 }
 
+fn feishu_bot_name_best_effort(fc: &FeishuClient) -> Option<String> {
+    fc.bot_info().ok().map(|info| info.app_name)
+}
+
 pub(crate) fn prepare_chat_system_prompt_file(
     agent: &Agent,
     chat_type: &str,
     chat_id: &str,
     target_session: &str,
+    feishu_bot_name: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     let messaging = resolve_messaging(agent);
     let emoji_file = write_emoji_file(
@@ -85,7 +132,15 @@ pub(crate) fn prepare_chat_system_prompt_file(
         [&messaging.working_reaction, &messaging.done_reaction],
     )?;
     let settings = chat_meta::resolve_settings(agent, target_session, &messaging);
-    let primer = compose_chat_primer(agent, &messaging, &emoji_file, chat_type, chat_id, settings);
+    let primer = compose_chat_primer(
+        agent,
+        &messaging,
+        &emoji_file,
+        chat_type,
+        chat_id,
+        settings,
+        feishu_bot_name,
+    );
     let path = crate::session::session::system_prompt_path(agent, target_session);
     crate::runtime::fsio::atomic_write(&path, primer.as_bytes())?;
     Ok(path)
@@ -3222,6 +3277,7 @@ pub(super) fn chat_thread_run(
                         &sess.tmux.session,
                         &record,
                     )?;
+                    let feishu_bot_name = feishu_bot_name_best_effort(&fc);
                     start_resumed_session(
                         &agent,
                         &sess,
@@ -3229,6 +3285,7 @@ pub(super) fn chat_thread_run(
                         &chat_id,
                         &inflight,
                         chat_settings,
+                        feishu_bot_name.as_deref(),
                     )?;
                     Ok(())
                 })();
@@ -5819,8 +5876,18 @@ pub(super) fn handle_task(
     };
     // 合成完整 system_prompt = 开发者意图(PRIMER,填 {emoji_file})+ 运营常驻要求
     //   (全局 ~/.summon/CLAUDE.md + per-agent CLAUDE.md;按需脚手架,缺/空则等于 base)。
-    let compose_primer =
-        || compose_chat_primer(agent, m, &emoji_file, chat_type, chat_id, settings);
+    let compose_primer = || {
+        let feishu_bot_name = feishu_bot_name_best_effort(fc);
+        compose_chat_primer(
+            agent,
+            m,
+            &emoji_file,
+            chat_type,
+            chat_id,
+            settings,
+            feishu_bot_name.as_deref(),
+        )
+    };
     // Claude 走启动期注入(--append-system-prompt-file):把 PRIMER 落盘供启动命令引用。
     // 缓存友好:claude headless(Subprocess)仅冷启写文件——resume 轮 PRIMER 已在 transcript 里,
     // 重写可能引入内容漂移且无益(stream_turn_headless 在 resume 轮已不再透传该 flag)。
@@ -10315,6 +10382,7 @@ fn start_resumed_session(
     chat_id: &str,
     inflight: &crate::runtime::inflight::InFlight,
     chat_settings: &ChatOverrides,
+    feishu_bot_name: Option<&str>,
 ) -> anyhow::Result<()> {
     let m = resolve_messaging(agent);
     let settings = ResolvedSettings::resolve(&m, chat_settings);
@@ -10331,6 +10399,7 @@ fn start_resumed_session(
         chat_type,
         chat_id,
         settings,
+        feishu_bot_name,
     ))?;
     match agent.capture_mode() {
         CaptureMode::Transcript => {
@@ -14504,7 +14573,7 @@ struct ResumeSources<'a> {
     wal: &'a crate::runtime::inbox_wal::InboxWal,
     peers: &'a crate::runtime::peers_store::PeersStore,
     frozen_epoch: &'a FeishuEpochIdentity,
-    prepare_prompt: fn(&Agent, &str, &str, &str) -> anyhow::Result<PathBuf>,
+    prepare_prompt: fn(&Agent, &str, &str, &str, Option<&str>) -> anyhow::Result<PathBuf>,
 }
 
 #[allow(clippy::too_many_arguments)] // 独立的路由、provider 与持久来源共同构成恢复边界。
@@ -14606,7 +14675,14 @@ fn resume_pending_turn_with_sources(
 
     // 升级后恢复旧 pending 轮也必须使用当前提示词与当前 emoji 候选表。刷新失败时保留 checkpoint
     // 等下次重试，不能退回盘上的旧 PRIMER 继续执行。
-    if let Err(error) = (sources.prepare_prompt)(agent, chat_type, chat_id, &sess.tmux.session) {
+    let feishu_bot_name = feishu_bot_name_best_effort(fc);
+    if let Err(error) = (sources.prepare_prompt)(
+        agent,
+        chat_type,
+        chat_id,
+        &sess.tmux.session,
+        feishu_bot_name.as_deref(),
+    ) {
         log(&summon_i18n::format!("rf6539b548c", agent.name));
         return false;
     }
@@ -15213,6 +15289,7 @@ mod tests {
                 "oc_resume_test",
                 &inflight,
                 &ChatOverrides::default(),
+                None,
             );
             assert_eq!(result.is_err(), fail, "{result:?}");
             let log = std::fs::read_to_string(crate::test_support::fake_rpc_server_log(tmp.path()))
@@ -18225,6 +18302,7 @@ mod tests {
             "group",
             "oc_current",
             ResolvedSettings::resolve(&m, &ChatOverrides::default()),
+            None,
         );
         assert!(
             primer.contains("另一个群(群)"),
@@ -18256,6 +18334,7 @@ mod tests {
                 chat_type,
                 "oc_current",
                 ResolvedSettings::resolve(&m, chat),
+                None,
             )
         };
         let inherit = ChatOverrides::default();
@@ -18295,6 +18374,7 @@ mod tests {
                 "group",
                 chat_id,
                 ResolvedSettings::resolve(&m, &ChatOverrides::default()),
+                None,
             )
         };
 
@@ -18330,6 +18410,7 @@ mod tests {
             "group",
             "oc_current",
             ResolvedSettings::resolve(&m, &ChatOverrides::default()),
+            None,
         );
         let soul = primer.find("# 自我认知(SOUL)\n我是阿卡迪亚").unwrap();
         let agent_layer = primer.find("# 常驻要求(本 agent)\nagent 层要求").unwrap();
@@ -18362,6 +18443,7 @@ mod tests {
                 "group",
                 "oc_current",
                 ResolvedSettings::resolve(&m, &ChatOverrides::default()),
+                None,
             );
             assert!(
                 !primer.contains("自我认知(SOUL)"),
@@ -18385,11 +18467,273 @@ mod tests {
             "group",
             chat_id,
             ResolvedSettings::resolve(&m, &ChatOverrides::default()),
+            None,
         );
         assert!(
             !primer.contains("跨会话索引"),
             "只有当前会话时整段跳过,不该渲染空索引:{primer}"
         );
+    }
+
+    #[test]
+    fn primer_declares_self_identity_feishu_bot_name_and_chat_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut agent: Agent = serde_yaml::from_str(
+            "name: synth-alias\ndisplay: 合成展示名\nruntime:\n  cli: claude\n",
+        )
+        .unwrap();
+        agent.dir = tmp.path().join("agents").join(&agent.name);
+        std::fs::create_dir_all(agent.state_dir()).unwrap();
+        let m = summon_core::config::builtin_messaging();
+        let settings = ResolvedSettings::resolve(&m, &ChatOverrides::default());
+
+        // 私聊 + 飞书机器人名与本地 name/display 均不同
+        let p2p_primer = compose_chat_primer(
+            &agent,
+            &m,
+            std::path::Path::new("/tmp/emoji.md"),
+            "p2p",
+            "oc_p2p",
+            settings,
+            Some("飞书真名机器人"),
+        );
+        assert!(p2p_primer.contains("# 当前身份与会话"), "{p2p_primer}");
+        assert!(
+            p2p_primer.contains("本地配置别名：synth-alias（展示名：合成展示名）"),
+            "{p2p_primer}"
+        );
+        assert!(
+            p2p_primer.contains("你在飞书中的机器人名称是「飞书真名机器人」，对话中出现 @飞书真名机器人 即指你本人。"),
+            "{p2p_primer}"
+        );
+        assert!(
+            p2p_primer.contains("当前为私聊会话，没有其他 bot，对方发来的消息默认都是对你说的。"),
+            "{p2p_primer}"
+        );
+
+        // 群聊 + feishu_bot_name = None 降级正常
+        let group_primer = compose_chat_primer(
+            &agent,
+            &m,
+            std::path::Path::new("/tmp/emoji.md"),
+            "group",
+            "oc_group",
+            settings,
+            None,
+        );
+        assert!(group_primer.contains("当前为群聊会话。"), "{group_primer}");
+        assert!(
+            !group_primer.contains("当前为私聊会话"),
+            "群聊不得误标为私聊:{group_primer}"
+        );
+        assert!(
+            !group_primer.contains("你在飞书中的机器人名称是"),
+            "无飞书机器人名时不应输出空名称句:{group_primer}"
+        );
+
+        // display 与 name 相同时不重复列展示名
+        let mut same_display = agent.clone();
+        same_display.display = "synth-alias".into();
+        let same_section = compose_self_identity_primer(&same_display, "topic_group", Some("  "));
+        assert!(same_section.contains("本地配置别名：synth-alias"));
+        assert!(!same_section.contains("展示名"));
+        assert!(same_section.contains("当前为群聊会话。"));
+        assert!(!same_section.contains("你在飞书中的机器人名称是"));
+
+        // 英文模式下完整无中文
+        let mut en_agent: Agent = serde_yaml::from_str(
+            "name: synth-alias\ndisplay: Synth Display\nruntime:\n  cli: claude\n",
+        )
+        .unwrap();
+        en_agent.dir = tmp.path().join("agents").join("en-agent");
+        std::fs::create_dir_all(en_agent.state_dir()).unwrap();
+        summon_core::i18n::with_language(summon_core::i18n::Language::English, || {
+            let m_en = summon_core::config::builtin_messaging();
+            let settings_en = ResolvedSettings::resolve(&m_en, &ChatOverrides::default());
+            let section_p2p =
+                compose_self_identity_primer(&en_agent, "p2p", Some("Feishu Bot Real"));
+            assert!(section_p2p.contains("# Current Identity and Chat"));
+            assert!(section_p2p
+                .contains("Local config alias: synth-alias (display name: Synth Display)"));
+            assert!(section_p2p.contains(
+                "Your Feishu bot name is \"Feishu Bot Real\"; any @Feishu Bot Real in the conversation refers to you."
+            ));
+            assert!(section_p2p.contains(
+                "This is a direct chat with no other bots; messages sent here are addressed to you by default."
+            ));
+            assert!(
+                !section_p2p
+                    .chars()
+                    .any(|c| (0x4E00..=0x9FFF).contains(&(c as u32))),
+                "英文身份段不得包含中文:{section_p2p}"
+            );
+
+            let section_group = compose_self_identity_primer(&en_agent, "group", None);
+            assert!(section_group.contains("This is a group chat."));
+            assert!(!section_group.contains("Your Feishu bot name is"));
+            assert!(
+                !section_group
+                    .chars()
+                    .any(|c| (0x4E00..=0x9FFF).contains(&(c as u32))),
+                "英文群聊身份段不得包含中文:{section_group}"
+            );
+
+            let full_en = compose_chat_primer(
+                &en_agent,
+                &m_en,
+                std::path::Path::new("/tmp/emoji.md"),
+                "p2p",
+                "oc_p2p_en",
+                settings_en,
+                Some("Feishu Bot Real"),
+            );
+            assert!(full_en.contains(&section_p2p));
+            assert!(full_en.contains("Only judge whether you are the main recipient when the message mentions **multiple bots**."));
+        });
+    }
+
+    #[test]
+    fn feishu_client_bot_info_wires_into_primer_file_and_pending_resume() {
+        let _process = crate::test_support::process_test_guard();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let bot_info_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_clone = bot_info_hits.clone();
+        let server_thread = std::thread::spawn(move || {
+            for request_index in 0..2 {
+                let request = server
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .expect("应收到 token + bot info 两跳请求");
+                let response = match request_index {
+                    0 => {
+                        assert!(request.url().contains("auth/v3/tenant_access_token"));
+                        tiny_http::Response::from_string(
+                            r#"{"code":0,"tenant_access_token":"t","expire":7200}"#,
+                        )
+                    }
+                    _ => {
+                        assert!(request.url().contains("/bot/v3/info"));
+                        hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tiny_http::Response::from_string(
+                            r#"{"code":0,"bot":{"app_name":"飞书实名机器","open_id":"ou_wired_bot"}}"#,
+                        )
+                    }
+                };
+                request.respond(response).unwrap();
+            }
+            assert!(
+                server
+                    .recv_timeout(Duration::from_millis(50))
+                    .unwrap()
+                    .is_none(),
+                "命中 bot_info 缓存后不应再发起二次 HTTP 请求"
+            );
+        });
+        let fc = FeishuClient::with_test_base(base);
+
+        // 1. FeishuClient -> prepare_chat_system_prompt_file 落盘接线
+        let tmp_direct = tempfile::tempdir().unwrap();
+        let mut direct_agent: Agent = serde_yaml::from_str(
+            "name: synth-alias\ndisplay: 合成展示名\nruntime:\n  cli: claude\n",
+        )
+        .unwrap();
+        direct_agent.dir = tmp_direct.path().join("agents").join(&direct_agent.name);
+        std::fs::create_dir_all(direct_agent.state_dir()).unwrap();
+        let direct_name = feishu_bot_name_best_effort(&fc);
+        let direct_path = prepare_chat_system_prompt_file(
+            &direct_agent,
+            "p2p",
+            "oc_p2p_wired",
+            "sess-wired",
+            direct_name.as_deref(),
+        )
+        .expect("PRIMER 文件应落盘成功");
+        let direct_text = std::fs::read_to_string(&direct_path).unwrap();
+        assert!(
+            direct_text.contains(
+                "你在飞书中的机器人名称是「飞书实名机器」，对话中出现 @飞书实名机器 即指你本人。"
+            ),
+            "落盘 PRIMER 应含飞书真实机器人名:{direct_text}"
+        );
+        assert!(
+            direct_text.contains("当前为私聊会话，没有其他 bot，对方发来的消息默认都是对你说的。"),
+            "落盘 PRIMER 应含私聊声明:{direct_text}"
+        );
+
+        // dry_run 客户端降级为 None，仍可正常落盘 PRIMER
+        let dry_path = prepare_chat_system_prompt_file(
+            &direct_agent,
+            "group",
+            "oc_group_dry",
+            "sess-dry",
+            feishu_bot_name_best_effort(&dry_fc()).as_deref(),
+        )
+        .expect("dry_run 降级时仍应落盘成功");
+        let dry_text = std::fs::read_to_string(&dry_path).unwrap();
+        assert!(!dry_text.contains("你在飞书中的机器人名称是"));
+        assert!(dry_text.contains("当前为群聊会话。"));
+
+        // 2. resume_pending_turn_with_sources -> fc.bot_info() -> prepare_chat_system_prompt_file 落盘接线
+        let (agent, tmp, wal, mut pending, peers, epoch) = resumed_turn_epoch_fixture();
+        let mut manifest: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(agent.manifest_path()).unwrap()).unwrap();
+        manifest["runtime"]["cli"] = "cursor".into();
+        manifest["runtime"]["capture"] = "cli".into();
+        std::fs::write(
+            agent.manifest_path(),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let agent = agent.reread().unwrap();
+        let scope = pending.delivery_scope.clone();
+        let tag = chat_tag("group", "oc_resume");
+        pending.cli = "cursor".into();
+        pending.session_id = None;
+        crate::runtime::inflight::write_pending(&agent.state_dir(), &tag, &pending).unwrap();
+        let session = format!("soul-{}-{tag}", agent.name);
+        write_chat_cwd_checked(&agent, &session, tmp.path().to_str().unwrap()).unwrap();
+        let sess = Session::with_name(&agent, session.clone(), 20, 20);
+        assert!(!resume_pending_turn_with_sources(
+            &agent,
+            &scope,
+            &sess,
+            &fc,
+            "oc_resume",
+            "group",
+            &crate::runtime::inflight::InFlight::new(),
+            ResolvedSettings::resolve(
+                &summon_core::config::builtin_messaging(),
+                &ChatOverrides::default(),
+            ),
+            ResumeSources {
+                wal: &wal,
+                peers: &peers,
+                frozen_epoch: &epoch,
+                prepare_prompt: |agent, chat_type, chat_id, session, feishu_bot_name| {
+                    prepare_chat_system_prompt_file(
+                        agent,
+                        chat_type,
+                        chat_id,
+                        session,
+                        feishu_bot_name,
+                    )?;
+                    anyhow::bail!("stop_after_primer")
+                },
+            },
+        ));
+        let resumed_primer_path = crate::session::session::system_prompt_path(&agent, &session);
+        let resumed_primer = std::fs::read_to_string(&resumed_primer_path).unwrap();
+        assert!(
+            resumed_primer.contains(
+                "你在飞书中的机器人名称是「飞书实名机器」，对话中出现 @飞书实名机器 即指你本人。"
+            ),
+            "pending 恢复重刷的 PRIMER 必须保留飞书真实机器人名:{resumed_primer}"
+        );
+        assert!(resumed_primer.contains("当前为群聊会话。"));
+
+        server_thread.join().unwrap();
+        assert_eq!(bot_info_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -20229,6 +20573,7 @@ mod tests {
                 "group",
                 "oc_1",
                 ResolvedSettings::resolve(&m, &chat),
+                None,
             )
         };
 
@@ -20263,6 +20608,7 @@ mod tests {
                 "group",
                 "oc_1",
                 ResolvedSettings::resolve(&m, &ChatOverrides::default()),
+                None,
             )
         };
         // 用内置段落里的整句断言:PRIMER 还叠着本机的 CLAUDE.md 与记忆索引。
@@ -21709,6 +22055,7 @@ mod tests {
         _: &str,
         _: &str,
         session: &str,
+        _: Option<&str>,
     ) -> anyhow::Result<PathBuf> {
         let path = crate::session::session::system_prompt_path(agent, session);
         crate::runtime::fsio::atomic_write(&path, b"fixture primer")?;
@@ -22129,7 +22476,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"d
                     wal: &wal,
                     peers: &peers,
                     frozen_epoch: &epoch,
-                    prepare_prompt: |agent, chat_type, chat_id, session| {
+                    prepare_prompt: |agent, chat_type, chat_id, session, _| {
                         let store = crate::runtime::current_turn_store::CurrentTurnStore::for_agent(
                             &agent.state_dir(),
                         );
@@ -22159,7 +22506,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"d
                             }
                             _ => unreachable!(),
                         }
-                        isolated_resume_primer(agent, chat_type, chat_id, session)
+                        isolated_resume_primer(agent, chat_type, chat_id, session, None)
                     },
                 },
             ));
@@ -22241,7 +22588,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"d
                     wal: &wal,
                     peers: &peers,
                     frozen_epoch: &epoch,
-                    prepare_prompt: |_, _, _, _| panic!("epoch 不符时不能进入 provider 准备")
+                    prepare_prompt: |_, _, _, _, _| panic!("epoch 不符时不能进入 provider 准备")
                 },
             ));
             assert!(crate::runtime::inflight::read_pending(&agent.state_dir(), &tag).is_some());
@@ -22274,7 +22621,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"d
                 wal: &wal,
                 peers: &peers,
                 frozen_epoch: &epoch,
-                prepare_prompt: |_, _, _, _| panic!("权限撤销后不能进入 provider 准备")
+                prepare_prompt: |_, _, _, _, _| panic!("权限撤销后不能进入 provider 准备")
             },
         ));
         let wrong_scope = crate::runtime::peers_store::PeersStore::new(

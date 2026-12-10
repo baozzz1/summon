@@ -170,6 +170,7 @@ impl HandoffTargetProfile {
             chat_type,
             chat_id,
             target_tmux,
+            None,
         )?;
         args.extend([
             "--append-system-prompt-file".into(),

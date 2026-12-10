@@ -164,7 +164,7 @@ pub struct FeishuClient {
     names: Mutex<HashMap<String, String>>, // open_id → 人名 缓存
     union_ids: Mutex<HashMap<String, String>>, // open_id → union_id 缓存(operate 鉴权用)
     chat_names: Mutex<HashMap<String, String>>, // chat_id → 群名 缓存
-    bot_open_id: Mutex<Option<String>>,    // 本 app 的 bot open_id 缓存(群 @ 门控用)
+    bot_info: Mutex<Option<BotInfo>>,      // 本 app 的 bot 信息缓存(open_id + app_name)
     /// bot info 上次失败时刻(R4 负缓存):窗口内不重试,免得网络故障期每条群消息都在
     /// dispatcher 线程里同步重打 token+bot info 两跳 HTTP,饿死该 agent 全部 chat 的派发。
     bot_open_id_fail: Mutex<Option<Instant>>,
@@ -308,7 +308,7 @@ fn is_card_action_locked(status: reqwest::StatusCode, body: &str) -> bool {
 }
 
 /// bot/v3/info 的解析结果(机器人能力探测 + 名字展示)。
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotInfo {
     pub app_name: String,
     pub open_id: String,
@@ -337,7 +337,7 @@ impl FeishuClient {
             names: Mutex::new(HashMap::new()),
             union_ids: Mutex::new(HashMap::new()),
             chat_names: Mutex::new(HashMap::new()),
-            bot_open_id: Mutex::new(None),
+            bot_info: Mutex::new(None),
             bot_open_id_fail: Mutex::new(None),
             // R4:显式超时——reqwest 默认无总超时,网络黑洞时一跳可挂 30s+,dispatcher 线程
             // 内的同步调用会饿死该 agent 全部 chat 的派发。连接 10s / 整请求 30s 兜底
@@ -410,12 +410,12 @@ impl FeishuClient {
         self.token().map(|_| ())
     }
 
-    /// 本 app 的 bot open_id(带缓存)。群消息门控用:只有 mentions 命中它才应答。
-    /// dry_run / 拿不到时返回 Err,由调用方决定回退策略。失败带 1 分钟负缓存(R4):
-    /// 窗口内直接 Err 快路径,不重打 HTTP。
-    pub fn bot_open_id(&self) -> anyhow::Result<String> {
-        if let Some(id) = self.bot_open_id.lock().unwrap().as_ref() {
-            return Ok(id.clone());
+    /// 本 app 的完整 bot 信息(带缓存):`open_id` 用于群 @ 门控与自身 mention 识别,
+    /// `app_name` 用于 PRIMER 自我身份声明。dry_run / 拿不到时返回 Err,由调用方决定回退策略。
+    /// 失败带 1 分钟负缓存(R4):窗口内直接 Err 快路径,不重打 HTTP。
+    pub fn bot_info(&self) -> anyhow::Result<BotInfo> {
+        if let Some(info) = self.cached_bot_info() {
+            return Ok(info);
         }
         if self.dry_run {
             anyhow::bail!("dry_run");
@@ -423,18 +423,27 @@ impl FeishuClient {
         if bot_neg_cache_active(*self.bot_open_id_fail.lock().unwrap(), BOT_INFO_NEG_TTL) {
             anyhow::bail!(summon_i18n::format!("r7a4c4088ce"));
         }
-        let fetch = || -> anyhow::Result<String> { Ok(self.fetch_bot_v3_info()?.open_id) };
-        match fetch() {
-            Ok(id) => {
-                *self.bot_open_id.lock().unwrap() = Some(id.clone());
+        match self.fetch_bot_v3_info() {
+            Ok(info) => {
+                *self.bot_info.lock().unwrap() = Some(info.clone());
                 *self.bot_open_id_fail.lock().unwrap() = None;
-                Ok(id)
+                Ok(info)
             }
             Err(e) => {
                 *self.bot_open_id_fail.lock().unwrap() = Some(Instant::now());
                 Err(e)
             }
         }
+    }
+
+    /// 纯内存读取已缓存的 bot 信息,不发起网络请求。
+    pub fn cached_bot_info(&self) -> Option<BotInfo> {
+        self.bot_info.lock().unwrap().clone()
+    }
+
+    /// 本 app 的 bot open_id(带缓存)。委托给 [`Self::bot_info`],共用正负缓存零额外 HTTP。
+    pub fn bot_open_id(&self) -> anyhow::Result<String> {
+        self.bot_info().map(|info| info.open_id)
     }
 
     /// 机器人能力探测(onboard 配置体检用):`bot/v3/info` 端点(URL 见 endpoints.rs)。
@@ -3137,6 +3146,113 @@ mod tests {
         server_thread.join().unwrap();
         assert!(err.contains("230002"), "错误应带 code,实得:{err}");
         assert!(err.contains("bot not enabled"), "错误应带 msg,实得:{err}");
+    }
+
+    #[test]
+    fn bot_info_caches_full_info_and_bot_open_id_reuses_cache_without_extra_http() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let bot_info_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_clone = bot_info_hits.clone();
+        let server_thread = std::thread::spawn(move || {
+            for request_index in 0..2 {
+                let request = server
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .expect("应只收到 token + bot info 两跳请求");
+                let response = match request_index {
+                    0 => {
+                        assert!(request.url().contains("auth/v3/tenant_access_token"));
+                        tiny_http::Response::from_string(
+                            r#"{"code":0,"tenant_access_token":"t","expire":7200}"#,
+                        )
+                    }
+                    _ => {
+                        assert!(request.url().contains("/bot/v3/info"));
+                        hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tiny_http::Response::from_string(
+                            r#"{"code":0,"bot":{"app_name":"合成机器甲","open_id":"ou_synth_bot"}}"#,
+                        )
+                    }
+                };
+                request.respond(response).unwrap();
+            }
+            assert!(
+                server
+                    .recv_timeout(Duration::from_millis(50))
+                    .unwrap()
+                    .is_none(),
+                "命中缓存后不得再发起二次 HTTP 请求"
+            );
+        });
+        let client = FeishuClient::with_test_base(base);
+        assert_eq!(client.cached_bot_info(), None);
+        let first = client.bot_info().expect("首次 bot_info 应成功");
+        assert_eq!(
+            first,
+            BotInfo {
+                app_name: "合成机器甲".into(),
+                open_id: "ou_synth_bot".into(),
+            }
+        );
+        assert_eq!(client.cached_bot_info(), Some(first.clone()));
+        assert_eq!(client.bot_info().expect("二次 bot_info 应命中缓存"), first);
+        assert_eq!(
+            client
+                .bot_open_id()
+                .expect("bot_open_id 应复用 bot_info 缓存"),
+            "ou_synth_bot"
+        );
+        server_thread.join().unwrap();
+        assert_eq!(bot_info_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn bot_info_negative_cache_blocks_retry_while_bot_v3_info_stays_uncached() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let bot_info_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_clone = bot_info_hits.clone();
+        let server_thread = std::thread::spawn(move || {
+            for request_index in 0..3 {
+                let request = server
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .expect("应收到 token + 首次失败 + 体检直连共 3 跳");
+                let response = match request_index {
+                    0 => tiny_http::Response::from_string(
+                        r#"{"code":0,"tenant_access_token":"t","expire":7200}"#,
+                    ),
+                    1 => {
+                        hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tiny_http::Response::from_string(
+                            r#"{"code":230002,"msg":"bot not enabled"}"#,
+                        )
+                    }
+                    _ => {
+                        hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tiny_http::Response::from_string(
+                            r#"{"code":0,"bot":{"app_name":"体检机器","open_id":"ou_probe_bot"}}"#,
+                        )
+                    }
+                };
+                request.respond(response).unwrap();
+            }
+        });
+        let client = FeishuClient::with_test_base(base);
+        assert!(client.bot_info().is_err());
+        assert_eq!(client.cached_bot_info(), None);
+        // 负缓存窗口内 bot_info 与 bot_open_id 均走快路径，不再打 HTTP
+        assert!(client.bot_info().is_err());
+        assert!(client.bot_open_id().is_err());
+        assert_eq!(bot_info_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // 体检接口 bot_v3_info 保持无缓存、无负缓存语义
+        let probe = client.bot_v3_info().expect("体检接口应绕过负缓存直连");
+        server_thread.join().unwrap();
+        assert_eq!(probe.app_name, "体检机器");
+        assert_eq!(probe.open_id, "ou_probe_bot");
+        assert_eq!(bot_info_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(client.cached_bot_info(), None);
     }
 
     /// 起一条 mock:先应 token,随后按 `pages` 顺序逐页应答 Bot 所在群列表。
