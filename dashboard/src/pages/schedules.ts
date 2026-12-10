@@ -8,7 +8,14 @@ import { store } from '../app/store';
 import { segmented } from '../components/controls';
 import { icon } from '../components/icon';
 import { emptyState, errorBanner, pageHead, PageBase, skeletonCard } from '../components/page';
-import { editScheduleDialog, scheduleRow, toggleSchedule, type ScheduleRuns } from '../components/schedule';
+import {
+  editScheduleDialog,
+  scheduleAgentOptions,
+  scheduleRow,
+  switchScheduleAgent,
+  toggleSchedule,
+  type ScheduleRuns,
+} from '../components/schedule';
 
 const PAGE_SIZE = 6;
 
@@ -53,6 +60,19 @@ export interface Group {
   aside?: string;
   avatar: string;
   subs: SubGroup[];
+}
+
+function cmpStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareSchedules(a: ScheduleView, b: ScheduleView): number {
+  return (
+    Number(!a.enabled) - Number(!b.enabled) ||
+    cmpStr(a.agent, b.agent) ||
+    cmpStr(a.chat_id, b.chat_id) ||
+    cmpStr(a.id, b.id)
+  );
 }
 
 const KIND_GROUPS = [
@@ -104,7 +124,7 @@ export function groupSchedules(list: ScheduleView[], by: GroupBy, display: (alia
   }
 }
 
-class SchedulesPage extends PageBase {
+export class SchedulesPage extends PageBase {
   list: ScheduleView[] = [];
   query = '';
   page = 0;
@@ -133,7 +153,7 @@ class SchedulesPage extends PageBase {
   }
 
   private replace(v: ScheduleView) {
-    this.list = this.list.map((x) => (x.id === v.id ? v : x));
+    this.list = this.list.map((x) => (x.id === v.id ? v : x)).sort(compareSchedules);
     this.requestUpdate();
   }
 
@@ -148,26 +168,48 @@ class SchedulesPage extends PageBase {
   }
 
   private async edit(s: ScheduleView) {
-    const v = await editScheduleDialog(this.call, s);
+    const v = await editScheduleDialog(this.call, s, (a) => this.display(a));
     if (v) {
+      if (v.agent !== s.agent) this.runs.delete(s.id);
       this.replace(v);
       await store.refreshStatus(true);
+    }
+  }
+
+  private async switchAgent(s: ScheduleView, agent: string) {
+    if (this.busy.has(s.id) || agent === s.agent) return;
+    this.busy.add(s.id);
+    this.requestUpdate();
+    const v = await switchScheduleAgent(this.call, s, agent, this.display(agent));
+    this.busy.delete(s.id);
+    if (v) {
+      this.runs.delete(s.id);
+      this.replace(v);
+      await store.refreshStatus(true);
+    } else {
+      this.requestUpdate();
     }
   }
 
   /** 展开「最近执行」时从台账取这条任务最近 10 轮;取过的留着,收起再展开不重取。 */
   private async toggleRuns(s: ScheduleView, open: boolean) {
     const cur = this.runs.get(s.id);
+    if (!open && !cur) return;
     const need = open && !cur?.turns;
     this.runs.set(s.id, { open, loading: need, ...(cur?.turns ? { turns: cur.turns } : {}) });
     this.requestUpdate();
     if (!need) return;
-    const keep = () => this.runs.get(s.id)?.open ?? open;
+    const isCurrent = () => {
+      const latest = this.list.find((x) => x.id === s.id);
+      return !!latest && latest.agent === s.agent && this.runs.has(s.id);
+    };
     try {
       const page = await this.call('turns.list', { agent: s.agent, schedule: s.id, limit: 10 });
-      this.runs.set(s.id, { open: keep(), loading: false, turns: page.turns });
+      if (!isCurrent()) return;
+      this.runs.set(s.id, { open: this.runs.get(s.id)!.open, loading: false, turns: page.turns });
     } catch (err) {
-      this.runs.set(s.id, { open: keep(), loading: false, error: errorMessage(err) });
+      if (!isCurrent()) return;
+      this.runs.set(s.id, { open: this.runs.get(s.id)!.open, loading: false, error: errorMessage(err) });
     }
     this.requestUpdate();
   }
@@ -184,6 +226,8 @@ class SchedulesPage extends PageBase {
         ...(this.runs.has(s.id) ? { runs: this.runs.get(s.id)! } : {}),
         onRuns: (x, open) => void this.toggleRuns(x, open),
         ...(showAgent ? { agentLabel: this.display(s.agent) } : {}),
+        agentOptions: scheduleAgentOptions(s, (a) => this.display(a)),
+        onSwitchAgent: (x, agent) => void this.switchAgent(x, agent),
         onToggle: (x, on) => this.toggle(x, on),
         onEdit: (x) => this.edit(x),
       }),

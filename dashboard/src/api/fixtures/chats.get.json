@@ -130,6 +130,7 @@
         "schedules": [
           {
             "agent": "arcadia",
+            "agent_options": [],
             "chat_id": "oc_00000000000000000000000000000001",
             "chat_name": "示例群",
             "context": "resume",
@@ -275,6 +276,9 @@
         "schedules": [
           {
             "agent": "starlight",
+            "agent_options": [
+              "starlight"
+            ],
             "chat_id": "oc_00000000000000000000000000000001",
             "chat_name": "示例群",
             "context": "resume",
@@ -292,6 +296,9 @@
           },
           {
             "agent": "starlight",
+            "agent_options": [
+              "starlight"
+            ],
             "chat_id": "oc_00000000000000000000000000000001",
             "chat_name": "示例群",
             "context": "resume",
