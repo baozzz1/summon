@@ -3168,7 +3168,6 @@ pub(super) fn chat_thread_run(
                 ctrl: Control::Resume,
                 source_task,
                 source_started,
-                anchor,
                 ..
             } => {
                 let source_message_id = match start_lifecycle_control(
@@ -3241,24 +3240,22 @@ pub(super) fn chat_thread_run(
                         {
                             log(&summon_i18n::format!("r0545cb4e75", agent.name));
                         }
-                        let _ = send_markdown_archived_anchored(
+                        let _ = send_markdown_archived(
                             &fc,
                             &agent.state_dir(),
                             &chat_type,
                             &chat_id,
-                            anchor.as_deref(),
                             summon_i18n::text!("r44324a2f94"),
                         );
                         *primed = true;
                         return ChatThreadOutcome::Reload;
                     }
                     Err(error) => {
-                        let _ = send_markdown_archived_anchored(
+                        let _ = send_markdown_archived(
                             &fc,
                             &agent.state_dir(),
                             &chat_type,
                             &chat_id,
-                            anchor.as_deref(),
                             &summon_i18n::format!("r2d984dc9eb"),
                         );
                         return ChatThreadOutcome::Reload;
@@ -16879,6 +16876,13 @@ mod tests {
                 summon_core::exit::ExitReason::IdleRetired,
                 None,
             ),
+            (
+                Control::Reset,
+                true,
+                Some("om_must_be_ignored"),
+                summon_core::exit::ExitReason::IdleRetired,
+                None,
+            ),
         ];
 
         for (index, (ctrl, idle_retired, input_anchor, expected_reason, expected_reply_anchor)) in
@@ -16961,10 +16965,20 @@ mod tests {
     }
 
     #[test]
-    fn archive_and_resume_failure_receipts_reply_in_command_thread_when_anchored() {
-        for (ctrl, cmd_id) in [
-            (Control::Archive, "om_arc_fail"),
-            (Control::Resume, "om_resume_fail"),
+    fn archive_failure_receipt_replies_in_command_thread_while_resume_stays_unanchored() {
+        for (ctrl, cmd_id, expected_suffix, expect_thread) in [
+            (
+                Control::Archive,
+                "om_arc_fail",
+                "/messages/om_arc_fail/reply",
+                true,
+            ),
+            (
+                Control::Resume,
+                "om_resume_fail",
+                "/messages?receive_id_type=chat_id",
+                false,
+            ),
         ] {
             let (agent, _tmp) = crate::test_support::agent_dir("cursor", "");
             let chat_id = format!("oc_err_anchor_{}", uuid::Uuid::new_v4().simple());
@@ -16991,7 +17005,6 @@ mod tests {
                 "http://{}",
                 server.server_addr()
             )));
-            let expected_suffix = format!("/messages/{cmd_id}/reply");
             let remote = std::thread::spawn(move || {
                 let token = server
                     .recv_timeout(std::time::Duration::from_secs(2))
@@ -17007,14 +17020,18 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 assert!(
-                    req.url().ends_with(&expected_suffix),
+                    req.url().ends_with(expected_suffix),
                     "expected {expected_suffix}, got {}",
                     req.url()
                 );
                 let mut body = String::new();
                 req.as_reader().read_to_string(&mut body).unwrap();
                 let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-                assert_eq!(v["reply_in_thread"], true);
+                if expect_thread {
+                    assert_eq!(v["reply_in_thread"], true);
+                } else {
+                    assert!(v.get("reply_in_thread").is_none());
+                }
                 req.respond(tiny_http::Response::from_string(
                     r#"{"data":{"message_id":"om_err_reply"}}"#,
                 ))

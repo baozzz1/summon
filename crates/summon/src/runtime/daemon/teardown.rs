@@ -409,16 +409,22 @@ pub(super) fn deliver_notify(
         Some(_) => None,
     };
     // 群仍在(手动/面板/停机打断)先试发原 chat;群已散(事件)直接走 p2p 群主。
+    // 仅群聊允许按指令锚点回复进 thread；锚点回复失败（如原消息已被撤回）时先回退到原 chat 主干，
+    // 只有原 chat 本身也不可达才回退 p2p 群主。
     if !reason.group_gone() {
-        let anchor = reply_anchor.map(str::trim).filter(|a| !a.is_empty());
-        let sent = match card.as_deref() {
+        let anchor = summon_core::authz::is_group_chat(chat_type)
+            .then_some(reply_anchor)
+            .flatten()
+            .map(str::trim)
+            .filter(|a| !a.is_empty());
+        let send_to_chat = |target_anchor: Option<&str>| match card.as_deref() {
             Some(wire) => crate::frontend::outbound::send_frozen_card_archived_anchored(
                 fc,
                 &agent.state_dir(),
                 chat_type,
                 chat_id,
                 "chat_id",
-                anchor,
+                target_anchor,
                 "session_exited_card",
                 wire,
             ),
@@ -427,9 +433,19 @@ pub(super) fn deliver_notify(
                 &agent.state_dir(),
                 chat_type,
                 chat_id,
-                anchor,
+                target_anchor,
                 text,
             ),
+        };
+        let sent = match anchor {
+            Some(anchor_id) => match send_to_chat(Some(anchor_id)) {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    log(&summon_i18n::format!("r4d9b2c1a8e", agent.name));
+                    send_to_chat(None)
+                }
+            },
+            None => send_to_chat(None),
         };
         match sent {
             Ok(()) => return Ok(()),
@@ -1251,5 +1267,219 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn deliver_notify_falls_back_to_group_main_feed_when_anchor_reply_fails_before_p2p() {
+        let (agent, _tmp) =
+            crate::test_support::agent_dir("claude", "feishu:\n  allowed_users:\n    - ou_owner\n");
+        let frozen =
+            r#"{"schema":"2.0","body":{"elements":[{"tag":"markdown","content":"会话已归档"}]}}"#;
+
+        // 1. 锚点回复 400（如指令被撤回）→ 补发原群主干 chat_id 成功，不走 open_id
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let fc = FeishuClient::with_test_base(format!("http://{}", server.server_addr()));
+        let expected = frozen.to_string();
+        let remote = std::thread::spawn(move || {
+            let token = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            token
+                .respond(tiny_http::Response::from_string(
+                    r#"{"tenant_access_token":"token","expire":7200}"#,
+                ))
+                .unwrap();
+
+            let mut reply_req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(reply_req.url().ends_with("/messages/om_recalled/reply"));
+            let mut reply_body = String::new();
+            reply_req
+                .as_reader()
+                .read_to_string(&mut reply_body)
+                .unwrap();
+            let v1: serde_json::Value = serde_json::from_str(&reply_body).unwrap();
+            assert_eq!(v1["reply_in_thread"], true);
+            assert_eq!(v1["content"], expected);
+            reply_req
+                .respond(
+                    tiny_http::Response::from_string(r#"{"code":230011,"msg":"message recalled"}"#)
+                        .with_status_code(400),
+                )
+                .unwrap();
+
+            let mut main_req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(main_req
+                .url()
+                .ends_with("/messages?receive_id_type=chat_id"));
+            let mut main_body = String::new();
+            main_req.as_reader().read_to_string(&mut main_body).unwrap();
+            let v2: serde_json::Value = serde_json::from_str(&main_body).unwrap();
+            assert_eq!(v2["receive_id"], "oc_live_group");
+            assert_eq!(v2["content"], expected);
+            assert!(v2.get("reply_in_thread").is_none());
+            main_req
+                .respond(tiny_http::Response::from_string(
+                    r#"{"data":{"message_id":"om_main_fallback"}}"#,
+                ))
+                .unwrap();
+
+            assert!(server
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .unwrap()
+                .is_none());
+        });
+        deliver_notify(
+            &fc,
+            &agent,
+            "group",
+            "oc_live_group",
+            None,
+            Some("ou_creator"),
+            None,
+            summon_core::exit::ExitReason::PanelReset,
+            "会话已归档",
+            Some(frozen),
+            None,
+            Some("om_recalled"),
+        )
+        .unwrap();
+        remote.join().unwrap();
+
+        // 2. 锚点回复与群主干均失败 → 回退 p2p 群主 open_id
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let fc = FeishuClient::with_test_base(format!("http://{}", server.server_addr()));
+        let expected = frozen.to_string();
+        let remote = std::thread::spawn(move || {
+            let token = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            token
+                .respond(tiny_http::Response::from_string(
+                    r#"{"tenant_access_token":"token","expire":7200}"#,
+                ))
+                .unwrap();
+
+            let reply_req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(reply_req.url().ends_with("/messages/om_recalled_2/reply"));
+            reply_req
+                .respond(
+                    tiny_http::Response::from_string(r#"{"code":230011,"msg":"recalled"}"#)
+                        .with_status_code(400),
+                )
+                .unwrap();
+
+            let main_req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(main_req
+                .url()
+                .ends_with("/messages?receive_id_type=chat_id"));
+            main_req
+                .respond(
+                    tiny_http::Response::from_string(r#"{"code":230002,"msg":"bot not in chat"}"#)
+                        .with_status_code(400),
+                )
+                .unwrap();
+
+            let mut dm_req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(dm_req.url().ends_with("/messages?receive_id_type=open_id"));
+            let mut dm_body = String::new();
+            dm_req.as_reader().read_to_string(&mut dm_body).unwrap();
+            let v3: serde_json::Value = serde_json::from_str(&dm_body).unwrap();
+            assert_eq!(v3["receive_id"], "ou_creator");
+            assert_eq!(v3["content"], expected);
+            dm_req
+                .respond(tiny_http::Response::from_string(
+                    r#"{"data":{"message_id":"om_dm_fallback"}}"#,
+                ))
+                .unwrap();
+        });
+        deliver_notify(
+            &fc,
+            &agent,
+            "group",
+            "oc_unreachable_group",
+            None,
+            Some("ou_creator"),
+            None,
+            summon_core::exit::ExitReason::PanelReset,
+            "会话已归档",
+            Some(frozen),
+            None,
+            Some("om_recalled_2"),
+        )
+        .unwrap();
+        remote.join().unwrap();
+    }
+
+    #[test]
+    fn deliver_notify_ignores_reply_anchor_for_p2p_chat() {
+        let (agent, _tmp) = crate::test_support::agent_dir("claude", "");
+        let frozen =
+            r#"{"schema":"2.0","body":{"elements":[{"tag":"markdown","content":"私聊归档"}]}}"#;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let fc = FeishuClient::with_test_base(format!("http://{}", server.server_addr()));
+        let expected = frozen.to_string();
+        let remote = std::thread::spawn(move || {
+            let token = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            token
+                .respond(tiny_http::Response::from_string(
+                    r#"{"tenant_access_token":"token","expire":7200}"#,
+                ))
+                .unwrap();
+            let mut req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(
+                req.url().ends_with("/messages?receive_id_type=chat_id"),
+                "私聊不得走 reply 接口，实际 url={}",
+                req.url()
+            );
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["receive_id"], "oc_p2p_chat");
+            assert_eq!(v["content"], expected);
+            assert!(v.get("reply_in_thread").is_none());
+            req.respond(tiny_http::Response::from_string(
+                r#"{"data":{"message_id":"om_p2p_sent"}}"#,
+            ))
+            .unwrap();
+        });
+        deliver_notify(
+            &fc,
+            &agent,
+            "p2p",
+            "oc_p2p_chat",
+            None,
+            None,
+            None,
+            summon_core::exit::ExitReason::PanelReset,
+            "私聊归档",
+            Some(frozen),
+            None,
+            Some("om_p2p_cmd_ignored"),
+        )
+        .unwrap();
+        remote.join().unwrap();
     }
 }

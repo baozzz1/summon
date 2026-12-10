@@ -4060,4 +4060,71 @@ mod tests {
         );
         remote.join().unwrap();
     }
+
+    #[test]
+    fn frozen_card_anchored_masks_and_retries_in_thread_after_audit_rejection() {
+        let frozen = r#"{"schema":"2.0","body":{"elements":[{"tag":"markdown","content":"联系 user@example.com"}]}}"#;
+        let expected_masked = summon_core::email_mask::mask_emails_in_card(frozen).unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let client = FeishuClient::with_test_base(format!(
+            "http://{}",
+            server.server_addr().to_ip().unwrap()
+        ))
+        .with_email_mask(std::sync::Arc::new(|| true));
+        let orig = frozen.to_string();
+        let masked = expected_masked.clone();
+        let remote = std::thread::spawn(move || {
+            let token = server
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            token
+                .respond(tiny_http::Response::from_string(
+                    r#"{"tenant_access_token":"token","expire":7200}"#,
+                ))
+                .unwrap();
+
+            let mut req1 = server
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(req1.url().ends_with("/messages/om_cmd_mask/reply"));
+            let mut body1 = String::new();
+            req1.as_reader().read_to_string(&mut body1).unwrap();
+            let v1: serde_json::Value = serde_json::from_str(&body1).unwrap();
+            assert_eq!(v1["reply_in_thread"], true);
+            assert_eq!(v1["content"], orig);
+            req1.respond(
+                tiny_http::Response::from_string(
+                    r#"{"code":230028,"msg":"ext=contain sensitive data: EMAIL_ADDRESS"}"#,
+                )
+                .with_status_code(400),
+            )
+            .unwrap();
+
+            let mut req2 = server
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(req2.url().ends_with("/messages/om_cmd_mask/reply"));
+            let mut body2 = String::new();
+            req2.as_reader().read_to_string(&mut body2).unwrap();
+            let v2: serde_json::Value = serde_json::from_str(&body2).unwrap();
+            assert_eq!(v2["reply_in_thread"], true);
+            assert_eq!(v2["content"], masked);
+            assert!(v2.get("uuid").is_none());
+            req2.respond(tiny_http::Response::from_string(
+                r#"{"data":{"message_id":"om_masked_reply"}}"#,
+            ))
+            .unwrap();
+        });
+
+        assert_eq!(
+            client
+                .send_frozen_card_id_anchored("oc_group", "chat_id", Some("om_cmd_mask"), frozen)
+                .unwrap(),
+            "om_masked_reply"
+        );
+        remote.join().unwrap();
+    }
 }
