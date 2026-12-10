@@ -32,6 +32,9 @@ pub(crate) struct ExitReceipt<'a> {
     /// 本会话**首次冷启**时间(`%Y-%m-%d %H:%M:%S`),用于退出卡片展示「起始」。
     /// resume 不更新;reset 后新会话重写。外部接管/历史会话可能为 None。
     pub(crate) session_created_at: Option<&'a str>,
+    /// 群聊手动文本指令触发退出/归档时的指令消息 id；投递侧据此将卡片回复到该指令所在 thread。
+    /// 非手动文本指令路径（面板按钮、空闲自动退出、外杀、群解散、停机打断等）为 `None`。
+    pub(crate) reply_anchor: Option<&'a str>,
 }
 
 /// 入队结果。调用方据此决定怎么告诉人:daemon 写日志,CLI 打印到终端。
@@ -120,6 +123,7 @@ fn compose_event(
         receipt.reason,
         text,
         card,
+        receipt.reply_anchor,
         id_suffix,
     ))
 }
@@ -181,6 +185,7 @@ mod tests {
             event_operator: None,
             reason,
             session_created_at: None,
+            reply_anchor: None,
         }
     }
 
@@ -221,6 +226,7 @@ mod tests {
             reason,
             text,
             rendered_card,
+            None,
             HEX,
         ))
     }
@@ -262,6 +268,7 @@ mod tests {
             reason,
             text,
             card,
+            None,
             HEX,
         ))
     }
@@ -395,5 +402,24 @@ mod tests {
         ));
         assert!(store.pending_events().is_empty());
         assert!(!crate::session::exit_mark::exists(&agent, "group", "oc_1"));
+    }
+
+    #[test]
+    fn compose_event_propagates_and_normalizes_reply_anchor() {
+        let (agent, _tmp) = crate::test_support::agent_dir("claude", "");
+        let m = builtin_messaging();
+        for (anchor, expected) in [
+            (Some("om_cmd_arc"), Some("om_cmd_arc")),
+            (Some("  "), None),
+            (None, None),
+        ] {
+            let mut r = receipt(&agent, Some("sample群"), ExitReason::PanelReset);
+            r.reply_anchor = anchor;
+            let ev = compose_event(&m, &r, NOW_MS, AT, HEX).expect("内置文案非空");
+            let OutboxKind::NotifyChat { reply_anchor, .. } = ev.kind else {
+                panic!("退出回执必须是 NotifyChat");
+            };
+            assert_eq!(reply_anchor.as_deref(), expected, "anchor={anchor:?}");
+        }
     }
 }

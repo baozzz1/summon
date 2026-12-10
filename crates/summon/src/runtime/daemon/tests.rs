@@ -11104,6 +11104,10 @@ fn session_teardown_subcommand_is_gated_and_reports_exit() {
         branch.contains("Control::Archive") && branch.contains("Control::Clean"),
         "两个子命令都要接上面板同款控制消息"
     );
+    assert!(
+        branch.contains("anchor: command_anchor(&msg).map(str::to_string)"),
+        "群聊 /session clean|reset 必须携带原指令消息锚点，私聊由 command_anchor 返回 None: {branch}"
+    );
 }
 
 #[test]
@@ -12308,6 +12312,7 @@ fn reset_msg(card_message_id: Option<&str>) -> ThreadMsg {
         origin: CardOrigin::Panel,
         source_task: None,
         source_started: false,
+        anchor: None,
     }
 }
 
@@ -13933,6 +13938,7 @@ fn legacy_notify_event_without_card_falls_back_to_text() {
         summon_core::exit::ExitReason::ManualKill,
         "旧文案".into(),
         String::new(),
+        None,
         "abcd1234",
     );
     match ev.kind {

@@ -1590,6 +1590,7 @@ mod tests {
                 reason: ExitReason::ShutdownInterrupt,
                 text: "⏸️ 上一轮被打断".into(),
                 rendered_card: String::new(),
+                reply_anchor: None,
             },
         }
     }

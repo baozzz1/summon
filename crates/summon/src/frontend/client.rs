@@ -1227,7 +1227,7 @@ impl FeishuClient {
     ) -> anyhow::Result<String> {
         match target.filter(|(message_id, _)| !message_id.is_empty()) {
             Some((message_id, reply_in_thread)) => {
-                self.reply_card_id_with_thread(message_id, content, reply_in_thread)
+                self.reply_card_id_with_thread(message_id, content, reply_in_thread, false)
             }
             None => self.send_card_id(chat_id, content),
         }
@@ -1238,10 +1238,13 @@ impl FeishuClient {
         message_id: &str,
         content: &str,
         reply_in_thread: bool,
+        frozen: bool,
     ) -> anyhow::Result<String> {
-        self.post_reply_card(message_id, content, reply_in_thread, None)
+        self.post_reply_card(message_id, content, reply_in_thread, None, frozen)
             .or_else(|error| match self.masked_after_rejection(&error, content) {
-                Some(masked) => self.post_reply_card(message_id, &masked, reply_in_thread, None),
+                Some(masked) => {
+                    self.post_reply_card(message_id, &masked, reply_in_thread, None, frozen)
+                }
                 None => Err(error),
             })
     }
@@ -1252,15 +1255,20 @@ impl FeishuClient {
         content: &str,
         reply_in_thread: bool,
         uuid: Option<&str>,
+        frozen: bool,
     ) -> anyhow::Result<String> {
         if self.dry_run {
             println!("[dry-run] reply_card → {message_id}, in_thread={reply_in_thread}");
             return Ok("dry-msg".to_string());
         }
         let url = endpoints::reply_message(&self.base, message_id);
-        let request_body = match uuid {
-            Some(uuid) => reply_request_body_with_uuid(content, reply_in_thread, Some(uuid))?,
-            None => reply_request_body(content, reply_in_thread)?,
+        let request_body = if frozen {
+            frozen_reply_request_body(content, reply_in_thread, uuid)?
+        } else {
+            match uuid {
+                Some(uuid) => reply_request_body_with_uuid(content, reply_in_thread, Some(uuid))?,
+                None => reply_request_body(content, reply_in_thread)?,
+            }
         };
         let (status, body) = self.request_with_token_refresh(|token| {
             Ok(self
@@ -1305,7 +1313,7 @@ impl FeishuClient {
     ) -> anyhow::Result<String> {
         validate_message_uuid(uuid)?;
         match anchor.filter(|anchor| !anchor.is_empty()) {
-            Some(anchor) => self.post_reply_card(anchor, content, true, Some(uuid)),
+            Some(anchor) => self.post_reply_card(anchor, content, true, Some(uuid), true),
             None => self.send_card_idempotent_id(chat_id, content, uuid),
         }
     }
@@ -1380,6 +1388,23 @@ impl FeishuClient {
         content: &str,
     ) -> anyhow::Result<String> {
         self.send_card_content(receive_id, receive_id_type, content, None, true)
+    }
+
+    /// 已冻结通知按锚点在原消息所在 thread 内回复（仅 `chat_id` 且锚点非空时走 reply）；
+    /// 其余场景走原发送接口。两种路径均逐字投递冻结内容，不经 feed preview 改写，并保留打码兜底重试。
+    pub(crate) fn send_frozen_card_id_anchored(
+        &self,
+        receive_id: &str,
+        receive_id_type: &str,
+        anchor: Option<&str>,
+        content: &str,
+    ) -> anyhow::Result<String> {
+        if receive_id_type == "chat_id" {
+            if let Some(message_id) = anchor.map(str::trim).filter(|id| !id.is_empty()) {
+                return self.reply_card_id_with_thread(message_id, content, true, true);
+            }
+        }
+        self.send_frozen_card_id(receive_id, receive_id_type, content)
     }
 
     fn send_card_content(
@@ -2131,15 +2156,22 @@ fn reply_request_body_with_uuid(
     reply_in_thread: bool,
     uuid: Option<&str>,
 ) -> anyhow::Result<Vec<u8>> {
-    if let Some(uuid) = uuid {
-        validate_message_uuid(uuid)?;
-    }
     let content = if uuid.is_some() {
         std::borrow::Cow::Borrowed(content)
     } else {
         with_feed_preview(content)
     };
-    let content = content.as_ref();
+    frozen_reply_request_body(content.as_ref(), reply_in_thread, uuid)
+}
+
+fn frozen_reply_request_body(
+    content: &str,
+    reply_in_thread: bool,
+    uuid: Option<&str>,
+) -> anyhow::Result<Vec<u8>> {
+    if let Some(uuid) = uuid {
+        validate_message_uuid(uuid)?;
+    }
     #[derive(serde::Serialize)]
     struct Request<'a> {
         content: &'a str,
@@ -3926,5 +3958,106 @@ mod tests {
         let absent = r#"{"data":{"items":[{"message_id":"om_1"}]}}"#;
         assert_eq!(parse_message_position("om_1", absent).unwrap(), None);
         assert!(parse_message_position("om_1", "not json").is_err());
+    }
+
+    #[test]
+    fn frozen_card_anchored_replies_in_thread_for_chat_and_preserves_wire_content() {
+        let frozen =
+            r#"{ "schema":"2.0", "body":{"elements":[{"tag":"markdown","content":"归档通知"}]} }"#;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let client = FeishuClient::with_test_base(format!(
+            "http://{}",
+            server.server_addr().to_ip().unwrap()
+        ));
+        let expected = frozen.to_string();
+        let remote = std::thread::spawn(move || {
+            let token = server
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            token
+                .respond(tiny_http::Response::from_string(
+                    r#"{"tenant_access_token":"token","expire":7200}"#,
+                ))
+                .unwrap();
+
+            // 1. chat_id + Some("om_cmd") → /messages/om_cmd/reply + reply_in_thread: true + 原样冻结内容
+            let mut req1 = server
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(
+                req1.url().ends_with("/messages/om_cmd/reply"),
+                "unexpected url: {}",
+                req1.url()
+            );
+            let mut body1 = String::new();
+            req1.as_reader().read_to_string(&mut body1).unwrap();
+            let v1: serde_json::Value = serde_json::from_str(&body1).unwrap();
+            assert_eq!(v1["msg_type"], "interactive");
+            assert_eq!(v1["reply_in_thread"], true);
+            assert_eq!(v1["content"], expected);
+            assert!(v1.get("uuid").is_none());
+            req1.respond(tiny_http::Response::from_string(
+                r#"{"data":{"message_id":"om_replied"}}"#,
+            ))
+            .unwrap();
+
+            // 2. chat_id + None → /messages?receive_id_type=chat_id
+            // 3. chat_id + Some("   ") → /messages?receive_id_type=chat_id
+            // 4. open_id + Some("om_cmd") → /messages?receive_id_type=open_id（私聊回退不走 reply）
+            for (expected_suffix, expected_id) in [
+                ("/messages?receive_id_type=chat_id", "oc_group"),
+                ("/messages?receive_id_type=chat_id", "oc_group"),
+                ("/messages?receive_id_type=open_id", "ou_owner"),
+            ] {
+                let mut req = server
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    req.url().ends_with(expected_suffix),
+                    "expected suffix {expected_suffix}, got {}",
+                    req.url()
+                );
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(v["receive_id"], expected_id);
+                assert_eq!(v["msg_type"], "interactive");
+                assert_eq!(v["content"], expected);
+                assert!(v.get("reply_in_thread").is_none());
+                req.respond(tiny_http::Response::from_string(
+                    r#"{"data":{"message_id":"om_sent"}}"#,
+                ))
+                .unwrap();
+            }
+        });
+
+        assert_eq!(
+            client
+                .send_frozen_card_id_anchored("oc_group", "chat_id", Some("om_cmd"), frozen)
+                .unwrap(),
+            "om_replied"
+        );
+        assert_eq!(
+            client
+                .send_frozen_card_id_anchored("oc_group", "chat_id", None, frozen)
+                .unwrap(),
+            "om_sent"
+        );
+        assert_eq!(
+            client
+                .send_frozen_card_id_anchored("oc_group", "chat_id", Some("   "), frozen)
+                .unwrap(),
+            "om_sent"
+        );
+        assert_eq!(
+            client
+                .send_frozen_card_id_anchored("ou_owner", "open_id", Some("om_cmd"), frozen)
+                .unwrap(),
+            "om_sent"
+        );
+        remote.join().unwrap();
     }
 }

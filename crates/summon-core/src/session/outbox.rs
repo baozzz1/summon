@@ -198,6 +198,10 @@ pub enum OutboxKind {
         /// 无此字段 → 空串,投递侧回退 `text` 文本路径,不丢消息。
         #[serde(default)]
         rendered_card: String,
+        /// 群聊手动文本指令触发退出/归档时的原指令消息 id；投递侧据此把卡片回复到该指令的 thread。
+        /// 私聊、卡片按钮、空闲自动退出、外杀/停机等非手动文本指令路径为 `None`（发往群主干）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_anchor: Option<String>,
     },
     /// 续跑一轮被中断的无头 turn。**本期为 schema-only stub:定义但绝不构造**——续跑仍由
     /// `pending.json` + `resume_pending_turn` 负责(见设计 §6 决策 B,零双跑风险)。
@@ -370,6 +374,7 @@ pub fn build_notify_event(
     reason: ExitReason,
     text: String,
     rendered_card: String,
+    reply_anchor: Option<&str>,
     id_suffix: &str,
 ) -> OutboxEvent {
     OutboxEvent {
@@ -388,6 +393,10 @@ pub fn build_notify_event(
             reason,
             text,
             rendered_card,
+            reply_anchor: reply_anchor
+                .map(str::trim)
+                .filter(|anchor| !anchor.is_empty())
+                .map(str::to_string),
         },
     }
 }
@@ -533,6 +542,7 @@ mod tests {
                 reason: ExitReason::ShutdownInterrupt,
                 text: "⏸️ 上一轮被打断,重启后会自动续上".into(),
                 rendered_card: String::new(),
+                reply_anchor: None,
             },
         }
     }
@@ -603,6 +613,7 @@ mod tests {
             ExitReason::ManualKill,
             "文案".into(),
             r#"{"schema":"2.0"}"#.into(),
+            None,
             "deadbeef",
         );
         assert_eq!(ev.created_ms, ev.next_attempt_ms, "首次应可立即投");
@@ -834,6 +845,7 @@ mod tests {
                 reason: ExitReason::ShutdownInterrupt,
                 text: "hi".into(),
                 rendered_card: String::new(),
+                reply_anchor: None,
             },
         }
     }
@@ -1072,5 +1084,81 @@ mod tests {
             ["other", "first"],
             "同 binding 用 sequence 判头部；不同 binding 不互相阻塞"
         );
+    }
+
+    #[test]
+    fn notify_chat_reply_anchor_round_trips_and_omits_none() {
+        let mut anchored = notify_event();
+        if let OutboxKind::NotifyChat {
+            ref mut reply_anchor,
+            ..
+        } = anchored.kind
+        {
+            *reply_anchor = Some("om_cmd_1".into());
+        }
+        let encoded = serde_json::to_string(&anchored).unwrap();
+        assert!(encoded.contains(r#""reply_anchor":"om_cmd_1""#));
+        let decoded: OutboxEvent = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(anchored, decoded);
+
+        let plain = notify_event();
+        let plain_encoded = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !plain_encoded.contains("reply_anchor"),
+            "reply_anchor=None 不应序列化多余字段: {plain_encoded}"
+        );
+    }
+
+    #[test]
+    fn notify_chat_legacy_json_without_reply_anchor_deserializes_to_none() {
+        let legacy = r#"{
+            "kind": "notify_chat",
+            "chat_id": "oc_1",
+            "chat_type": "group",
+            "creator": null,
+            "event_operator": null,
+            "reason": "panel_reset",
+            "text": "会话已归档。",
+            "rendered_card": "{\"schema\":\"2.0\"}"
+        }"#;
+        let kind: OutboxKind = serde_json::from_str(legacy).expect("缺 reply_anchor 必须向后兼容");
+        match kind {
+            OutboxKind::NotifyChat { reply_anchor, .. } => {
+                assert_eq!(reply_anchor, None);
+            }
+            _ => panic!("应解析为 NotifyChat"),
+        }
+    }
+
+    #[test]
+    fn build_notify_event_normalizes_reply_anchor() {
+        for (input, expected) in [
+            (Some("om_cmd"), Some("om_cmd")),
+            (Some("  om_trim  "), Some("om_trim")),
+            (Some(""), None),
+            (Some("   "), None),
+            (None, None),
+        ] {
+            let ev = build_notify_event(
+                1_700_000_000_000,
+                "arcadia",
+                "scope-1",
+                "oc_1",
+                "group",
+                None,
+                None,
+                ExitReason::PanelReset,
+                "文案".into(),
+                r#"{"schema":"2.0"}"#.into(),
+                input,
+                "deadbeef",
+            );
+            match ev.kind {
+                OutboxKind::NotifyChat { reply_anchor, .. } => {
+                    assert_eq!(reply_anchor.as_deref(), expected, "input={input:?}");
+                }
+                _ => panic!("应为 NotifyChat"),
+            }
+        }
     }
 }

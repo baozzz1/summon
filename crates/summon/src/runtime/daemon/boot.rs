@@ -1814,6 +1814,7 @@ fn enqueue_shutdown_notify(
             reason: summon_core::exit::ExitReason::ShutdownInterrupt,
             // ShutdownInterrupt 是临时打断、会话会续跑;created_at 留空(下次真实退出时再展示)。
             session_created_at: None,
+            reply_anchor: None,
         },
     )
     .log_if_failed(&a.name);
