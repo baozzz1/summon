@@ -1840,7 +1840,7 @@ fn collect_co_mentioned_bots(
     let mut out = Vec::new();
     for m in mentions {
         let oid = m.open_id.trim();
-        if !oid.is_empty() && oid == me {
+        if oid.is_empty() || oid == me || m.key == "@_all" {
             continue;
         }
         let observed_kind = summon_core::peers::PeerKind::from_mentioned_type(&m.kind);
@@ -1848,7 +1848,6 @@ fn collect_co_mentioned_bots(
             continue;
         }
         if observed_kind == summon_core::peers::PeerKind::Unknown
-            && !oid.is_empty()
             && known_peers
                 .iter()
                 .any(|p| p.open_id == oid && p.kind == summon_core::peers::PeerKind::Human)
@@ -10542,6 +10541,9 @@ mod peer_talk_gate_tests {
             make_mention("ou_bot_b", "@_user_5", "朱雀", ""),
             make_mention("ou_bot_a_dup", "@_user_6", "白虎", "bot"),
             make_mention("ou_blank", "@_user_7", "   ", "bot"),
+            make_mention("", "@_all", "所有人", ""),
+            make_mention("", "@_user_8", "未知归属", ""),
+            make_mention("ou_all_sentinel", "@_all", "全员", "bot"),
         ];
         let known_peers = vec![
             summon_core::peers::Peer {

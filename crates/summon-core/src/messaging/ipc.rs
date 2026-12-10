@@ -56,21 +56,43 @@ pub fn render_mentions_with_self(
     self_open_id: Option<&str>,
 ) -> String {
     let self_id = self_open_id.map(str::trim).filter(|s| !s.is_empty());
-    let mut out = text.to_string();
-    for m in mentions {
-        if m.key.is_empty() {
-            continue;
+    let mut entries: Vec<(&str, String)> = mentions
+        .iter()
+        .filter(|m| !m.key.is_empty())
+        .map(|m| {
+            let oid = m.open_id.trim();
+            let is_self = self_id.is_some_and(|me| !oid.is_empty() && oid == me);
+            let label = match (m.name.trim(), oid) {
+                ("", "") => String::new(),
+                ("", oid) if is_self => summon_i18n::format!("ipc.mention_self", target = oid),
+                ("", oid) => format!("@{oid}"),
+                (name, _) if is_self => summon_i18n::format!("ipc.mention_self", target = name),
+                (name, _) => format!("@{name}"),
+            };
+            (m.key.as_str(), label)
+        })
+        .collect();
+    if entries.is_empty() {
+        return collapse_spaces(text);
+    }
+    // 长 key 优先并配合边界判定单趟替换，避免 `@_user_1` 抢占 `@_user_10` 前缀或二次替换已渲染名字。
+    entries.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
+
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        if let Some((key, label)) = entries
+            .iter()
+            .find(|(key, _)| mention_key_starts(rest, key))
+        {
+            out.push_str(label);
+            pos += key.len();
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            pos += ch.len_utf8();
         }
-        let oid = m.open_id.trim();
-        let is_self = self_id.is_some_and(|me| !oid.is_empty() && oid == me);
-        let label = match (m.name.trim(), oid) {
-            ("", "") => String::new(),
-            ("", oid) if is_self => summon_i18n::format!("ipc.mention_self", target = oid),
-            ("", oid) => format!("@{oid}"),
-            (name, _) if is_self => summon_i18n::format!("ipc.mention_self", target = name),
-            (name, _) => format!("@{name}"),
-        };
-        out = out.replace(&m.key, &label);
     }
     collapse_spaces(&out)
 }
@@ -1887,6 +1909,39 @@ mod tests {
             render_mentions_with_self("check @_user_3", &ms, Some("ou_self_noname"))
         });
         assert_eq!(fallback_en, "check @ou_self_noname (you)");
+    }
+
+    #[test]
+    fn render_mentions_with_self_avoids_prefix_collision_between_user_1_and_user_10() {
+        let ms = vec![
+            Mention {
+                open_id: "ou_self".into(),
+                key: "@_user_1".into(),
+                name: "青龙助手".into(),
+                kind: "bot".into(),
+            },
+            Mention {
+                open_id: "ou_tenth".into(),
+                key: "@_user_10".into(),
+                name: "玄武助手".into(),
+                kind: "bot".into(),
+            },
+        ];
+        let rendered = crate::i18n::with_language(crate::i18n::Language::Chinese, || {
+            render_mentions_with_self("请 @_user_10 和 @_user_1 一起核对", &ms, Some("ou_self"))
+        });
+        assert_eq!(rendered, "请 @玄武助手 和 @青龙助手(你) 一起核对");
+
+        // 即使 mentions 里没有 @_user_10，@_user_1 也不得误替换其前缀
+        let only_first = &ms[..1];
+        let no_mangle = crate::i18n::with_language(crate::i18n::Language::Chinese, || {
+            render_mentions_with_self(
+                "保留 @_user_10 只替换 @_user_1",
+                only_first,
+                Some("ou_self"),
+            )
+        });
+        assert_eq!(no_mangle, "保留 @_user_10 只替换 @青龙助手(你)");
     }
 
     #[test]
