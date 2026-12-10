@@ -6394,6 +6394,7 @@ fn enqueue_exit_receipt(
         event_operator: None,
         reason: summon_core::exit::manual_kill_reason(reset),
         session_created_at: session_created_at.as_deref(),
+        reply_anchor: None,
     };
     let messaging = crate::runtime::daemon::resolve_messaging(agent);
     let store = crate::runtime::outbox_store::OutboxStore::at_run_dir();

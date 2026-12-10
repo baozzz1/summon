@@ -342,6 +342,8 @@ pub(crate) enum DispatchMsg {
         /// 本会话首次冷启时间,退出卡片展示「起始」用。teardown 前从 `.session` 捕获
         /// (teardown 会清掉 `.session`)。
         session_created_at: Option<String>,
+        /// 群聊手动文本指令触发退出/归档时的原指令消息 id；非手动文本指令路径为 `None`。
+        reply_anchor: Option<String>,
     },
     /// chat worker 意外死亡(如轮末发现 tmux 已不在)退出前交还的排队消息。worker 先发
     /// `ChatExited` 再发本消息(同 sender FIFO):dispatcher 处理到这里时旧 handle 必已摘除,
@@ -766,6 +768,9 @@ pub(crate) enum ThreadMsg {
         /// `source_task` 是否已由 mid-turn poll durable 标成 started。false 时主循环必须先 claim
         /// 再拆；true 时不得重复 claim，只在拆除完成后销账。
         source_started: bool,
+        /// 群聊手动文本指令触发时的指令消息 id（与 `SwitchApply.anchor` 同语义）；
+        /// 私聊、面板卡片按钮、空闲自动退出、管家卡/menubar 等路径为 `None`。
+        anchor: Option<String>,
     },
     /// compact 卡片动作:先贴 working 表情、跑 `/compact` 等它真结束、再回执已压缩。
     /// 带被点卡片 message_id(贴表情用)+ 当时 messaging 快照(working/done 表情)。

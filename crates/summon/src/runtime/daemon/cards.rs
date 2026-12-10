@@ -1290,6 +1290,7 @@ pub(super) fn route_lifecycle(
                         notify_exit: true,
                         source_task: None,
                         source_started: false,
+                        anchor: None,
                     });
                     log(&summon_i18n::format!("red8d9043bc", agent.name));
                 }
@@ -1676,6 +1677,7 @@ pub(super) fn reset_for_config_change(
                 notify_exit: false,
                 source_task: None,
                 source_started: false,
+                anchor: None,
             });
         }
         None => {

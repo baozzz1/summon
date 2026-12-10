@@ -539,6 +539,7 @@ pub(super) fn run_idle_scan(
             creator,
             notify: true,
             session_created_at,
+            reply_anchor: None,
         });
     }
     for (chat_id, h) in chats.iter_mut() {
@@ -665,6 +666,7 @@ pub(super) fn dispatch_retire_intents(
             idle_retired: true,
             source_task: None,
             source_started: false,
+            anchor: None,
         });
         if sent.is_err() {
             timer_quiet.remove(&chat_id);
@@ -3489,6 +3491,7 @@ pub(super) fn agent_dispatcher_with_stores(
                                 notify_exit: true,
                                 source_task: None,
                                 source_started: false,
+                                anchor: command_anchor(&msg).map(str::to_string),
                             });
                         }
                         log(&format!(
@@ -5368,6 +5371,7 @@ pub(super) fn agent_dispatcher_with_stores(
                 creator,
                 notify,
                 session_created_at,
+                reply_anchor,
             }) => settle_chat_exit(
                 &mut chats,
                 &mut peer_trigger_limiter,
@@ -5383,6 +5387,7 @@ pub(super) fn agent_dispatcher_with_stores(
                     creator,
                     notify,
                     session_created_at,
+                    reply_anchor,
                 },
             ),
             Ok(DispatchMsg::OrphanedTasks {
@@ -8429,6 +8434,7 @@ struct ChatExitEvent {
     creator: Option<String>,
     notify: bool,
     session_created_at: Option<String>,
+    reply_anchor: Option<String>,
 }
 
 /// 一条 Task 的交付结果。`RetainedPending` 明确表示两次 send 都未把消息交给 receiver（或重建
@@ -8543,6 +8549,7 @@ fn drain_disconnected_chat_exits(
                 creator,
                 notify,
                 session_created_at,
+                reply_anchor,
             }) if exited_chat == chat_id => exited.push(ChatExitEvent {
                 chat_id: exited_chat,
                 chat_type,
@@ -8550,6 +8557,7 @@ fn drain_disconnected_chat_exits(
                 creator,
                 notify,
                 session_created_at,
+                reply_anchor,
             }),
             Ok(other) => deferred.push_back(other),
             Err(std::sync::mpsc::TryRecvError::Empty)
@@ -8577,6 +8585,7 @@ fn settle_chat_exit(
         creator,
         notify,
         session_created_at,
+        reply_anchor,
     } = exited;
     chats.remove(&chat_id);
     peer_trigger_limiter.remove(&chat_id);
@@ -8604,6 +8613,7 @@ fn settle_chat_exit(
                 event_operator: None,
                 reason,
                 session_created_at: session_created_at.as_deref(),
+                reply_anchor: reply_anchor.as_deref(),
             },
         )
         .log_if_failed(&agent.name);
@@ -9481,6 +9491,7 @@ mod peer_talk_gate_tests {
             creator: None,
             notify: false,
             session_created_at: None,
+            reply_anchor: None,
         })
         .unwrap();
         tx.send(DispatchMsg::ChatExited {
@@ -9490,6 +9501,7 @@ mod peer_talk_gate_tests {
             creator: None,
             notify: false,
             session_created_at: None,
+            reply_anchor: None,
         })
         .unwrap();
         tx.send(DispatchMsg::Shutdown).unwrap();
@@ -11680,6 +11692,7 @@ mod chat_exit_settle_tests {
                 creator: Some("ou_boss".into()),
                 notify: true,
                 session_created_at: None,
+                reply_anchor: None,
             },
         );
 
@@ -11725,12 +11738,188 @@ mod chat_exit_settle_tests {
                 creator: None,
                 notify: false,
                 session_created_at: None,
+                reply_anchor: None,
             },
         );
         assert!(
             outbox.list_due(now_unix_ms() + 1).is_empty(),
             "notify=false 不许再补一条,否则同一次退出发两遍"
         );
+    }
+
+    #[test]
+    fn settle_with_reply_anchor_enqueues_and_delivers_frozen_exit_card_in_command_thread() {
+        let (agent, _tmp) = crate::test_support::agent_dir("claude", "");
+        let outbox = crate::runtime::outbox_store::OutboxStore::new(agent.dir.join("outbox"));
+        settle(
+            &outbox,
+            &agent,
+            ChatExitEvent {
+                chat_id: "oc_settle_thread".into(),
+                chat_type: "group".into(),
+                reason: summon_core::exit::ExitReason::PanelReset,
+                creator: Some("ou_boss".into()),
+                notify: true,
+                session_created_at: None,
+                reply_anchor: Some("om_arc_cmd".into()),
+            },
+        );
+
+        let due = outbox.list_due(now_unix_ms() + 1);
+        assert_eq!(due.len(), 1);
+        let summon_core::outbox::OutboxKind::NotifyChat {
+            chat_id,
+            chat_type,
+            creator,
+            event_operator,
+            reason,
+            text,
+            rendered_card,
+            reply_anchor,
+        } = &due[0].kind
+        else {
+            panic!("应入队 NotifyChat");
+        };
+        assert_eq!(reply_anchor.as_deref(), Some("om_arc_cmd"));
+        assert!(!rendered_card.is_empty());
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let fc = FeishuClient::with_test_base(format!("http://{}", server.server_addr()));
+        let expected_card = rendered_card.clone();
+        let remote = std::thread::spawn(move || {
+            let token = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            token
+                .respond(tiny_http::Response::from_string(
+                    r#"{"tenant_access_token":"token","expire":7200}"#,
+                ))
+                .unwrap();
+            let mut req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(
+                req.url().ends_with("/messages/om_arc_cmd/reply"),
+                "退出卡片必须回复到指令 thread，实际 url={}",
+                req.url()
+            );
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["msg_type"], "interactive");
+            assert_eq!(v["reply_in_thread"], true);
+            assert_eq!(v["content"], expected_card);
+            req.respond(tiny_http::Response::from_string(
+                r#"{"data":{"message_id":"om_exit_card"}}"#,
+            ))
+            .unwrap();
+        });
+
+        super::teardown::deliver_notify(
+            &fc,
+            &agent,
+            chat_type,
+            chat_id,
+            None,
+            creator.as_deref(),
+            event_operator.as_deref(),
+            *reason,
+            text,
+            Some(rendered_card.as_str()),
+            None,
+            reply_anchor.as_deref(),
+        )
+        .unwrap();
+        remote.join().unwrap();
+    }
+
+    #[test]
+    fn settle_without_reply_anchor_delivers_exit_card_to_group_main_feed() {
+        let (agent, _tmp) = crate::test_support::agent_dir("claude", "");
+        let outbox = crate::runtime::outbox_store::OutboxStore::new(agent.dir.join("outbox"));
+        settle(
+            &outbox,
+            &agent,
+            ChatExitEvent {
+                chat_id: "oc_settle_main".into(),
+                chat_type: "group".into(),
+                reason: summon_core::exit::ExitReason::IdleRetired,
+                creator: Some("ou_boss".into()),
+                notify: true,
+                session_created_at: None,
+                reply_anchor: None,
+            },
+        );
+
+        let due = outbox.list_due(now_unix_ms() + 1);
+        assert_eq!(due.len(), 1);
+        let summon_core::outbox::OutboxKind::NotifyChat {
+            chat_id,
+            chat_type,
+            creator,
+            event_operator,
+            reason,
+            text,
+            rendered_card,
+            reply_anchor,
+        } = &due[0].kind
+        else {
+            panic!("应入队 NotifyChat");
+        };
+        assert_eq!(reply_anchor, &None);
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let fc = FeishuClient::with_test_base(format!("http://{}", server.server_addr()));
+        let expected_card = rendered_card.clone();
+        let remote = std::thread::spawn(move || {
+            let token = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            token
+                .respond(tiny_http::Response::from_string(
+                    r#"{"tenant_access_token":"token","expire":7200}"#,
+                ))
+                .unwrap();
+            let mut req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(
+                req.url().ends_with("/messages?receive_id_type=chat_id"),
+                "无 reply_anchor 时必须发往群主干，实际 url={}",
+                req.url()
+            );
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["receive_id"], "oc_settle_main");
+            assert_eq!(v["content"], expected_card);
+            assert!(v.get("reply_in_thread").is_none());
+            req.respond(tiny_http::Response::from_string(
+                r#"{"data":{"message_id":"om_exit_main"}}"#,
+            ))
+            .unwrap();
+        });
+
+        super::teardown::deliver_notify(
+            &fc,
+            &agent,
+            chat_type,
+            chat_id,
+            None,
+            creator.as_deref(),
+            event_operator.as_deref(),
+            *reason,
+            text,
+            Some(rendered_card.as_str()),
+            None,
+            reply_anchor.as_deref(),
+        )
+        .unwrap();
+        remote.join().unwrap();
     }
 }
 

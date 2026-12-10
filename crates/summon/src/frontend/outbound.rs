@@ -213,7 +213,32 @@ pub(crate) fn send_frozen_card_archived(
     kind: &str,
     content: &str,
 ) -> anyhow::Result<()> {
-    let message_id = fc.send_frozen_card_id(receive_id, receive_id_type, content)?;
+    send_frozen_card_archived_anchored(
+        fc,
+        agent_dir,
+        chat_type,
+        receive_id,
+        receive_id_type,
+        None,
+        kind,
+        content,
+    )
+}
+
+/// 冻结通知支持在 `chat_id` 路径下锚定到原指令消息的 thread，并归档同一份原始内容。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send_frozen_card_archived_anchored(
+    fc: &FeishuClient,
+    agent_dir: &std::path::Path,
+    chat_type: &str,
+    receive_id: &str,
+    receive_id_type: &str,
+    anchor: Option<&str>,
+    kind: &str,
+    content: &str,
+) -> anyhow::Result<()> {
+    let message_id =
+        fc.send_frozen_card_id_anchored(receive_id, receive_id_type, anchor, content)?;
     append_outbound(
         agent_dir,
         chat_type,

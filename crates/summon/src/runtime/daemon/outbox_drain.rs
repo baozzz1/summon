@@ -292,6 +292,7 @@ fn deliver_outbox_event_with_wal(
             reason,
             text,
             rendered_card,
+            reply_anchor,
         } => {
             ensure_local_delivery_bridge_clear(
                 &drain_agent.epoch,
@@ -314,6 +315,7 @@ fn deliver_outbox_event_with_wal(
                 text,
                 Some(rendered_card.as_str()),
                 None,
+                reply_anchor.as_deref(),
             )
         }
         OutboxKind::ResumeTurn {
@@ -5031,5 +5033,82 @@ mod refresh_agent_tests {
         assert_eq!(identities[0].agent.display, "新名");
         assert!(Arc::ptr_eq(&identities[0].client, &client), "client 不动");
         assert_eq!(identities[0].delivery_scope, epoch.storage_scope().key);
+    }
+
+    #[test]
+    fn deliver_outbox_event_threads_notify_chat_reply_anchor_to_feishu_reply_api() {
+        let (agent, _tmp) = crate::test_support::agent_dir(
+            "claude",
+            "feishu:\n  app_id_env: TEST_DRAIN_NOTIFY_APP\n  app_secret_env: TEST_DRAIN_NOTIFY_SECRET\n",
+        );
+        std::fs::write(
+            agent.dir.join(".env"),
+            "TEST_DRAIN_NOTIFY_APP=app-a\nTEST_DRAIN_NOTIFY_SECRET=secret-a\n",
+        )
+        .unwrap();
+        let epoch = FeishuEpochIdentity::capture(&agent);
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let client = Arc::new(FeishuClient::with_test_base(format!(
+            "http://{}",
+            server.server_addr()
+        )));
+        let frozen =
+            r#"{"schema":"2.0","body":{"elements":[{"tag":"markdown","content":"已归档"}]}}"#;
+        let expected_card = frozen.to_string();
+        let remote = std::thread::spawn(move || {
+            let token = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            token
+                .respond(tiny_http::Response::from_string(
+                    r#"{"tenant_access_token":"token","expire":7200}"#,
+                ))
+                .unwrap();
+            let mut req = server
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(
+                req.url().ends_with("/messages/om_drain_cmd/reply"),
+                "unexpected url: {}",
+                req.url()
+            );
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["msg_type"], "interactive");
+            assert_eq!(v["reply_in_thread"], true);
+            assert_eq!(v["content"], expected_card);
+            req.respond(tiny_http::Response::from_string(
+                r#"{"data":{"message_id":"om_drain_card"}}"#,
+            ))
+            .unwrap();
+        });
+
+        let ev = summon_core::outbox::build_notify_event(
+            1_700_000_000_000,
+            &agent.name,
+            &epoch.storage_scope().key,
+            "oc_drain_group",
+            "group",
+            None,
+            None,
+            summon_core::exit::ExitReason::PanelReset,
+            "已归档".into(),
+            frozen.into(),
+            Some("om_drain_cmd"),
+            "abcd1234",
+        );
+        let drain_agents = HashMap::from([(
+            agent.name.clone(),
+            OutboxDrainAgent {
+                agent: agent.clone(),
+                client,
+                epoch,
+            },
+        )]);
+        deliver_outbox_event(&drain_agents, &ev).unwrap();
+        remote.join().unwrap();
     }
 }

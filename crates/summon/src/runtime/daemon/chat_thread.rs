@@ -780,6 +780,7 @@ fn fresh_context_handoff(
         creator: read_chat_meta_creator(agent, tmux_session),
         notify: false,
         session_created_at,
+        reply_anchor: None,
     });
     task.fresh_context = false;
     task.fresh_requested = false;
@@ -823,6 +824,7 @@ fn silent_result_reset(
         creator: read_chat_meta_creator(agent, &sess.tmux.session),
         notify: false,
         session_created_at,
+        reply_anchor: None,
     });
     let (tasks, dropped_ctrl) = drain_orphaned_tasks(rx);
     log(&summon_i18n::format!(
@@ -1060,6 +1062,7 @@ fn exit_after_turn(
         creator: read_chat_meta_creator(agent, &sess.tmux.session),
         notify: false,
         session_created_at,
+        reply_anchor: None,
     });
     let (tasks, dropped_ctrl) = drain_orphaned_tasks(rx);
     log(&summon_i18n::format!(
@@ -2076,6 +2079,7 @@ fn renew_after_handoff(
         creator: read_chat_meta_creator(agent, &sess.tmux.session),
         notify: false,
         session_created_at,
+        reply_anchor: None,
     });
     if let Some(fire) = fire {
         let _ = self_tx.send(*fire);
@@ -2901,6 +2905,7 @@ pub(super) fn chat_thread_run(
                             &sess.tmux.session,
                         )
                         .and_then(|r| r.created_at),
+                        reply_anchor: None,
                     });
                     if !orphaned.is_empty() {
                         let _ = self_tx.send(DispatchMsg::OrphanedTasks {
@@ -2938,6 +2943,7 @@ pub(super) fn chat_thread_run(
                 idle_retired,
                 source_task,
                 source_started,
+                anchor,
             } => {
                 let source_message_id = if let Some(task) = source_task {
                     let wal = crate::runtime::inbox_wal::InboxWal::new(run_dir().join("inbox"));
@@ -3037,6 +3043,7 @@ pub(super) fn chat_thread_run(
                     creator: read_chat_meta_creator(&agent, &sess.tmux.session),
                     notify: should_notify_exit(notify_exit, card_closed),
                     session_created_at,
+                    reply_anchor: if idle_retired { None } else { anchor },
                 });
                 if let Some(message_id) = source_message_id {
                     let wal = crate::runtime::inbox_wal::InboxWal::new(run_dir().join("inbox"));
@@ -3059,6 +3066,7 @@ pub(super) fn chat_thread_run(
                 idle_retired,
                 source_task,
                 source_started,
+                anchor,
             } => {
                 let source_message_id = match start_lifecycle_control(
                     &agent,
@@ -3078,11 +3086,12 @@ pub(super) fn chat_thread_run(
                         &sess.tmux.session,
                         &conversation_tag,
                     ) {
-                        let _ = send_markdown_archived(
+                        let _ = send_markdown_archived_anchored(
                             &fc,
                             &agent.state_dir(),
                             &chat_type,
                             &chat_id,
+                            anchor.as_deref(),
                             &summon_i18n::format!("r854e8f9116"),
                         );
                         consume_lifecycle_control(
@@ -3149,6 +3158,7 @@ pub(super) fn chat_thread_run(
                     creator: read_chat_meta_creator(&agent, &sess.tmux.session),
                     notify: should_notify_exit(notify_exit, card_closed),
                     session_created_at,
+                    reply_anchor: if idle_retired { None } else { anchor },
                 });
                 consume_lifecycle_control(&agent, delivery_scope, source_message_id.as_deref());
                 log_dropped_queue_on_teardown(rx, &agent.name, &chat_id);
@@ -3307,6 +3317,7 @@ pub(super) fn chat_thread_run(
                     creator,
                     notify: false,
                     session_created_at: None,
+                    reply_anchor: None,
                 });
                 log_dropped_queue_on_teardown(rx, &agent.name, &chat_id);
                 return ChatThreadOutcome::Exit;
@@ -3330,6 +3341,7 @@ pub(super) fn chat_thread_run(
                     creator: read_chat_meta_creator(&agent, &sess.tmux.session),
                     notify: super::teardown::kill_changed_anything(stopped_live, effect),
                     session_created_at,
+                    reply_anchor: None,
                 });
                 log_dropped_queue_on_teardown(rx, &agent.name, &chat_id);
                 return ChatThreadOutcome::Exit;
@@ -10395,7 +10407,7 @@ fn control_for_lifecycle(intent: LifecycleIntent) -> Option<Control> {
 /// - `idle_retired: false` —— 这不是空闲自动退出(第④条途径)。填 true 会让回执把用户亲手发的
 ///   `/quit` 说成「空闲超时自动退出」,并额外触发「拆除前发现排队消息就跳过」的自动退出专用闸,
 ///   把一句显式命令变成有时生效有时不生效。
-fn lifecycle_thread_msg(intent: LifecycleIntent) -> Option<ThreadMsg> {
+fn lifecycle_thread_msg(intent: LifecycleIntent, anchor: Option<String>) -> Option<ThreadMsg> {
     Some(ThreadMsg::Control {
         ctrl: control_for_lifecycle(intent)?,
         idle_retired: false,
@@ -10405,6 +10417,7 @@ fn lifecycle_thread_msg(intent: LifecycleIntent) -> Option<ThreadMsg> {
         notify_exit: true,
         source_task: None,
         source_started: false,
+        anchor,
     })
 }
 
@@ -10834,7 +10847,9 @@ fn handle_lifecycle_slash(
             // 投给自己的队列:本轮返回后循环取到它,走与面板「退出」**完全同一段**
             // 代码(interrupt in-flight → do_teardown → 唯一退出回执)。回执由那条路径发,
             // 这里不再另发一条 —— 回执唯一。
-            if let Some(msg) = lifecycle_thread_msg(intent) {
+            if let Some(msg) =
+                lifecycle_thread_msg(intent, command_anchor_for(task).map(str::to_string))
+            {
                 let _ = self_chat_tx.send(msg);
             }
             TurnResult::Done
@@ -13141,6 +13156,7 @@ fn quit_control(task: Box<ChatTask>, source_started: bool) -> ThreadMsg {
         "/resume" => Control::Resume,
         _ => Control::Clean,
     };
+    let anchor = command_anchor_for(&task).map(str::to_string);
     ThreadMsg::Control {
         ctrl,
         card_message_id: None,
@@ -13150,6 +13166,7 @@ fn quit_control(task: Box<ChatTask>, source_started: bool) -> ThreadMsg {
         idle_retired: false,
         source_task: Some(task),
         source_started,
+        anchor,
     }
 }
 
@@ -16652,7 +16669,8 @@ mod tests {
     /// 一句显式命令于是变成有时生效有时不生效;`notify_exit: false` 则让这条命令悄无声息。
     #[test]
     fn the_quit_control_message_archives_notifies_and_is_not_an_idle_retirement() {
-        let msg = lifecycle_thread_msg(LifecycleIntent::Quit).expect("/quit 必须产生控制消息");
+        let msg =
+            lifecycle_thread_msg(LifecycleIntent::Quit, None).expect("/quit 必须产生控制消息");
         let ThreadMsg::Control {
             ctrl,
             idle_retired,
@@ -16669,7 +16687,7 @@ mod tests {
         assert_eq!(card_message_id, None, "文本命令没有卡片可定格");
         // 它必须被主循环当成 teardown 类消息:否则排在它前面的普通消息会先起一轮长回复,
         // 把「一步生效」拖成「等这轮跑完再说」。
-        let again = lifecycle_thread_msg(LifecycleIntent::Quit).unwrap();
+        let again = lifecycle_thread_msg(LifecycleIntent::Quit, None).unwrap();
         assert!(teardown_class_msg(&again));
     }
 
@@ -16683,7 +16701,8 @@ mod tests {
             control_for_lifecycle(LifecycleIntent::Reset),
             Some(Control::Archive)
         );
-        let msg = lifecycle_thread_msg(LifecycleIntent::Reset).expect("/reset 必须产生控制消息");
+        let msg =
+            lifecycle_thread_msg(LifecycleIntent::Reset, None).expect("/reset 必须产生控制消息");
         let ThreadMsg::Control {
             ctrl,
             idle_retired,
@@ -16699,7 +16718,7 @@ mod tests {
         assert!(notify_exit, "退出回执由拆除路径发出,这里必须要求它发");
         assert_eq!(card_message_id, None, "文本命令没有卡片可定格");
         assert!(teardown_class_msg(
-            &lifecycle_thread_msg(LifecycleIntent::Reset).unwrap()
+            &lifecycle_thread_msg(LifecycleIntent::Reset, None).unwrap()
         ));
     }
 
@@ -16737,10 +16756,340 @@ mod tests {
     /// 真正的拆除由用户点按钮触发。这条与红线里「`/clear` 不在第五条授权之列」一一对应。
     #[test]
     fn clear_produces_no_control_message_at_all_only_a_confirmation_card() {
-        assert!(lifecycle_thread_msg(LifecycleIntent::Clear).is_none());
+        assert!(lifecycle_thread_msg(LifecycleIntent::Clear, None).is_none());
         // 而且它不碰本地会话 —— 只发一张卡的路径不许 claim(claim 了 Bridge 就再也接管不了)。
         assert!(!SlashPlan::Lifecycle(LifecycleIntent::Clear).touches_local_session());
         assert!(SlashPlan::Lifecycle(LifecycleIntent::Quit).touches_local_session());
+    }
+
+    #[test]
+    fn lifecycle_slash_and_quit_promotion_carry_command_anchor_only_in_groups() {
+        let (agent, _tmp) = crate::test_support::agent_dir("claude", "");
+        let fc = FeishuClient::new("feishu.cn", String::new(), String::new(), true);
+        let m = summon_core::config::builtin_messaging();
+
+        // 空闲路径 handle_lifecycle_slash：覆盖 /quit /exit /reset /new /arc /archive /resume
+        for (cmd, intent, expected_ctrl) in [
+            ("/quit", LifecycleIntent::Quit, Control::Clean),
+            ("/exit", LifecycleIntent::Quit, Control::Clean),
+            ("/reset", LifecycleIntent::Reset, Control::Archive),
+            ("/new", LifecycleIntent::Reset, Control::Archive),
+            ("/arc", LifecycleIntent::Archive, Control::Archive),
+            ("/archive", LifecycleIntent::Archive, Control::Archive),
+            ("/resume", LifecycleIntent::Resume, Control::Resume),
+        ] {
+            for is_group in [true, false] {
+                let ThreadMsg::Task(mut task) = task_msg("om_cmd_slash", cmd) else {
+                    unreachable!()
+                };
+                task.is_group = is_group;
+                task.kind = ChatTaskKind::SlashCommand;
+                task.slash_admitted = true;
+                let (tx, rx) = std::sync::mpsc::channel();
+                assert_eq!(
+                    handle_lifecycle_slash(
+                        &agent,
+                        &fc,
+                        "oc_group",
+                        if is_group { "group" } else { "p2p" },
+                        &task,
+                        &m,
+                        intent,
+                        &tx,
+                    ),
+                    TurnResult::Done
+                );
+                let ThreadMsg::Control { ctrl, anchor, .. } = rx.try_recv().unwrap() else {
+                    panic!("{cmd} must enqueue ThreadMsg::Control");
+                };
+                assert_eq!(ctrl, expected_ctrl, "cmd={cmd}");
+                assert_eq!(
+                    anchor.as_deref(),
+                    if is_group { Some("om_cmd_slash") } else { None },
+                    "cmd={cmd} is_group={is_group}"
+                );
+            }
+        }
+
+        // mid-turn / 提升路径 promote_admitted_quit_task / quit_control
+        for (cmd, expected_ctrl) in [
+            ("/quit", Control::Clean),
+            ("/exit", Control::Clean),
+            ("/arc", Control::Archive),
+            ("/archive", Control::Archive),
+            ("/resume", Control::Resume),
+        ] {
+            for is_group in [true, false] {
+                let ThreadMsg::Task(mut task) = task_msg("om_cmd_promoted", cmd) else {
+                    unreachable!()
+                };
+                task.is_group = is_group;
+                task.kind = ChatTaskKind::SlashCommand;
+                task.slash_admitted = true;
+                let ThreadMsg::Control { ctrl, anchor, .. } =
+                    promote_admitted_quit_task(ThreadMsg::Task(task))
+                else {
+                    panic!("{cmd} must be promoted to ThreadMsg::Control");
+                };
+                assert_eq!(ctrl, expected_ctrl, "promoted cmd={cmd}");
+                assert_eq!(
+                    anchor.as_deref(),
+                    if is_group {
+                        Some("om_cmd_promoted")
+                    } else {
+                        None
+                    },
+                    "promoted cmd={cmd} is_group={is_group}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chat_thread_control_propagates_anchor_to_chat_exited_and_drops_it_on_idle_retire() {
+        let cases = [
+            (
+                Control::Clean,
+                false,
+                Some("om_quit_cmd"),
+                summon_core::exit::ExitReason::PanelClean,
+                Some("om_quit_cmd"),
+            ),
+            (
+                Control::Archive,
+                false,
+                Some("om_arc_cmd"),
+                summon_core::exit::ExitReason::PanelReset,
+                Some("om_arc_cmd"),
+            ),
+            (
+                Control::Reset,
+                false,
+                None,
+                summon_core::exit::ExitReason::PanelReset,
+                None,
+            ),
+            (
+                Control::Clean,
+                true,
+                Some("om_must_be_ignored"),
+                summon_core::exit::ExitReason::IdleRetired,
+                None,
+            ),
+            (
+                Control::Reset,
+                true,
+                Some("om_must_be_ignored"),
+                summon_core::exit::ExitReason::IdleRetired,
+                None,
+            ),
+        ];
+
+        for (index, (ctrl, idle_retired, input_anchor, expected_reason, expected_reply_anchor)) in
+            cases.into_iter().enumerate()
+        {
+            let (agent, _tmp) = crate::test_support::agent_dir("cursor", "");
+            let chat_id = format!("oc_ctrl_anchor_{index}_{}", uuid::Uuid::new_v4().simple());
+            let session_name = format!("test-ctrl-{index}-{}", uuid::Uuid::new_v4().simple());
+            let fc = Arc::new(FeishuClient::new(
+                "feishu.cn",
+                String::new(),
+                String::new(),
+                true,
+            ));
+            let core = Arc::new(crate::runtime::core::Core::new(
+                HashMap::new(),
+                HashMap::new(),
+                vec![agent.clone()],
+            ));
+            let inflight = crate::runtime::inflight::InFlight::new();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (dispatch_tx, dispatch_rx) = std::sync::mpsc::channel();
+            let mut primed = false;
+            let mut settings = ChatOverrides::default();
+
+            tx.send(ThreadMsg::Control {
+                ctrl,
+                card_message_id: None,
+                models: Vec::new(),
+                origin: CardOrigin::Panel,
+                notify_exit: true,
+                idle_retired,
+                source_task: None,
+                source_started: false,
+                anchor: input_anchor.map(str::to_string),
+            })
+            .unwrap();
+
+            let outcome = chat_thread_run(
+                &agent,
+                "test-scope",
+                &session_name,
+                1,
+                1,
+                &fc,
+                &FeishuEpochIdentity::capture(&agent),
+                &rx,
+                &tx,
+                &chat_id,
+                "group",
+                &dispatch_tx,
+                &core,
+                &inflight,
+                &Default::default(),
+                &Default::default(),
+                &super::cot_follower::CotFollowers::feishu(fc.clone()),
+                &mut primed,
+                &mut settings,
+                None,
+            );
+            assert!(matches!(outcome, ChatThreadOutcome::Exit));
+            match dispatch_rx.try_recv() {
+                Ok(DispatchMsg::ChatExited {
+                    reason,
+                    notify,
+                    reply_anchor,
+                    ..
+                }) => {
+                    assert_eq!(reason, expected_reason);
+                    assert!(notify);
+                    assert_eq!(reply_anchor.as_deref(), expected_reply_anchor);
+                }
+                Ok(other) => panic!(
+                    "case {index}: expected DispatchMsg::ChatExited, got {}",
+                    other.kind_label()
+                ),
+                Err(err) => panic!("case {index}: expected DispatchMsg::ChatExited, got {err}"),
+            }
+        }
+    }
+
+    #[test]
+    fn archive_failure_receipt_replies_in_command_thread_while_resume_stays_unanchored() {
+        for (ctrl, cmd_id, expected_suffix, expect_thread) in [
+            (
+                Control::Archive,
+                "om_arc_fail",
+                "/messages/om_arc_fail/reply",
+                true,
+            ),
+            (
+                Control::Resume,
+                "om_resume_fail",
+                "/messages?receive_id_type=chat_id",
+                false,
+            ),
+        ] {
+            let (agent, _tmp) = crate::test_support::agent_dir("cursor", "");
+            let chat_id = format!("oc_err_anchor_{}", uuid::Uuid::new_v4().simple());
+            let session_name = format!("test-err-{}", uuid::Uuid::new_v4().simple());
+            if ctrl == Control::Archive {
+                // 写入 fork_pending 记录，触发 remember_chat_checked 失败并走报错回执
+                crate::session::resume_store::write_fork_pending_checked(
+                    &agent,
+                    &session_name,
+                    "cursor",
+                    "sid-pending",
+                    None,
+                    None,
+                    &summon_core::session_id::ForkOrigin {
+                        tag: "g_src".into(),
+                        sid: "sid-src".into(),
+                        at: "2026-01-01 00:00:00".into(),
+                    },
+                )
+                .unwrap();
+            }
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let fc = Arc::new(FeishuClient::with_test_base(format!(
+                "http://{}",
+                server.server_addr()
+            )));
+            let remote = std::thread::spawn(move || {
+                let token = server
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap();
+                token
+                    .respond(tiny_http::Response::from_string(
+                        r#"{"tenant_access_token":"token","expire":7200}"#,
+                    ))
+                    .unwrap();
+                let mut req = server
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    req.url().ends_with(expected_suffix),
+                    "expected {expected_suffix}, got {}",
+                    req.url()
+                );
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                if expect_thread {
+                    assert_eq!(v["reply_in_thread"], true);
+                } else {
+                    assert!(v.get("reply_in_thread").is_none());
+                }
+                req.respond(tiny_http::Response::from_string(
+                    r#"{"data":{"message_id":"om_err_reply"}}"#,
+                ))
+                .unwrap();
+            });
+
+            let core = Arc::new(crate::runtime::core::Core::new(
+                HashMap::new(),
+                HashMap::new(),
+                vec![agent.clone()],
+            ));
+            let inflight = crate::runtime::inflight::InFlight::new();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (dispatch_tx, _dispatch_rx) = std::sync::mpsc::channel();
+            let mut primed = false;
+            let mut settings = ChatOverrides::default();
+
+            tx.send(ThreadMsg::Control {
+                ctrl,
+                card_message_id: None,
+                models: Vec::new(),
+                origin: CardOrigin::Panel,
+                notify_exit: true,
+                idle_retired: false,
+                source_task: None,
+                source_started: false,
+                anchor: Some(cmd_id.to_string()),
+            })
+            .unwrap();
+            if ctrl == Control::Archive {
+                // Archive 失败分支 continue，补发 SilentExit 结束循环
+                tx.send(ThreadMsg::SilentExit).unwrap();
+            }
+
+            let _ = chat_thread_run(
+                &agent,
+                "test-scope",
+                &session_name,
+                1,
+                1,
+                &fc,
+                &FeishuEpochIdentity::capture(&agent),
+                &rx,
+                &tx,
+                &chat_id,
+                "group",
+                &dispatch_tx,
+                &core,
+                &inflight,
+                &Default::default(),
+                &Default::default(),
+                &super::cot_follower::CotFollowers::feishu(fc.clone()),
+                &mut primed,
+                &mut settings,
+                None,
+            );
+            remote.join().unwrap();
+        }
     }
 
     #[test]
@@ -20105,6 +20454,7 @@ mod tests {
             idle_retired: false,
             source_task: None,
             source_started: false,
+            anchor: None,
         })
         .unwrap();
         let outcome = chat_thread_run(
