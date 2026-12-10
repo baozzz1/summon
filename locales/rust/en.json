@@ -7099,5 +7099,9 @@
   "r2fd58b61ce": "`{command}` did not compact: {reason}. The first request after the failure may go out without the full context, so resend that message if needed.",
   "r94a07ce5d1": "failed: {reason}; the first request after the failure may go out without the full context, so resend that message if needed",
   "rb63d2914f7": "no reason recorded by claude",
-  "r5a8e13c7f0": "no compaction result within the wait"
+  "r5a8e13c7f0": "no compaction result within the wait",
+  "ra6d9997b67": "Agent must not be empty",
+  "r6148be4487": "Direct-message schedules are bound to the current bot and cannot switch agent",
+  "re76cfd0b6d": "Target agent '{target}' does not exist or has invalid config",
+  "rce9dec9733": "Target agent '{target}' is not available to run schedules"
 }

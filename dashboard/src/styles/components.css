@@ -1610,6 +1610,11 @@ dialog.dlg::backdrop {
   gap: 6px;
 }
 
+.form-field .select-wrap,
+.form-field .select {
+  width: 100%;
+}
+
 .form-label {
   font-size: var(--fz-13);
   font-weight: var(--fw-medium);
@@ -2083,6 +2088,26 @@ dialog.dlg::backdrop {
   padding-top: 2px;
 }
 
+.sched-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.sched-agent-select .select {
+  height: 28px;
+  min-width: 96px;
+  max-width: 156px;
+  padding: 0 26px 0 9px;
+  font-size: var(--fz-12);
+  text-overflow: ellipsis;
+}
+
+.sched-agent-select .icon {
+  right: 7px;
+  margin-top: -7px;
+}
+
 .sched-title {
   display: flex;
   align-items: baseline;
@@ -2215,6 +2240,29 @@ dialog.dlg::backdrop {
 
   .sched-actions .btn-label {
     display: none;
+  }
+
+  .sched-agent-select .select {
+    height: 44px;
+    min-width: 88px;
+    max-width: 140px;
+    font-size: var(--fz-14);
+  }
+}
+
+@media (max-width: 720px) {
+  .sched {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+
+  .sched-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .sched-agent-select .select {
+    max-width: 180px;
   }
 }
 

@@ -8,7 +8,14 @@ import { store } from '../app/store';
 import { segmented } from '../components/controls';
 import { icon } from '../components/icon';
 import { emptyState, errorBanner, pageHead, PageBase, skeletonCard } from '../components/page';
-import { editScheduleDialog, scheduleRow, toggleSchedule, type ScheduleRuns } from '../components/schedule';
+import {
+  editScheduleDialog,
+  scheduleAgentOptions,
+  scheduleRow,
+  switchScheduleAgent,
+  toggleSchedule,
+  type ScheduleRuns,
+} from '../components/schedule';
 
 const PAGE_SIZE = 6;
 
@@ -104,7 +111,7 @@ export function groupSchedules(list: ScheduleView[], by: GroupBy, display: (alia
   }
 }
 
-class SchedulesPage extends PageBase {
+export class SchedulesPage extends PageBase {
   list: ScheduleView[] = [];
   query = '';
   page = 0;
@@ -148,16 +155,33 @@ class SchedulesPage extends PageBase {
   }
 
   private async edit(s: ScheduleView) {
-    const v = await editScheduleDialog(this.call, s);
+    const v = await editScheduleDialog(this.call, s, (a) => this.display(a));
     if (v) {
+      if (v.agent !== s.agent) this.runs.delete(s.id);
       this.replace(v);
       await store.refreshStatus(true);
+    }
+  }
+
+  private async switchAgent(s: ScheduleView, agent: string) {
+    if (this.busy.has(s.id) || agent === s.agent) return;
+    this.busy.add(s.id);
+    this.requestUpdate();
+    const v = await switchScheduleAgent(this.call, s, agent, this.display(agent));
+    this.busy.delete(s.id);
+    if (v) {
+      this.runs.delete(s.id);
+      this.replace(v);
+      await store.refreshStatus(true);
+    } else {
+      this.requestUpdate();
     }
   }
 
   /** 展开「最近执行」时从台账取这条任务最近 10 轮;取过的留着,收起再展开不重取。 */
   private async toggleRuns(s: ScheduleView, open: boolean) {
     const cur = this.runs.get(s.id);
+    if (!open && !cur) return;
     const need = open && !cur?.turns;
     this.runs.set(s.id, { open, loading: need, ...(cur?.turns ? { turns: cur.turns } : {}) });
     this.requestUpdate();
@@ -184,6 +208,8 @@ class SchedulesPage extends PageBase {
         ...(this.runs.has(s.id) ? { runs: this.runs.get(s.id)! } : {}),
         onRuns: (x, open) => void this.toggleRuns(x, open),
         ...(showAgent ? { agentLabel: this.display(s.agent) } : {}),
+        agentOptions: scheduleAgentOptions(s, (a) => this.display(a)),
+        onSwitchAgent: (x, agent) => void this.switchAgent(x, agent),
         onToggle: (x, on) => this.toggle(x, on),
         onEdit: (x) => this.edit(x),
       }),

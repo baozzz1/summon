@@ -228,6 +228,7 @@ const scheduleView = obj(
     enabled: bool,
     created_by: str,
     editable: bool,
+    agent_options: arr(str),
   },
   { chat_name: str, next_fire: str, last_fired: str },
 );
@@ -259,7 +260,7 @@ const mentionlessJob = obj(
 );
 
 const whenCheck = obj({ ok: bool, next: arr(str) }, { human: str, error: str, forms: str });
-const scheduleEdit = obj({}, { when: str, prompt: str, output: str, context: str });
+const scheduleEdit = obj({}, { agent: str, when: str, prompt: str, output: str, context: str });
 
 const docRef = tagged('level', {
   global: [{}],

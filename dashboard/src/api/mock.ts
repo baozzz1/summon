@@ -161,7 +161,7 @@ interface MockChat {
   agents: Record<string, ChatAgentState>;
 }
 
-interface MockSchedule extends Omit<ScheduleView, 'chat_name' | 'editable'> {
+interface MockSchedule extends Omit<ScheduleView, 'chat_name' | 'editable' | 'agent_options'> {
   when: string;
 }
 
@@ -1402,8 +1402,21 @@ const H: Record<string, Handler> = {
     return r.ok ? { ok: true, human: r.human, next: r.next } : { ok: false, next: [], error: r.error, forms: RHYTHM_FORMS };
   },
 
-  'schedules.edit': (srv, p: { id: string; edit: { when?: string; prompt?: string; output?: string; context?: string } }) => {
+  'schedules.edit': (srv, p: { id: string; edit: { agent?: string; when?: string; prompt?: string; output?: string; context?: string } }) => {
     const s = srv.schedules.find((x) => x.id === p.id) ?? fail('not_found', '定时任务不存在');
+    if (p.edit.agent !== undefined) {
+      const target = p.edit.agent.trim();
+      if (!target) fail('invalid', '执行 Agent 不能为空', 'agent');
+      if (target !== s.agent) {
+        const c = srv.chats.find((x) => x.chat_id === s.chat_id);
+        if (c?.kind === 'p2p') fail('invalid', '私聊定时任务绑定当前机器人，不能切换执行 Agent', 'agent');
+        const found = srv.agents.find((a) => a.alias === target);
+        if (!found || found.load_error || !found.routable || !found.enabled) {
+          fail('invalid', `目标 Agent「${target}」当前不可用于执行定时任务`, 'agent');
+        }
+        s.agent = target;
+      }
+    }
     if (p.edit.when !== undefined) {
       const r = parseWhen(p.edit.when, new Date());
       if (!r.ok) fail('invalid', r.error, 'when');
@@ -2124,7 +2137,14 @@ function scheduleView(srv: MockServer, s: MockSchedule): ScheduleView {
   const c = srv.chats.find((x) => x.chat_id === s.chat_id);
   const { when: _when, ...rest } = s;
   void _when;
-  const v: ScheduleView = { ...clone(rest), editable: true };
+  const agent_options =
+    c?.kind === 'p2p'
+      ? []
+      : srv.agents
+          .filter((a) => !a.load_error && a.routable && a.enabled)
+          .map((a) => a.alias)
+          .sort();
+  const v: ScheduleView = { ...clone(rest), editable: true, agent_options };
   if (c) v.chat_name = c.kind === 'p2p' ? `私聊 · ${c.name ?? ''}` : (c.name ?? c.chat_id);
   if (v.next_fire === undefined) delete v.next_fire;
   if (v.last_fired === undefined) delete v.last_fired;

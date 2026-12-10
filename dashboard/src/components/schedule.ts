@@ -46,6 +46,20 @@ export interface ScheduleRuns {
   error?: string;
 }
 
+export function scheduleAgentOptions(
+  s: Pick<ScheduleView, 'agent' | 'agent_options'>,
+  display?: (alias: string) => string,
+): Array<{ value: string; label: string }> {
+  const aliases = [...new Set([s.agent, ...s.agent_options])].sort();
+  const bases = aliases.map((alias) => ({ alias, base: display ? display(alias) : alias }));
+  const counts = new Map<string, number>();
+  for (const { base } of bases) counts.set(base, (counts.get(base) ?? 0) + 1);
+  return bases.map(({ alias, base }) => ({
+    value: alias,
+    label: (counts.get(base) ?? 0) > 1 && base !== alias ? `${base} (${alias})` : base,
+  }));
+}
+
 export interface ScheduleRowOpts {
   busy?: boolean;
   /** 给了 onRuns 才有「最近执行」这一块 */
@@ -54,6 +68,8 @@ export interface ScheduleRowOpts {
   showChat?: boolean;
   /** 列表没按 agent 分组时,在事实行里写出是哪个 agent 的 */
   agentLabel?: string;
+  agentOptions?: Array<{ value: string; label: string }>;
+  onSwitchAgent?: (s: ScheduleView, agent: string) => void;
   onToggle: (s: ScheduleView, enabled: boolean) => void;
   onEdit: (s: ScheduleView) => void;
 }
@@ -86,6 +102,25 @@ export function scheduleRow(s: ScheduleView, o: ScheduleRowOpts): TemplateResult
       ${o.onRuns ? runsBlock(s, o.runs, o.onRuns) : nothing}
     </div>
     <div class="sched-actions">
+      ${o.onSwitchAgent && s.editable && o.agentOptions?.some((opt) => opt.value !== s.agent)
+        ? html`<span class="select-wrap sched-agent-select">
+            <select
+              class="select"
+              aria-label=${translate('d550006', [s.id])}
+              ?disabled=${o.busy}
+              .value=${live(s.agent)}
+              @change=${(e: Event) => {
+                const next = (e.target as HTMLSelectElement).value;
+                if (next && next !== s.agent) o.onSwitchAgent?.(s, next);
+              }}
+            >
+              ${o.agentOptions.map(
+                (opt) => html`<option value=${opt.value} ?selected=${opt.value === s.agent}>${opt.label}</option>`,
+              )}
+            </select>
+            ${icon('chevronDown', 'icon-sm')}
+          </span>`
+        : nothing}
       <button class="btn btn-sm" aria-label=${translate('d4ff722', [s.id])} ?disabled=${!s.editable || o.busy} @click=${() => o.onEdit(s)}>
         ${icon('pencil', 'icon-sm')}<span class="btn-label">${rich('d051836')}</span>
       </button>
@@ -126,9 +161,32 @@ export async function toggleSchedule(call: Caller, s: ScheduleView, enabled: boo
   }
 }
 
-export function editScheduleDialog(call: Caller, s: ScheduleView): Promise<ScheduleView | undefined> {
+export async function switchScheduleAgent(
+  call: Caller,
+  s: ScheduleView,
+  agent: string,
+  agentLabel?: string,
+): Promise<ScheduleView | null> {
+  try {
+    const v = await call('schedules.edit', { id: s.id, edit: { agent } });
+    toast(translate('da80c77', [s.id, agentLabel || agent]), 'ok');
+    return v;
+  } catch (err) {
+    toast(translate('d7cf2e3', [errorMessage(err)]), 'error');
+    return null;
+  }
+}
+
+export function editScheduleDialog(
+  call: Caller,
+  s: ScheduleView,
+  agentLabel?: (alias: string) => string,
+): Promise<ScheduleView | undefined> {
   const initialWhen = whenFromSpec(s);
+  const agentOptions = scheduleAgentOptions(s, agentLabel);
+  const canSwitchAgent = s.agent_options.some((a) => a !== s.agent);
   const state = {
+    agent: s.agent,
     when: initialWhen,
     prompt: s.prompt,
     output: s.output,
@@ -162,6 +220,7 @@ export function editScheduleDialog(call: Caller, s: ScheduleView): Promise<Sched
       if (!state.check && !state.checking && !timer) runCheck();
       const save = async () => {
         const edit: ScheduleEdit = {};
+        if (state.agent !== s.agent) edit.agent = state.agent;
         if (state.when.trim() !== initialWhen) edit.when = state.when.trim();
         if (state.prompt !== s.prompt) edit.prompt = state.prompt;
         if (state.output !== s.output) edit.output = state.output;
@@ -189,6 +248,28 @@ export function editScheduleDialog(call: Caller, s: ScheduleView): Promise<Sched
         </div>
         <div class="dlg-body">
           <div class="form-grid">
+            ${canSwitchAgent
+              ? html`<label class="form-field">
+                  <span class="form-label">${rich('dc1691e')}</span>
+                  <span class="select-wrap">
+                    <select
+                      class="select"
+                      aria-label=${translate('dc1691e')}
+                      ?disabled=${state.saving}
+                      .value=${live(state.agent)}
+                      @change=${(e: Event) => {
+                        state.agent = (e.target as HTMLSelectElement).value;
+                        h.update();
+                      }}
+                    >
+                      ${agentOptions.map(
+                        (opt) => html`<option value=${opt.value} ?selected=${opt.value === state.agent}>${opt.label}</option>`,
+                      )}
+                    </select>
+                    ${icon('chevronDown')}
+                  </span>
+                </label>`
+              : nothing}
             <label class="form-field">
               <span class="form-label">${rich('d42b1af')}</span>
               <input
