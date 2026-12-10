@@ -43,14 +43,31 @@ pub fn mentions_contain(mentions: &[Mention], me: &str) -> bool {
 /// 姓名缺则退化显示 open_id;两者皆空则删掉该占位。其余文本不动,最后 collapse 空格 + trim。
 /// 纯函数,便于单测。
 pub fn render_mentions(text: &str, mentions: &[Mention]) -> String {
+    render_mentions_with_self(text, mentions, None)
+}
+
+/// 把正文里的 @ 占位 token(飞书的 `@_user_N`)渲染成可读形式 `@姓名`;
+/// 当 `self_open_id` 非空且命中本 bot 时,额外标明指向本 bot 自身(`@姓名(你)` / `@Name (you)`),
+/// 避免飞书机器人名与本地配置名不同时句中 `@自己` 被误判为其他 bot。
+/// 姓名缺则退化显示 open_id;两者皆空则删掉该占位。其余文本不动,最后 collapse 空格 + trim。
+pub fn render_mentions_with_self(
+    text: &str,
+    mentions: &[Mention],
+    self_open_id: Option<&str>,
+) -> String {
+    let self_id = self_open_id.map(str::trim).filter(|s| !s.is_empty());
     let mut out = text.to_string();
     for m in mentions {
         if m.key.is_empty() {
             continue;
         }
-        let label = match (m.name.trim(), m.open_id.trim()) {
+        let oid = m.open_id.trim();
+        let is_self = self_id.is_some_and(|me| !oid.is_empty() && oid == me);
+        let label = match (m.name.trim(), oid) {
             ("", "") => String::new(),
+            ("", oid) if is_self => summon_i18n::format!("ipc.mention_self", target = oid),
             ("", oid) => format!("@{oid}"),
+            (name, _) if is_self => summon_i18n::format!("ipc.mention_self", target = name),
             (name, _) => format!("@{name}"),
         };
         out = out.replace(&m.key, &label);
@@ -1817,6 +1834,59 @@ mod tests {
         );
         // 无 mention 时 collapse + trim
         assert_eq!(render_mentions("  hi  ", &[]), "hi");
+    }
+
+    #[test]
+    fn render_mentions_with_self_disambiguates_mid_sentence_self_mention() {
+        let ms = vec![
+            Mention {
+                open_id: "ou_self".into(),
+                key: "@_user_1".into(),
+                name: "青龙助手".into(),
+                kind: "bot".into(),
+            },
+            Mention {
+                open_id: "ou_other".into(),
+                key: "@_user_2".into(),
+                name: "白虎助手".into(),
+                kind: "bot".into(),
+            },
+            Mention {
+                open_id: "ou_self_noname".into(),
+                key: "@_user_3".into(),
+                name: "".into(),
+                kind: "bot".into(),
+            },
+        ];
+        let text = "请 @_user_1 帮 @_user_2 核对下";
+        // self_open_id = None 或空串时与 render_mentions 完全一致
+        assert_eq!(
+            render_mentions_with_self(text, &ms, None),
+            render_mentions(text, &ms)
+        );
+        assert_eq!(
+            render_mentions_with_self(text, &ms, Some("")),
+            render_mentions(text, &ms)
+        );
+        // 中文模式下句中 @自己 渲染为 @名字(你)，他人保持 @名字
+        let zh = crate::i18n::with_language(crate::i18n::Language::Chinese, || {
+            render_mentions_with_self(text, &ms, Some("ou_self"))
+        });
+        assert_eq!(zh, "请 @青龙助手(你) 帮 @白虎助手 核对下");
+        // 英文模式下句中 @自己 渲染为 @Name (you)
+        let en = crate::i18n::with_language(crate::i18n::Language::English, || {
+            render_mentions_with_self(text, &ms, Some("ou_self"))
+        });
+        assert_eq!(en, "请 @青龙助手 (you) 帮 @白虎助手 核对下");
+        // 缺名时退回 open_id 并同样标明自身
+        let fallback_zh = crate::i18n::with_language(crate::i18n::Language::Chinese, || {
+            render_mentions_with_self("看下 @_user_3", &ms, Some("ou_self_noname"))
+        });
+        assert_eq!(fallback_zh, "看下 @ou_self_noname(你)");
+        let fallback_en = crate::i18n::with_language(crate::i18n::Language::English, || {
+            render_mentions_with_self("check @_user_3", &ms, Some("ou_self_noname"))
+        });
+        assert_eq!(fallback_en, "check @ou_self_noname (you)");
     }
 
     #[test]

@@ -7105,5 +7105,12 @@
   "re76cfd0b6d": "目标 Agent「{target}」不存在或配置无效",
   "rce9dec9733": "目标 Agent「{target}」当前不可用于执行定时任务",
   "r8b8ceee209": "定时任务的执行 Agent 已被其他操作修改（原为 {expected}，现为 {actual}），请刷新后重试",
-  "r4d9b2c1a8e": "[{}] 退出回执锚定回复失败(anchor={anchor_id}),回退群主干重发: {err}"
+  "r4d9b2c1a8e": "[{}] 退出回执锚定回复失败(anchor={anchor_id}),回退群主干重发: {err}",
+  "ipc.mention_self": "@{target}(你)",
+  "primer.self_identity.heading": "# 当前身份与会话",
+  "primer.self_identity.local_name": "- 本地配置别名：{name}",
+  "primer.self_identity.local_name_with_display": "- 本地配置别名：{name}（展示名：{display}）",
+  "primer.self_identity.feishu_name": "- 你在飞书中的机器人名称是「{feishu_name}」，对话中出现 @{feishu_name} 即指你本人。",
+  "primer.self_identity.chat_p2p": "- 当前为私聊会话，没有其他 bot，对方发来的消息默认都是对你说的。",
+  "primer.self_identity.chat_group": "- 当前为群聊会话。"
 }
