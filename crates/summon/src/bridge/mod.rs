@@ -10,6 +10,7 @@ pub mod hook;
 pub mod install;
 pub mod process_probe;
 pub mod recall;
+pub(crate) mod recall_codex;
 pub mod recall_headless;
 pub mod recall_resume;
 pub mod recall_rpc;

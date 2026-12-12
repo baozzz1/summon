@@ -1,8 +1,7 @@
 //! Cursor/Codex 无头会话召回的本机发现面。
 //!
-//! 两类 CLI 都已有稳定的原生 resume id，故恢复不需要也不允许复制 Claude 的 tmux staging /
-//! 杀源协议：这里只发现历史会话并证明 source path 没有 writer，真正绑定由 daemon 把
-//! `(cli, id, cwd)` 原子落到目标 chat 的既有 resume 契约。
+//! 这里只发现会话并复验文件是否已释放。Codex CLI 的主动交接独立在 recall_codex，
+//! 目标群仍走既有的原生 resume 绑定。
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
@@ -43,10 +42,10 @@ pub(crate) fn discover(provider: RecallProvider) -> Result<Vec<HeadlessRecallCan
             &managed,
         )),
         RecallProvider::Codex => {
-            let codex_home = std::env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".codex"));
-            Ok(scan_codex_at(&codex_home, &processes, &managed))
+            let codex_home = super::recall_codex::codex_home()?;
+            let mut found = scan_codex_at(&codex_home, &processes, &managed);
+            super::recall_codex::mark_shared_sessions(&codex_home, &mut found);
+            Ok(found)
         }
         RecallProvider::Claude => unreachable!("{}", summon_i18n::format!("r89f7850505")),
     }
@@ -70,7 +69,7 @@ pub(crate) fn ensure_not_open(candidate: &HeadlessRecallCandidate) -> Result<()>
         )
     );
     anyhow::ensure!(
-        !path_has_open_process(&candidate.source_path)?,
+        open_processes(&candidate.source_path)?.is_empty(),
         summon_i18n::format!("rf051d7353f", candidate.candidate.provider.label())
     );
     if candidate.candidate.provider == RecallProvider::Codex {
@@ -78,14 +77,16 @@ pub(crate) fn ensure_not_open(candidate: &HeadlessRecallCandidate) -> Result<()>
             .with_context(|| summon_i18n::format!("rb5a832194f", candidate.source_path.display()))?
             .context(summon_i18n::text!("rf4b009c675"))?;
         anyhow::ensure!(
-            matches!(parsed.phase, CodexPhase::Completed(_) | CodexPhase::Aborted),
+            parsed.id == candidate.candidate.sid
+                && parsed.cwd.as_deref() == Some(&candidate.candidate.cwd)
+                && matches!(parsed.phase, CodexPhase::Completed(_) | CodexPhase::Aborted),
             summon_i18n::format!("rfe3e73030e")
         );
     }
     Ok(())
 }
 
-fn path_has_open_process(path: &Path) -> Result<bool> {
+pub(super) fn open_processes(path: &Path) -> Result<HashSet<u32>> {
     let output = std::process::Command::new("lsof")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -94,14 +95,20 @@ fn path_has_open_process(path: &Path) -> Result<bool> {
         .output()
         .with_context(|| summon_i18n::format!("r62ead5f8ce", path.display()))?;
     if output.status.success() {
-        return Ok(output.stdout.split(|byte| *byte == b'\n').any(|line| {
-            line.strip_prefix(b"p")
-                .is_some_and(|pid| !pid.is_empty() && pid.iter().all(u8::is_ascii_digit))
-        }));
+        let owners = std::str::from_utf8(&output.stdout)?
+            .lines()
+            .filter_map(|line| line.strip_prefix('p'))
+            .map(str::parse::<u32>)
+            .collect::<Result<HashSet<_>, _>>()?;
+        anyhow::ensure!(
+            !owners.is_empty(),
+            summon_i18n::format!("r6e1087555e", path.display(), output.status)
+        );
+        return Ok(owners);
     }
     // lsof 对“没有任何进程打开该文件”返回 1 且无 stdout；其它失败一律 fail-closed。
-    if output.status.code() == Some(1) && output.stdout.is_empty() {
-        return Ok(false);
+    if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
+        return Ok(HashSet::new());
     }
     anyhow::bail!(summon_i18n::format!(
         "r6e1087555e",

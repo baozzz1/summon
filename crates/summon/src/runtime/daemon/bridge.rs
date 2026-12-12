@@ -1219,6 +1219,8 @@ struct RecallGroupRequest<'a> {
 }
 
 struct HeadlessRecallGroupRequest<'a> {
+    store: &'a crate::bridge::store::BridgeStore,
+    source_observation_id: Option<&'a str>,
     provider: summon_core::recall::RecallProvider,
     storage_scope: &'a FeishuStorageScope,
     sid: &'a str,
@@ -1793,6 +1795,8 @@ fn recall_headless_into_group(
     stores: LocalChatStores<'_>,
 ) -> String {
     let HeadlessRecallGroupRequest {
+        store,
+        source_observation_id,
         provider,
         storage_scope,
         sid,
@@ -1820,9 +1824,6 @@ fn recall_headless_into_group(
         Ok(None) => return summon_i18n::format!("r46c74247e9", provider.label()),
         Err(error) => return summon_i18n::format!("r5574ed2ffc", provider.label()),
     };
-    if let Err(error) = crate::bridge::recall_headless::ensure_not_open(&found) {
-        return summon_i18n::format!("rf37a6602d8");
-    }
     let cwd = found.candidate.cwd.trim();
     if !std::path::Path::new(cwd).is_absolute() || !std::path::Path::new(cwd).is_dir() {
         return summon_i18n::text!("r74e7c1450b").to_string();
@@ -1841,6 +1842,17 @@ fn recall_headless_into_group(
         }
         Err(error) => return summon_i18n::format!("r1381e88a80"),
         Ok(_) => {}
+    }
+    // 所有目标群检查通过后才能打断源。历史卡不携带 observation，始终只读复验。
+    let ready = match source_observation_id {
+        Some(id) if provider == summon_core::recall::RecallProvider::Codex => {
+            crate::bridge::recall_codex::take_over(&found, store, id)
+        }
+        Some(_) => return summon_i18n::text!("rc356b22d77").to_string(),
+        None => crate::bridge::recall_headless::ensure_not_open(&found),
+    };
+    if let Err(error) = ready {
+        return summon_i18n::format!("rf37a6602d8");
     }
     let canonical =
         match persist_headless_recall_binding(agent, &found, chat_id, chat_type, actor_open_id) {
@@ -2374,6 +2386,8 @@ pub(super) fn handle_bridge_recall_card_action(
                 Ok(None) => recall_headless_into_group(
                     agent,
                     HeadlessRecallGroupRequest {
+                        store,
+                        source_observation_id,
                         provider,
                         storage_scope,
                         sid,
@@ -4552,6 +4566,102 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "仅供本机隔离的 Codex 测试服务验证，需显式指定测试目录内的合成会话"]
+    fn isolated_codex_recall_live_session() {
+        use summon_core::recall::RecallProvider;
+        let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap())
+            .canonicalize()
+            .unwrap();
+        assert!(home.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        let sid = std::env::var("SUMMON_FIXTURE_THREAD").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("summon-fixture")).unwrap(),
+            sid
+        );
+        let (agent, _dir) = crate::test_support::agent_dir("codex", "");
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::bridge::store::BridgeStore::new(tmp.path().join("bridge"));
+        let found = crate::bridge::recall_headless::find(RecallProvider::Codex, &sid)
+            .unwrap()
+            .unwrap();
+        assert!(found.candidate.is_active());
+        assert!(found.source_path.canonicalize().unwrap().starts_with(&home));
+        assert!(crate::bridge::recall_headless::ensure_not_open(&found).is_err());
+        let scope = feishu_storage_scope(&agent);
+        let inbox = crate::runtime::inbox_wal::InboxWal::new(tmp.path().join("inbox"));
+        let outbox = crate::runtime::outbox_store::OutboxStore::new(tmp.path().join("outbox"));
+        let inflight = crate::runtime::inflight::InFlight::new();
+        let card = crate::bridge::recall::recall_card_for_agent(
+            &agent,
+            &inflight,
+            &store,
+            crate::bridge::recall::RecallCardRequest {
+                page: 1,
+                page_size: 10,
+                origin: Some(("oc_fixture", "group")),
+                binding_scope: &scope.key,
+                requester_open_id: "ou_fixture",
+                target_lifecycle_token: "fixture",
+                card_issued_at_ms: now_unix_ms(),
+                source_note: None,
+            },
+        );
+        let id = std::fs::read_dir(store.recall_source_observation_dir())
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| {
+                store
+                    .load_recall_source_observation(entry.path().file_stem()?.to_str()?)
+                    .ok()
+            })
+            .find(|item| item.sid == sid)
+            .unwrap()
+            .id;
+        assert!(card.contains(&id));
+        let call = |source_observation_id| {
+            recall_headless_into_group(
+                &agent,
+                HeadlessRecallGroupRequest {
+                    store: &store,
+                    source_observation_id,
+                    provider: RecallProvider::Codex,
+                    storage_scope: &scope,
+                    sid: &sid,
+                    chat_id: "oc_fixture",
+                    chat_type: "group",
+                    actor_open_id: "ou_fixture",
+                },
+                &HashMap::new(),
+                LocalChatStores::new(&inbox, &inflight, &outbox),
+            )
+        };
+        let canonical = agent.tmux_name_for_chat("group", "oc_fixture", false);
+        let read = || crate::session::resume_store::read_record(&agent, &canonical);
+        call(None);
+        call(Some("invalid"));
+        let mut stale = store.load_recall_source_observation(&id).unwrap();
+        stale.id = uuid::Uuid::new_v4().to_string();
+        stale.process.start_time.push_str("-different");
+        store.persist_recall_source_observation(&stale).unwrap();
+        call(Some(&stale.id));
+        assert!(read().is_none());
+        crate::session::resume_store::write_checked(
+            &agent, &canonical, "codex", "existing", None, None,
+        )
+        .unwrap();
+        call(Some(&id));
+        assert_eq!(read().unwrap().id, "existing");
+        std::fs::remove_file(crate::session::resume_store::record_path(
+            &agent, &canonical,
+        ))
+        .unwrap();
+        let reply = call(Some(&id));
+        let record = read().unwrap_or_else(|| panic!("{reply}"));
+        assert_eq!(record.id, sid);
+        assert_eq!(record.cwd.as_deref(), Some(found.candidate.cwd.as_str()));
+    }
+
+    #[test]
     fn headless_recall_binding_writes_native_resume_cwd_and_group_meta() {
         let (agent, _agent_dir) = crate::test_support::agent_dir("cursor", "");
         let workspace = tempfile::tempdir().unwrap();
@@ -4995,6 +5105,29 @@ mod tests {
                 .expect_err("前置 meta 写失败必须中止");
         assert!(format!("{error:#}").contains("写群元数据"));
         assert!(!crate::session::resume_store::record_path(&agent, &canonical).exists());
+    }
+
+    #[test]
+    fn codex_recall_checks_group_before_source_and_never_upgrades_a_history_click() {
+        let code = include_str!("bridge.rs")
+            .split_once("fn recall_headless_into_group(")
+            .unwrap()
+            .1
+            .split_once("fn external_headless_channel_compatible")
+            .unwrap()
+            .0;
+        let release = code.find("recall_codex::take_over(").unwrap();
+        for check in [
+            "exit_mark::exists(",
+            "external_headless_channel_compatible(",
+            "recall_headless::find(",
+            "local_chat_blockers(",
+            "Some(id) if provider == summon_core::recall::RecallProvider::Codex",
+        ] {
+            assert!(code.find(check).unwrap() < release);
+        }
+        assert!(code.contains("None => crate::bridge::recall_headless::ensure_not_open(&found)"));
+        assert!(release < code.find("persist_headless_recall_binding(").unwrap());
     }
 
     #[test]

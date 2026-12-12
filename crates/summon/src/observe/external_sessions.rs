@@ -398,7 +398,7 @@ fn cursor_cli_args(command: &str) -> Option<&str> {
     Some(wrapper_args)
 }
 
-fn lsof_names(pids: &[u32], cwd_only: bool) -> HashMap<u32, Vec<PathBuf>> {
+pub(crate) fn lsof_names(pids: &[u32], cwd_only: bool) -> HashMap<u32, Vec<PathBuf>> {
     if pids.is_empty() {
         return HashMap::new();
     }
@@ -761,6 +761,7 @@ pub(crate) struct ParsedCodexSession {
     pub(crate) cwd: Option<String>,
     pub(crate) title: String,
     pub(crate) phase: CodexPhase,
+    pub(crate) turn_id: Option<String>,
     pub(crate) last_event_at: Option<SystemTime>,
 }
 
@@ -832,6 +833,7 @@ pub(crate) fn parse_codex_recall_metadata(
         cwd,
         title,
         phase: CodexPhase::Unknown,
+        turn_id: None,
         last_event_at: None,
     }))
 }
@@ -877,12 +879,13 @@ fn parse_codex_rollout_with(
             tail.clear();
         }
     }
-    let (phase, last_event_at) = parse_codex_phase(&tail);
+    let (phase, last_event_at, turn_id) = parse_codex_phase(&tail);
     Ok(Some(ParsedCodexSession {
         id,
         cwd: cwd.clone(),
         title: title.unwrap_or_else(|| fallback_title(cwd.as_deref().unwrap_or(""), "codex")),
         phase,
+        turn_id,
         last_event_at,
     }))
 }
@@ -939,20 +942,34 @@ fn parse_codex_cli_session_meta(line: &[u8]) -> Option<(String, Option<String>)>
     })
 }
 
+/// 只有本机交互式 CLI 可以从召回卡请求交接。桌面、exec 和其它 IDE 只列历史。
+pub(crate) fn parse_codex_tui_session(path: &Path) -> std::io::Result<Option<ParsedCodexSession>> {
+    parse_codex_rollout_with(path, |line| {
+        parse_codex_session_meta_with(line, |payload| {
+            codex_user_thread(payload) && codex_interactive_cli(payload)
+        })
+    })
+}
+
+fn codex_user_thread(payload: &Value) -> bool {
+    !matches!(
+        payload.get("thread_source").and_then(Value::as_str),
+        Some("subagent" | "automation")
+    )
+}
+
+fn codex_interactive_cli(payload: &Value) -> bool {
+    // 通过 app-server 运行的 TUI 和桌面端都可能写入 vscode，按 originator 区分其它 IDE。
+    payload["source"] == "cli"
+        || (payload["source"] == "vscode" && payload["originator"] == "codex-tui")
+}
+
 fn parse_codex_recall_session_meta(line: &[u8]) -> Option<(String, Option<String>)> {
     parse_codex_session_meta_with(line, |payload| {
-        let source = payload.get("source").and_then(Value::as_str);
-        let top_level = !matches!(
-            payload.get("thread_source").and_then(Value::as_str),
-            Some("subagent" | "automation")
-        );
-        // 通过 app-server 运行的 TUI 和桌面端都可能写入 vscode，按 originator 区分其它 IDE。
-        let originator = payload.get("originator").and_then(Value::as_str);
-        top_level
-            && matches!(
-                (source, originator),
-                (Some("cli" | "exec"), _) | (Some("vscode"), Some("Codex Desktop" | "codex-tui"))
-            )
+        codex_user_thread(payload)
+            && (codex_interactive_cli(payload)
+                || payload["source"] == "exec"
+                || (payload["source"] == "vscode" && payload["originator"] == "Codex Desktop"))
     })
 }
 
@@ -982,7 +999,8 @@ fn parse_codex_session_meta_with(
     ))
 }
 
-fn parse_codex_phase(bytes: &[u8]) -> (CodexPhase, Option<SystemTime>) {
+fn parse_codex_phase(bytes: &[u8]) -> (CodexPhase, Option<SystemTime>, Option<String>) {
+    let mut turn_id = None;
     let mut phase = CodexPhase::Unknown;
     let mut last_event_at = None;
     for line in bytes.split(|byte| *byte == b'\n') {
@@ -1002,6 +1020,20 @@ fn parse_codex_phase(bytes: &[u8]) -> (CodexPhase, Option<SystemTime>) {
         if at.is_some() {
             last_event_at = at;
         }
+        if matches!(
+            kind,
+            "task_started"
+                | "turn_started"
+                | "task_complete"
+                | "turn_completed"
+                | "turn_aborted"
+                | "task_aborted"
+        ) {
+            turn_id = value
+                .pointer("/payload/turn_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
         phase = match kind {
             "task_started" | "turn_started" => CodexPhase::Running,
             "task_complete" | "turn_completed" => {
@@ -1012,7 +1044,7 @@ fn parse_codex_phase(bytes: &[u8]) -> (CodexPhase, Option<SystemTime>) {
             _ => phase,
         };
     }
-    (phase, last_event_at)
+    (phase, last_event_at, turn_id)
 }
 
 fn is_turn_progress(kind: &str) -> bool {
