@@ -822,10 +822,15 @@ pub(crate) fn parse_codex_recall_metadata(
             break;
         }
     }
+    // 新版 TUI 的前缀可能没有 user_message，同一工作目录下用线程 ID 区分会话。
+    let title = title.unwrap_or_else(|| {
+        let directory = fallback_title(cwd.as_deref().unwrap_or(""), "codex");
+        format!("{directory} · {}", display_title(&id))
+    });
     Ok(Some(ParsedCodexSession {
         id,
-        cwd: cwd.clone(),
-        title: title.unwrap_or_else(|| fallback_title(cwd.as_deref().unwrap_or(""), "codex")),
+        cwd,
+        title,
         phase: CodexPhase::Unknown,
         last_event_at: None,
     }))
@@ -941,10 +946,13 @@ fn parse_codex_recall_session_meta(line: &[u8]) -> Option<(String, Option<String
             payload.get("thread_source").and_then(Value::as_str),
             Some("subagent" | "automation")
         );
-        let cli = matches!(source, Some("cli" | "exec"));
-        let desktop = source == Some("vscode")
-            && payload.get("originator").and_then(Value::as_str) == Some("Codex Desktop");
-        top_level && (cli || desktop)
+        // 通过 app-server 运行的 TUI 和桌面端都可能写入 vscode，按 originator 区分其它 IDE。
+        let originator = payload.get("originator").and_then(Value::as_str);
+        top_level
+            && matches!(
+                (source, originator),
+                (Some("cli" | "exec"), _) | (Some("vscode"), Some("Codex Desktop" | "codex-tui"))
+            )
     })
 }
 

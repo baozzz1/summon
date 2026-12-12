@@ -825,7 +825,10 @@ mod tests {
             } => {
                 assert_eq!(cli, "codex");
                 assert_eq!(value, "warp");
-                assert_eq!(allowed, "none/minimal/low/medium/high/xhigh/max/ultra");
+                assert_eq!(
+                    allowed,
+                    "none/minimal/low/medium/high/xhigh/max/ultra/persistent"
+                );
             }
             other => panic!("期望 InvalidEffort,实际 {other:?}"),
         }
@@ -899,13 +902,22 @@ mod tests {
             CliDriver::Claude.legal_efforts(),
             &["low", "medium", "high", "xhigh", "max"]
         );
-        // codex 比 claude 多 none/minimal(旧模型)与 ultra(gpt-5.6-sol/terra 公布的最高档)。
         assert_eq!(
             CliDriver::Codex.legal_efforts(),
-            &["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+            &[
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
         );
-        // ultra 只有 codex 收:claude 给了要 fail-closed,否则面板会渲染出一个起不来的档位。
         assert!(!CliDriver::Claude.legal_efforts().contains(&"ultra"));
+        assert!(!CliDriver::Claude.legal_efforts().contains(&"persistent"));
         // cursor/Other 无独立 effort 轴
         assert!(CliDriver::Cursor.legal_efforts().is_empty());
         assert!(CliDriver::Other.legal_efforts().is_empty());

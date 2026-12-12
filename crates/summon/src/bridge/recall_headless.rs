@@ -776,6 +776,41 @@ mod tests {
     }
 
     #[test]
+    fn codex_tui_recall_checks_identity_and_writer_before_resume() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        for (id, originator, thread_source) in [
+            ("tui-thread", "codex-tui", "user"),
+            ("ide", "Codex VS Code", "user"),
+            ("child", "codex-tui", "subagent"),
+            ("auto", "codex-tui", "automation"),
+        ] {
+            let path = sessions.join(format!("rollout-{id}.jsonl"));
+            let meta = serde_json::json!({
+                "type": "session_meta",
+                "payload": {
+                    "id": id, "cwd": sessions, "source": "vscode",
+                    "originator": originator, "thread_source": thread_source
+                }
+            });
+            let mut file = std::fs::File::create(path).unwrap();
+            writeln!(file, "{meta}").unwrap();
+            writeln!(file, r#"{{"timestamp":"2026-01-01T00:00:00Z","type":"event_msg","payload":{{"type":"task_complete"}}}}"#).unwrap();
+        }
+
+        let found = scan_codex_at(temp.path(), &[], &HashSet::new());
+        assert_eq!(found.len(), 1);
+        let tui = &found[0];
+        assert_eq!(tui.candidate.sid, "tui-thread");
+        assert!(tui.candidate.name.contains("tui-thread"));
+        let writer = std::fs::File::open(&tui.source_path).unwrap();
+        assert!(ensure_not_open(tui).is_err());
+        drop(writer);
+        ensure_not_open(tui).unwrap();
+    }
+
+    #[test]
     fn malformed_cursor_metadata_never_leaks_or_becomes_candidate() {
         assert!(decode_hex("xyz").is_none());
         assert!(decode_hex("0").is_none());

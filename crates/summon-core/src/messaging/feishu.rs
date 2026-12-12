@@ -13716,8 +13716,9 @@ mod tests {
                 _ => 0,
             }
         }
-        let efforts = ["low", "medium", "high", "xhigh", "max", "ultra"].map(str::to_string);
-        for count in [9, 12, 32] {
+        let messaging = crate::config::builtin_messaging();
+        let efforts = crate::config::model_effort::options_for(&messaging, "codex").efforts;
+        for count in [0, 9, 12, 32] {
             let models: Vec<_> = (0..count).map(|i| format!("model-{i}")).collect();
             let controls = SessionPanelControls {
                 codex_speed: Some(CodexSpeedControl {
@@ -13765,6 +13766,20 @@ mod tests {
             );
             let mut callbacks = Vec::new();
             collect_callback_values(&value, &mut callbacks);
+            let offers_persistent = |action: &str| {
+                callbacks
+                    .iter()
+                    .any(|v| v["action"] == action && v["effort"] == "persistent")
+            };
+            assert!(
+                offers_persistent("effort"),
+                "{count} models: missing persistent"
+            );
+            // 模型列表为空时仍有足够空间显示「设为默认」。
+            if count == 0 {
+                assert!(offers_persistent("effort_default"));
+                continue;
+            }
             for action in [
                 "model",
                 "effort",
