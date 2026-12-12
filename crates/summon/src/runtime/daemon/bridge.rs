@@ -4659,6 +4659,13 @@ mod tests {
         let record = read().unwrap_or_else(|| panic!("{reply}"));
         assert_eq!(record.id, sid);
         assert_eq!(record.cwd.as_deref(), Some(found.candidate.cwd.as_str()));
+
+        // 保留原 TUI 的订阅，给它处理恢复通知的时间。绑定成功后也不能重新占用会话。
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!home
+            .join("thread-writer-locks")
+            .join(format!("{sid}.lock"))
+            .exists());
     }
 
     #[test]

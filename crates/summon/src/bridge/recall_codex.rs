@@ -179,17 +179,27 @@ fn verify(
     Ok(())
 }
 
-fn run_cli(program: &Path, op: &str, socket: &Path, sid: &str, home: &Path) -> Result<()> {
-    let mut child = Command::new(program)
+fn release_command(program: &Path, op: &str, socket: &Path) -> Result<Command> {
+    let mut command = Command::new(program);
+    match op {
+        "archive" => command.args([
+            "archive",
+            "--remote",
+            &format!("unix://{}", socket.to_str().context(stale())?),
+        ]),
+        // 经共享服务恢复会广播 thread/unarchived，仍在运行的 TUI 随即自动 resume，
+        // 重新占用原文件。独立恢复只更新本地存储，原终端保留在已归档页面。
+        "unarchive" => command.args(["--no-daemon", "unarchive"]),
+        _ => anyhow::bail!(stale()),
+    };
+    Ok(command)
+}
+
+fn run_cli(command: &mut Command, home: &Path) -> Result<()> {
+    let mut child = command
         .env_clear()
         .envs(crate::runtime::daemon::essential_system_env())
         .env("CODEX_HOME", home)
-        .args([
-            op,
-            "--remote",
-            &format!("unix://{}", socket.to_str().context(stale())?),
-            sid,
-        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -245,13 +255,18 @@ pub(crate) fn take_over(
 ) -> Result<()> {
     let observation = store.load_recall_source_observation(id)?;
     let home = codex_home()?;
-    verify(entry, &observation, &home)?;
     let source = observation.codex.as_ref().context(stale())?;
     let sid = &observation.sid;
     if let Some(socket) = &source.socket {
         let program = summon_core::tools::resolve(summon_core::tools::Tool::Codex);
+        // 旧版 CLI 可能不支持独立恢复。先确认参数可用，再操作源会话。
+        run_cli(
+            release_command(&program, "unarchive", socket)?.arg("--help"),
+            &home,
+        )?;
+        verify(entry, &observation, &home)?;
         release_shared(source, &home, sid, |op| {
-            run_cli(&program, op, socket, sid, &home)
+            run_cli(release_command(&program, op, socket)?.arg(sid), &home)
         })?;
     } else {
         super::handoff::signal_exact_interactive_source(&observation.process, || {
@@ -312,6 +327,24 @@ mod tests {
             },
             archived,
         )
+    }
+
+    #[test]
+    fn codex_recall_only_archives_on_the_server_with_the_live_tui() {
+        let program = Path::new("codex");
+        let socket = Path::new("/fixture/shared.sock");
+        let args = |op| {
+            release_command(program, op, socket)
+                .unwrap()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            args("archive"),
+            ["archive", "--remote", "unix:///fixture/shared.sock"]
+        );
+        assert_eq!(args("unarchive"), ["--no-daemon", "unarchive"]);
     }
 
     #[test]
