@@ -1,4 +1,5 @@
 {
+  "events.thread": "Use events in a direct chat or the main timeline of a regular group. Thread delivery is unavailable.",
   "events.help.source": "Trusted probe installed under event-sources in this agent directory",
   "events.help.key": "Unique run identifier, e.g. project.438",
   "events.help.timeout": "Required wait limit, e.g. 30m, 2h or 1d. Check history for past durations",

@@ -1,6 +1,9 @@
 //! 可信只读探针。stdout 只接受状态或时间戳，任意其他输出均不进入指令。
 use std::io::Read;
-use std::os::unix::{fs::MetadataExt, process::CommandExt};
+use std::os::unix::{
+    fs::{MetadataExt, OpenOptionsExt},
+    process::CommandExt,
+};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,19 +13,43 @@ use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
 use summon_core::subscription::Observation;
 
-pub(super) fn fingerprint(path: &Path) -> Option<String> {
-    let meta = path.symlink_metadata().ok()?;
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+fn source_bytes(path: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file()
         || meta.mode() & 0o022 != 0
         || meta.mode() & 0o100 == 0
         || meta.uid() != nix::unistd::Uid::effective().as_raw()
-        || meta.len() > 16 * 1024 * 1024
+        || meta.len() > MAX_BYTES
     {
         return None;
     }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
+}
+
+pub(super) fn fingerprint(path: &Path) -> Option<String> {
     Some(crate::runtime::document_comments::hex_digest(
-        &std::fs::read(path).ok()?,
+        &source_bytes(path)?,
     ))
+}
+
+// 安装者可能在校验与 spawn 之间替换路径。执行私有快照，文件内容与授权的摘要绑定。
+fn snapshot(path: &Path, digest: &str) -> Option<tempfile::TempDir> {
+    let bytes = source_bytes(path)?;
+    if crate::runtime::document_comments::hex_digest(&bytes) != digest {
+        return None;
+    }
+    let dir = tempfile::tempdir().ok()?;
+    crate::runtime::fsio::atomic_write_mode(&dir.path().join("probe"), &bytes, 0o500).ok()?;
+    Some(dir)
 }
 
 pub(super) fn query(
@@ -32,10 +59,10 @@ pub(super) fn query(
     stop: &AtomicBool,
     limit: Duration,
 ) -> Observation {
-    if fingerprint(path).as_deref() != Some(digest) {
+    let Some(dir) = snapshot(path, digest) else {
         return Observation::Unknown;
-    }
-    let mut cmd = Command::new(path);
+    };
+    let mut cmd = Command::new(dir.path().join("probe"));
     cmd.env_clear()
         .current_dir("/")
         .arg(key)
@@ -95,6 +122,27 @@ pub(super) fn query(
 mod tests {
     use super::*;
     use crate::test_support::write_test_executable;
+    #[test]
+    fn replacement_after_validation_cannot_change_the_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("source");
+        write_test_executable(&path, "#!/bin/sh\necho pending\n");
+        let digest = fingerprint(&path).unwrap();
+        let frozen = snapshot(&path, &digest).unwrap();
+        write_test_executable(&path, "#!/bin/sh\necho 100\n");
+        assert_eq!(
+            Command::new(frozen.path().join("probe"))
+                .output()
+                .unwrap()
+                .stdout,
+            b"pending\n"
+        );
+        assert!(snapshot(&path, &digest).is_none());
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(fingerprint(&link).is_none());
+    }
+
     #[test]
     fn isolated_source_and_query_deadline() {
         let tmp = tempfile::tempdir().unwrap();

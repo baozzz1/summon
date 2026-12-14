@@ -2019,13 +2019,20 @@ impl InboxWal {
     /// 清理 `consumed/` 里超过保留期(7 天)的记录,防无限增长。completed recovery tombstone
     /// 是永久去重/ACK 事实，未建立引用安全的 GC 前绝不能按时间无条件删除。
     pub(crate) fn cleanup_consumed(&self, now_ms: u64) {
-        cleanup_dir_older_than(&self.consumed_dir(), now_ms, RETENTION_MS);
+        cleanup_dir_older_than(&self.consumed_dir(), now_ms, RETENTION_MS, |path| {
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                return false;
+            };
+            self.root
+                .parent()
+                .is_some_and(|run| crate::runtime::daemon::subscriptions::may_expire(run, id))
+        });
     }
 
     /// 撤回可能先于原消息到达，或原消息永远不会再到；对应 tombstone 没有消费路径可清。
     /// 启动时按与 consumed 相同的 7 天保留期轮转，防 `recalled/` 随空撤回无界增长。
     pub(crate) fn cleanup_recalled(&self, now_ms: u64) {
-        cleanup_dir_older_than(&self.recalled_dir(), now_ms, RETENTION_MS);
+        cleanup_dir_older_than(&self.recalled_dir(), now_ms, RETENTION_MS, |_| true);
     }
 
     /// 列出某 agent 最近(按 `create_time_ms` 新→旧)已消费的 message_id,至多 `limit` 条。dispatcher 重启
@@ -2305,7 +2312,12 @@ fn unix_now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn cleanup_dir_older_than(dir: &Path, now_ms: u64, retention_ms: u64) {
+fn cleanup_dir_older_than(
+    dir: &Path,
+    now_ms: u64,
+    retention_ms: u64,
+    may_expire: impl Fn(&Path) -> bool,
+) {
     let cutoff = now_ms.saturating_sub(retention_ms);
     for p in json_paths_recursive(dir) {
         let too_old = std::fs::metadata(&p)
@@ -2313,7 +2325,7 @@ fn cleanup_dir_older_than(dir: &Path, now_ms: u64, retention_ms: u64) {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .is_some_and(|d| (d.as_millis() as u64) < cutoff);
-        if too_old {
+        if too_old && may_expire(&p) {
             let _ = std::fs::remove_file(&p);
         }
     }

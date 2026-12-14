@@ -2567,20 +2567,22 @@ pub(super) fn chat_thread_run(
                         continue;
                     }
                 }
-                if task.kind.is_scheduled()
-                    && super::subscriptions::is_event(&task.message_id)
-                    && super::subscriptions::verify(
+                let mut task = task;
+                if task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id) {
+                    // 事件轮沿用登记人的操作权限；对外仍无真人消息锚点。
+                    let Ok((open, union)) = super::subscriptions::verify(
                         &agent,
                         delivery_scope,
                         &chat_id,
                         &chat_type,
                         &task.message_id,
                         None,
-                    )
-                    .is_err()
-                {
-                    log(summon_i18n::text!("events.denied"));
-                    continue;
+                    ) else {
+                        log(summon_i18n::text!("events.denied"));
+                        continue;
+                    };
+                    task.who_id = open;
+                    task.who_union_id = union;
                 }
                 if wal.is_recalled(&agent.name, &task.message_id) {
                     log(&summon_i18n::format!(
@@ -20233,8 +20235,6 @@ mod tests {
         assert!(!timestamp.contains("关于") && !timestamp.contains("回复于"));
     }
 
-    /// H2 回归:SlashCommand **必须**发布 current-turn。修复前 raw 早返回绕过 activate,
-    /// hook 读不到发起人就 fail-open —— 外部人发 `/任意词 正文` 即可整条绕过执行闸。
     #[test]
     fn subscription_uses_a_queued_result_only_turn() {
         let (agent, _tmp) = crate::test_support::agent_dir("codex", "");
@@ -20259,6 +20259,9 @@ mod tests {
             .unwrap();
         assert!(turn_credential_prompt(&published.context).contains("origin=event output=result"));
     }
+
+    /// H2 回归:SlashCommand **必须**发布 current-turn。修复前 raw 早返回绕过 activate,
+    /// hook 读不到发起人就 fail-open —— 外部人发 `/任意词 正文` 即可整条绕过执行闸。
     #[test]
     fn slash_and_scheduled_turns_publish_current_turn_context() {
         let ThreadMsg::Task(mut slash_task) = task_msg("om_slash", "/compact 顺便跑个命令")

@@ -164,6 +164,8 @@ Previously issued `/fork #<code>` invitations remain redeemable in the target ch
 
 In a human Owner turn, use `summon events` to register a one-shot wait in this chat. Use the current turn credential for TURN.
 
+Use direct chats and regular group timelines only. The Owner needs operate permission in this chat at creation and execution. Probes run from private snapshots. Use absolute paths for dependencies. Topic groups and threads are excluded.
+
 ```sh
 summon events history --turn-id "$TURN" --source build
 summon events add --turn-id "$TURN" --source build --key project.438 --timeout 2h --interval 60 --content 'Verify and report this build' --on-timeout 'Report the outcome and pause'

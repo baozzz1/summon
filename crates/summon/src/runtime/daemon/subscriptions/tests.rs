@@ -178,6 +178,78 @@ fn durable_decision_survives_route_failure_and_lost_checkpoint() {
 }
 
 #[test]
+fn lost_checkpoint_retains_consumed_evidence_until_archived() {
+    use crate::runtime::inbox_wal::MarkStartedOutcome;
+    let (tmp, agent, store, turn) = fixture();
+    let wal = InboxWal::new(tmp.path().join("inbox"));
+    let r = install(&agent, &store, &turn, "merge", "pending");
+    assert!(store
+        .settle(
+            &r,
+            Some((r.deadline_ms, r.deadline_ms, Observation::Pending)),
+            |r, p| {
+                assert!(deliver(&wal, r, p, |_| true)?);
+                anyhow::bail!("checkpoint")
+            }
+        )
+        .is_err());
+    let ready = store.read(&r.id).unwrap();
+    let claim = || {
+        wal.mark_started(&r.target.agent, &r.target.scope, &r.id)
+            .unwrap()
+    };
+    assert_eq!(claim(), MarkStartedOutcome::Marked);
+    wal.mark_consumed_after_start(&r.target.agent, &r.target.scope, &r.id)
+        .unwrap();
+    let later = now() as u64 + 8 * 86_400_000;
+    wal.cleanup_consumed(later);
+    assert_eq!(claim(), MarkStartedOutcome::AlreadyConsumed);
+    store
+        .settle(&ready, None, |r, p| {
+            deliver(&wal, r, p, |_| panic!("duplicate"))
+        })
+        .unwrap();
+    assert_eq!(claim(), MarkStartedOutcome::AlreadyConsumed);
+    wal.cleanup_consumed(later);
+    assert_eq!(claim(), MarkStartedOutcome::Missing);
+}
+
+#[test]
+fn owner_needs_operate_at_creation_and_after_restart() {
+    let (_tmp, mut agent, store, turn) = fixture();
+    let r = install(&agent, &store, &turn, "merge", "pending");
+    store
+        .settle(
+            &r,
+            Some((r.deadline_ms, r.deadline_ms, Observation::Pending)),
+            |_, _| Ok(true),
+        )
+        .unwrap();
+    let verify = || {
+        verify_in(
+            &store,
+            &agent,
+            &turn.delivery_scope,
+            &turn.chat_id,
+            "group",
+            &r.id,
+            None,
+        )
+    };
+    assert_eq!(
+        verify().unwrap(),
+        (turn.requester_open_id.clone(), String::new())
+    );
+    let manifest = agent.manifest_path();
+    let yaml = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("{yaml}  operators: [ou_another]\n")).unwrap();
+    assert!(verify().is_err());
+    agent = agent.reread().unwrap();
+    assert!(authorize(&agent, &turn).is_err());
+    assert!(!r.target.permits(&agent, &turn.delivery_scope));
+}
+
+#[test]
 fn cancelled_mid_probe_and_corrupt_entries_are_isolated() {
     let (_tmp, agent, store, turn) = fixture();
     let r = install(&agent, &store, &turn, "merge", "pending");
@@ -201,6 +273,22 @@ fn cancelled_mid_probe_and_corrupt_entries_are_isolated() {
 fn registration_requires_a_live_owner_message_and_explicit_timeout() {
     let (_tmp, agent, _store, turn) = fixture();
     authorize(&agent, &turn).unwrap();
+    assert!(authorize(
+        &agent,
+        &CurrentTurnContext {
+            thread_id: Some("omt_example".into()),
+            ..turn.clone()
+        }
+    )
+    .is_err());
+    assert!(authorize(
+        &agent,
+        &CurrentTurnContext {
+            chat_type: "topic_group".into(),
+            ..turn.clone()
+        }
+    )
+    .is_err());
     for origin in [CurrentTurnOrigin::Event, CurrentTurnOrigin::Schedule] {
         assert!(authorize(
             &agent,

@@ -66,24 +66,45 @@ struct Target {
     chat: String,
     chat_type: String,
     owner: String,
+    open_id: String,
+    union_id: String,
 }
 
 impl Target {
-    fn current(agent: &Agent, scope: &str, chat: &str, chat_type: &str) -> Result<Self> {
-        let owner = agent_owner(agent)
-            .filter(|s| !s.is_empty())
-            .context(summon_i18n::text!("events.denied"))?;
+    fn bind(agent: &Agent, turn: &CurrentTurnContext) -> Result<Self> {
+        let target = Self {
+            agent: agent.name.clone(),
+            scope: turn.delivery_scope.clone(),
+            chat: turn.chat_id.clone(),
+            chat_type: turn.chat_type.clone(),
+            owner: agent_owner(agent).context(summon_i18n::text!("events.denied"))?,
+            open_id: turn.requester_open_id.clone(),
+            union_id: turn.requester_union_id.clone(),
+        };
         ensure!(
-            agent.is_routable() && !scope.is_empty() && !chat.is_empty() && !chat_type.is_empty(),
+            target.permits(agent, &turn.delivery_scope),
             summon_i18n::text!("events.denied")
         );
-        Ok(Self {
-            agent: agent.name.clone(),
-            scope: scope.into(),
-            chat: chat.into(),
-            chat_type: chat_type.into(),
-            owner,
-        })
+        Ok(target)
+    }
+
+    fn permits(&self, agent: &Agent, scope: &str) -> bool {
+        !scope.is_empty()
+            && self.scope == scope
+            && agent.is_routable()
+            && agent.name == self.agent
+            && !self.chat.is_empty()
+            && matches!(self.chat_type.as_str(), "group" | "p2p")
+            && !self.owner.is_empty()
+            && !self.open_id.is_empty()
+            && agent_owner(agent).as_ref() == Some(&self.owner)
+            && super::owner_id_matches(&self.owner, &self.open_id, &self.union_id)
+            && agent.can_operate(
+                &self.open_id,
+                &self.union_id,
+                self.chat_type == "group",
+                super::OperateScope::Chat(&self.chat),
+            )
     }
 }
 
@@ -296,19 +317,22 @@ fn history(records: &[Record], source: &str) -> Value {
 }
 
 pub(crate) fn command(agent: &Agent, turn: &CurrentTurnContext, action: Action) -> Result<()> {
-    authorize(agent, turn)?;
     execute(&Store::live(), agent, turn, action)
 }
-fn authorize(agent: &Agent, turn: &CurrentTurnContext) -> Result<()> {
+fn authorize(agent: &Agent, turn: &CurrentTurnContext) -> Result<Target> {
     delegate::authorize(agent, turn)?;
+    ensure!(
+        turn.thread_id.as_deref().is_none_or(str::is_empty) && turn.chat_type != "topic_group",
+        summon_i18n::text!("events.thread")
+    );
     ensure!(
         turn.message_id.starts_with("om_") && !turn.reattached && agent.name == turn.agent_alias,
         summon_i18n::text!("events.denied")
     );
-    Ok(())
+    Target::bind(agent, turn)
 }
 fn execute(store: &Store, agent: &Agent, turn: &CurrentTurnContext, action: Action) -> Result<()> {
-    let target = Target::current(agent, &turn.delivery_scope, &turn.chat_id, &turn.chat_type)?;
+    let target = authorize(agent, turn)?;
     let result = match action {
         Action::Add {
             source,
@@ -372,6 +396,15 @@ pub(super) fn is_event(id: &str) -> bool {
     id.starts_with("evt-")
 }
 
+/// 尚未确认投递的订阅需要跨越 WAL 的常规保留期去重。只有终态已归档才可回收。
+pub(crate) fn may_expire(run: &std::path::Path, id: &str) -> bool {
+    !is_event(id)
+        || run
+            .join("subscriptions")
+            .join(format!("{id}.done"))
+            .is_file()
+}
+
 pub(super) fn verify(
     agent: &Agent,
     scope: &str,
@@ -379,7 +412,7 @@ pub(super) fn verify(
     chat_type: &str,
     id: &str,
     prompt: Option<&str>,
-) -> Result<()> {
+) -> Result<(String, String)> {
     verify_in(&Store::live(), agent, scope, chat, chat_type, id, prompt)
 }
 
@@ -391,20 +424,21 @@ fn verify_in(
     chat_type: &str,
     id: &str,
     prompt: Option<&str>,
-) -> Result<()> {
+) -> Result<(String, String)> {
     let current = agent
         .reread()
         .context(summon_i18n::text!("events.denied"))?;
-    let target = Target::current(&current, scope, chat, chat_type)?;
     let r = store.read(id)?;
     ensure!(
-        r.target == target
+        r.target.permits(&current, scope)
+            && r.target.chat == chat
+            && r.target.chat_type == chat_type
             && super::feishu_delivery_scope(&current) == scope
             && matches!(&r.state,
         State::Ready{prompt:p,..}|State::Accepted{prompt:p,..} if prompt.is_none_or(|text|text==p)),
         summon_i18n::text!("events.denied")
     );
-    Ok(())
+    Ok((r.target.open_id, r.target.union_id))
 }
 
 fn deliver(
@@ -502,12 +536,7 @@ fn tick(
                 return Ok(false);
             };
             Ok(handle.still_matches(&current)
-                && Target::current(
-                    &current,
-                    handle.delivery_scope(),
-                    &r.target.chat,
-                    &r.target.chat_type,
-                )? == r.target
+                && r.target.permits(&current, handle.delivery_scope())
                 && wal.agent_enabled(&r.target.agent)?)
         };
         if !valid().unwrap_or(false) {

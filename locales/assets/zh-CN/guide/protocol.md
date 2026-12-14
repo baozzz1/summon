@@ -148,6 +148,8 @@ Owner 或有两端操作权限的用户在源群发 `/fork`，可通过卡片填
 
 Owner 真人轮用 `summon events` 为当前会话注册一次性等待。下列命令中的 TURN 使用本轮凭证。
 
+仅支持私聊和普通群的主时间线。创建人还须具备当前会话的操作权限，开跑前复核。探针从私有快照运行，依赖文件请使用绝对路径。话题群及话题内消息不可注册或查询。
+
 ```sh
 summon events history --turn-id "$TURN" --source build
 summon events add --turn-id "$TURN" --source build --key project.438 --timeout 2h --interval 60 --content '复核本次构建并汇报结果' --on-timeout '报告等待结果，暂停后续任务'
