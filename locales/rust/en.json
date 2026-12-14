@@ -1,4 +1,11 @@
 {
+  "events.help.source": "Trusted probe installed under event-sources in this agent directory",
+  "events.help.key": "Unique run identifier, e.g. project.438",
+  "events.help.timeout": "Required wait limit, e.g. 30m, 2h or 1d. Check history for past durations",
+  "events.help.interval": "Poll interval in seconds, from 10 to 86400",
+  "events.help.content": "Authorized task in this chat for an on-time match",
+  "events.help.on_timeout": "Instructions for late, timed out or unverified events. Defaults to report only",
+  "events.help.id": "Waiting subscription ID from events ls",
   "events.cli": "One-shot subscriptions in the current chat",
   "events.add": "Register an event and a deadline",
   "events.list": "List subscriptions in this chat",

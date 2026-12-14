@@ -32,29 +32,29 @@ use summon_core::{
 pub(crate) enum Action {
     #[command(about=summon_i18n::text!("events.add"))]
     Add {
-        #[arg(long)]
+        #[arg(long,help=summon_i18n::text!("events.help.source"))]
         source: String,
-        #[arg(long)]
+        #[arg(long,help=summon_i18n::text!("events.help.key"))]
         key: String,
-        #[arg(long)]
+        #[arg(long,help=summon_i18n::text!("events.help.timeout"))]
         timeout: String,
-        #[arg(long,default_value_t=300,value_parser=clap::value_parser!(u32).range(10..=86400))]
+        #[arg(long,help=summon_i18n::text!("events.help.interval"),default_value_t=300,value_parser=clap::value_parser!(u32).range(10..=86400))]
         interval: u32,
-        #[arg(long)]
+        #[arg(long,help=summon_i18n::text!("events.help.content"))]
         content: String,
-        #[arg(long)]
+        #[arg(long,help=summon_i18n::text!("events.help.on_timeout"))]
         on_timeout: Option<String>,
     },
     #[command(about=summon_i18n::text!("events.list"))]
     Ls,
     #[command(about=summon_i18n::text!("events.history"))]
     History {
-        #[arg(long)]
+        #[arg(long,help=summon_i18n::text!("events.help.source"))]
         source: String,
     },
     #[command(about=summon_i18n::text!("events.cancel"))]
     Cancel {
-        #[arg(long)]
+        #[arg(long,help=summon_i18n::text!("events.help.id"))]
         id: String,
     },
 }

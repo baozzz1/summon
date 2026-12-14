@@ -1,4 +1,11 @@
 {
+  "events.help.source": "本 agent 目录 event-sources 下已安装的可信探针名称",
+  "events.help.key": "查询唯一运行的标识，例如 project.438",
+  "events.help.timeout": "必填等待时限，如 30m、2h 或 1d。用 history 查阅同源耗时",
+  "events.help.interval": "轮询间隔秒数，10 至 86400",
+  "events.help.content": "按时命中后在原会话执行的任务",
+  "events.help.on_timeout": "迟到、超时或无法确认时执行的指令，默认仅汇报",
+  "events.help.id": "等待中的订阅编号，见 events ls",
   "events.cli": "当前会话的一次性事件订阅",
   "events.add": "注册事件与超时处理",
   "events.list": "查看本会话订阅",
