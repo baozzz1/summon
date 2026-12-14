@@ -6292,6 +6292,7 @@ pub(super) fn handle_task(
         requester_union_id: requester_union_id.clone(),
         session_end_evidence: Some(session_end_evidence),
         handoff_turn: task.handoff.is_some(),
+        event_turn: task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id),
         compose: &compose_followup,
     };
     // 任务4:打断按钮已嵌进正在刷的流式卡(`card_stream_with_interrupt`,见 frontend stream_begin),
@@ -10013,6 +10014,7 @@ fn handle_slash_command(
                 requester_union_id: task.who_union_id.clone(),
                 session_end_evidence: None,
                 handoff_turn: false,
+                event_turn: false,
                 compose: &compose,
             };
             let flow = run_slash_turn(
@@ -13117,6 +13119,7 @@ fn restart_cursor_cli_for_steer(
 /// 轮内到达的消息排到交接之后。
 fn same_turn_requester(fc: &FollowupCtx, task: &ChatTask) -> bool {
     !fc.handoff_turn
+        && !fc.event_turn
         && !task.fresh_requested
         && !task.queued
         && task.handoff.is_none()
@@ -21556,6 +21559,7 @@ mod tests {
             requester_union_id: String::new(),
             session_end_evidence: None,
             handoff_turn: false,
+            event_turn: false,
         };
         (temp, ctx)
     }

@@ -215,6 +215,29 @@ fn lost_checkpoint_retains_consumed_evidence_until_archived() {
 }
 
 #[test]
+fn optional_union_id_does_not_split_subscriptions() {
+    for (before, after) in [("", "on_owner"), ("on_owner", "")] {
+        let (_tmp, agent, store, mut turn) = fixture();
+        turn.requester_union_id = before.into();
+        let r = install(&agent, &store, &turn, "merge", "pending");
+        turn.requester_union_id = after.into();
+        let target = authorize(&agent, &turn).unwrap();
+        assert_ne!(r.target, target);
+        assert!(r.target.same_destination(&target));
+        let mut duplicate = r.clone();
+        duplicate.target = target.clone();
+        duplicate.id = format!("evt-{}", uuid::Uuid::new_v4());
+        assert!(store.add(&duplicate).is_err());
+        assert_eq!(store.scan(true).unwrap().len(), 1);
+        let mut other = target.clone();
+        other.open_id = "ou_other".into();
+        assert!(!r.target.same_destination(&other));
+        store.cancel(&target, &r.id).unwrap();
+        assert_eq!(store.read(&r.id).unwrap().target.union_id, before);
+    }
+}
+
+#[test]
 fn owner_needs_operate_at_creation_and_after_restart() {
     let (_tmp, mut agent, store, turn) = fixture();
     let r = install(&agent, &store, &turn, "merge", "pending");

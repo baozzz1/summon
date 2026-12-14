@@ -88,6 +88,16 @@ impl Target {
         Ok(target)
     }
 
+    // union_id 可能随联系人查询的可用性变化。它参与权限复验，不能用来区分订阅归属。
+    fn same_destination(&self, other: &Self) -> bool {
+        self.agent == other.agent
+            && self.scope == other.scope
+            && self.chat == other.chat
+            && self.chat_type == other.chat_type
+            && self.owner == other.owner
+            && self.open_id == other.open_id
+    }
+
     fn permits(&self, agent: &Agent, scope: &str) -> bool {
         !scope.is_empty()
             && self.scope == scope
@@ -268,10 +278,13 @@ impl Store {
     fn add(&self, r: &Record) -> Result<()> {
         let _lock = self.lock()?;
         ensure!(
-            !self.scan(false)?.iter().any(|old| old.target == r.target
-                && old.source == r.source
-                && old.key == r.key
-                && matches!(old.state, State::Waiting | State::Ready { .. })),
+            !self
+                .scan(false)?
+                .iter()
+                .any(|old| old.target.same_destination(&r.target)
+                    && old.source == r.source
+                    && old.key == r.key
+                    && matches!(old.state, State::Waiting | State::Ready { .. })),
             summon_i18n::text!("events.duplicate")
         );
         self.save(r)
@@ -280,7 +293,7 @@ impl Store {
         let _lock = self.lock()?;
         let mut r = self.read(id)?;
         ensure!(
-            &r.target == target && r.state == State::Waiting,
+            r.target.same_destination(target) && r.state == State::Waiting,
             summon_i18n::text!("events.denied")
         );
         r.state = State::Cancelled;
@@ -378,7 +391,7 @@ fn execute(store: &Store, agent: &Agent, turn: &CurrentTurnContext, action: Acti
         Action::Cancel { id } => store.cancel(&target, &id)?,
         cmd => {
             let mut records = store.scan(true)?;
-            records.retain(|r| r.target == target);
+            records.retain(|r| r.target.same_destination(&target));
             records.sort_by_key(|r| std::cmp::Reverse(r.created_ms));
             if let Action::History { source } = cmd {
                 history(&records, &source)
