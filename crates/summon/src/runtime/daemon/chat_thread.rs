@@ -2280,7 +2280,9 @@ fn note_self_followup(
     conversation_tag: &str,
     task: &ChatTask,
 ) -> anyhow::Result<()> {
-    if task.reattach {
+    if task.reattach
+        || (task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id))
+    {
         Ok(())
     } else if task.kind.is_scheduled() {
         crate::runtime::self_followup::note_scheduled_turn(agent_dir, conversation_tag)
@@ -2566,6 +2568,23 @@ pub(super) fn chat_thread_run(
                         log(&summon_i18n::format!("ree30ad0615", agent.name));
                         continue;
                     }
+                }
+                let mut task = task;
+                if task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id) {
+                    // 事件轮沿用登记人的操作权限；对外仍无真人消息锚点。
+                    let Ok((open, union)) = super::subscriptions::verify(
+                        &agent,
+                        delivery_scope,
+                        &chat_id,
+                        &chat_type,
+                        &task.message_id,
+                        None,
+                    ) else {
+                        log(summon_i18n::text!("events.denied"));
+                        continue;
+                    };
+                    task.who_id = open;
+                    task.who_union_id = union;
                 }
                 if wal.is_recalled(&agent.name, &task.message_id) {
                     log(&summon_i18n::format!(
@@ -4247,7 +4266,11 @@ pub(super) fn notify_scheduled_interrupted(
     if !task.kind.is_scheduled() || result != TurnResult::Interrupted {
         return;
     }
-    let notice = summon_core::interrupted_fire_notice(&task.message_id);
+    let notice = if super::subscriptions::is_event(&task.message_id) {
+        summon_i18n::format!("events.interrupted", task.message_id)
+    } else {
+        summon_core::interrupted_fire_notice(&task.message_id)
+    };
     let delivered = match frontend.send_message(chat, &notice) {
         Ok(()) => true,
         Err(error) => {
@@ -4401,6 +4424,7 @@ fn turn_credential_prompt(
     use crate::runtime::current_turn_store::CurrentTurnOrigin;
     let source = match context.origin {
         CurrentTurnOrigin::Feishu => "origin=feishu".to_string(),
+        CurrentTurnOrigin::Event => "origin=event output=result".to_string(),
         CurrentTurnOrigin::Schedule => format!(
             "origin=schedule output={}",
             match context.schedule_output {
@@ -4489,7 +4513,9 @@ fn publish_turn_context(
         chat_type: chat_type.to_string(),
         conversation_tag: chat_tag(chat_type, chat_id),
         message_id: task.message_id.clone(),
-        origin: if task.kind.is_scheduled() {
+        origin: if task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id) {
+            crate::runtime::current_turn_store::CurrentTurnOrigin::Event
+        } else if task.kind.is_scheduled() {
             crate::runtime::current_turn_store::CurrentTurnOrigin::Schedule
         } else {
             crate::runtime::current_turn_store::CurrentTurnOrigin::Feishu
@@ -4930,7 +4956,7 @@ impl ChatCodexToolHandler {
             agent: agent.clone(),
             feishu,
             allows_message_output: context.origin
-                != crate::runtime::current_turn_store::CurrentTurnOrigin::Schedule
+                == crate::runtime::current_turn_store::CurrentTurnOrigin::Feishu
                 || context.schedule_output != summon_core::ScheduleOutput::Result,
             identity: summon_core::core_port::ChatAgentIdentity {
                 turn_id: context.turn_id.clone(),
@@ -6272,6 +6298,7 @@ pub(super) fn handle_task(
         requester_union_id: requester_union_id.clone(),
         session_end_evidence: Some(session_end_evidence),
         handoff_turn: task.handoff.is_some(),
+        event_turn: task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id),
         compose: &compose_followup,
     };
     // 任务4:打断按钮已嵌进正在刷的流式卡(`card_stream_with_interrupt`,见 frontend stream_begin),
@@ -9993,6 +10020,7 @@ fn handle_slash_command(
                 requester_union_id: task.who_union_id.clone(),
                 session_end_evidence: None,
                 handoff_turn: false,
+                event_turn: false,
                 compose: &compose,
             };
             let flow = run_slash_turn(
@@ -13097,6 +13125,7 @@ fn restart_cursor_cli_for_steer(
 /// 轮内到达的消息排到交接之后。
 fn same_turn_requester(fc: &FollowupCtx, task: &ChatTask) -> bool {
     !fc.handoff_turn
+        && !fc.event_turn
         && !task.fresh_requested
         && !task.queued
         && task.handoff.is_none()
@@ -14846,7 +14875,9 @@ fn ledger_internal(task: &ChatTask) -> bool {
 /// 这一轮在台账里的来源。
 fn ledger_origin(task: &ChatTask) -> summon_core::turn_ledger::TurnOrigin {
     use summon_core::turn_ledger::TurnOrigin;
-    if task.kind.is_scheduled() {
+    if task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id) {
+        TurnOrigin::Event
+    } else if task.kind.is_scheduled() {
         TurnOrigin::Schedule
     } else if task.kind.is_slash() {
         TurnOrigin::Slash
@@ -14896,9 +14927,7 @@ fn record_ledger_turn(
         chat_id: chat_id.to_string(),
         tag: tag.clone(),
         origin: ledger_origin(task),
-        schedule: task
-            .kind
-            .is_scheduled()
+        schedule: (task.kind.is_scheduled() && !super::subscriptions::is_event(&task.message_id))
             .then(|| summon_core::schedule::schedule_id_of_fire(&task.message_id).to_string()),
         requester: (!task.who_id.is_empty()).then(|| task.who_id.clone()),
         message_id: task.feishu_anchor().unwrap_or(&task.message_id).to_string(),
@@ -15037,7 +15066,9 @@ fn generated_protocol_tail_bytes(metadata: &str) -> Option<usize> {
     }
     if !matches!(
         (*origin, rest),
-        ("origin=feishu", []) | ("origin=schedule", ["output=progress" | "output=result"])
+        ("origin=feishu", [])
+            | ("origin=event", ["output=result"])
+            | ("origin=schedule", ["output=progress" | "output=result"])
     ) {
         return None;
     }
@@ -19306,6 +19337,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn subscription_turns_leave_timer_budget_and_label_intact() {
+        use crate::runtime::self_followup::{unanswered, MAX_UNANSWERED_FOLLOWUPS};
+        let dir = tempfile::tempdir().unwrap();
+        let tag = "g_event";
+        for (id, count) in [
+            ("evt-1", 0),
+            ("evt-2", 0),
+            ("sched-SCH-1-0", 1),
+            ("evt-3", 1),
+            ("sched-SCH-2-0", 2),
+            ("sched-SCH-3-0", 3),
+        ] {
+            let task = scheduled_chat_task(
+                id.into(),
+                "work",
+                true,
+                summon_core::config::builtin_messaging(),
+                summon_core::ScheduleOutput::Result,
+                summon_core::ScheduleContext::Resume,
+                true,
+            );
+            note_self_followup(dir.path(), tag, &task).unwrap();
+            assert_eq!(unanswered(dir.path(), tag), count);
+            if id.starts_with("evt-") {
+                assert!(!task.text.contains("定时器"));
+                assert!(
+                    task.text.contains("summon react") && task.text.contains("summon send-image")
+                );
+                assert_eq!(task.who, "事件订阅");
+                let fe = SpyFrontend {
+                    sent: std::cell::RefCell::new(Vec::new()),
+                    fail_send: false,
+                };
+                let outbox =
+                    crate::runtime::outbox_store::OutboxStore::new(dir.path().join("outbox"));
+                notify_scheduled_interrupted(
+                    &fe,
+                    &spy_chat(&dir),
+                    "tester",
+                    &outbox,
+                    &task,
+                    TurnResult::Interrupted,
+                );
+                assert_eq!(
+                    *fe.sent.borrow(),
+                    vec![format!("事件订阅 {id} 的处理被打断，结果未送达。")]
+                );
+            }
+        }
+        assert_eq!(unanswered(dir.path(), tag), MAX_UNANSWERED_FOLLOWUPS);
+    }
+
     /// 自续计数:定时轮加一,真人消息清零;别的 bot 的消息不清零(否则两个 bot 互相回话就永远
     /// 不会暂停);接管轮在上一代已经计过,不再计。
     #[test]
@@ -20211,6 +20295,31 @@ mod tests {
             .enumerate()
             .all(|(index, ch)| index == 2 || ch.is_ascii_digit()));
         assert!(!timestamp.contains("关于") && !timestamp.contains("回复于"));
+    }
+
+    #[test]
+    fn subscription_uses_a_queued_result_only_turn() {
+        let (agent, _tmp) = crate::test_support::agent_dir("codex", "");
+        let task = super::super::scheduled_chat_task(
+            "evt-example".into(),
+            "verified",
+            true,
+            summon_core::config::builtin_messaging(),
+            summon_core::ScheduleOutput::Result,
+            summon_core::ScheduleContext::Resume,
+            true,
+        );
+        assert!(task.queued);
+        assert!(task.feishu_anchor().is_none());
+        assert!(task.text.starts_with("verified"));
+        assert_eq!(
+            ledger_origin(&task),
+            summon_core::turn_ledger::TurnOrigin::Event
+        );
+        let published = publish_turn_context(&agent, "scope", &task, "oc_chat", "group", "")
+            .unwrap()
+            .unwrap();
+        assert!(turn_credential_prompt(&published.context).contains("origin=event output=result"));
     }
 
     /// H2 回归:SlashCommand **必须**发布 current-turn。修复前 raw 早返回绕过 activate,
@@ -21509,6 +21618,7 @@ mod tests {
             requester_union_id: String::new(),
             session_end_evidence: None,
             handoff_turn: false,
+            event_turn: false,
         };
         (temp, ctx)
     }

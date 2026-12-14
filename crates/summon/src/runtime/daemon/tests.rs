@@ -12269,6 +12269,7 @@ fn test_followup_ctx<'a>(
         requester_union_id: String::new(),
         session_end_evidence: None,
         handoff_turn: false,
+        event_turn: false,
     };
     (temp, context)
 }
@@ -12862,6 +12863,55 @@ fn poll_transcript_button_interrupt_returns_stop() {
     let (_wal_tmp, fc) = test_followup_ctx(&rx, tx.clone(), 30);
     let r = poll_transcript_steer(&fc, "t", None);
     assert!(matches!(r, Some(crate::capture::TurnInterrupt::Stop)));
+}
+
+#[test]
+fn subscription_turn_leaves_owner_topic_messages_queued_with_steer_enabled() {
+    for headless in [true, false] {
+        let (tx, rx) = channel::<ThreadMsg>();
+        let (back, queued) = channel();
+        let (_tmp, mut fc) = test_followup_ctx(&rx, back, 0);
+        fc.event_turn = true;
+        fc.steer_cli_session = true;
+        fc.steer_rpc = true;
+        fc.steer_transcript = true;
+        let ids = ["om_topic_1", "om_topic_2"];
+        for id in ids {
+            let ThreadMsg::Task(mut task) = task_msg_with_id(id, "topic") else {
+                unreachable!()
+            };
+            assert_eq!(task.who_id, fc.requester_open_id);
+            task.is_group = true;
+            task.thread_id = Some("omt_topic".into());
+            checkpoint_followup(&fc, id, "topic");
+            tx.send(ThreadMsg::Task(task)).unwrap();
+        }
+        let interrupt = if headless {
+            poll_headless_steer(
+                &fc,
+                CliDriver::Cursor,
+                Some(&fake_stopper()),
+                &pending_arc("event", ""),
+                "event",
+                "",
+                "t",
+            )
+        } else {
+            poll_transcript_steer(&fc, "t", None)
+        };
+        assert!(interrupt.is_none());
+        for id in ids {
+            let ThreadMsg::Task(task) = queued.try_recv().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(task.message_id, id);
+            assert_eq!(task.thread_id.as_deref(), Some("omt_topic"));
+        }
+        assert!(queued.try_recv().is_err());
+        let pending = fc.wal.scan_pending_strict().unwrap();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|r| !r.started));
+    }
 }
 
 #[test]

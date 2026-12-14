@@ -25,6 +25,7 @@ pub enum TurnOrigin {
     Bot,
     /// 定时任务。
     Schedule,
+    Event,
     /// sentinel 召唤(拉进群、建群)。
     Sentinel,
     /// 斜杠命令透传。

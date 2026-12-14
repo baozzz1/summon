@@ -203,6 +203,7 @@ mod steward;
 mod subagent_api_error;
 mod subagent_card;
 mod subagent_watcher;
+pub(crate) mod subscriptions;
 mod teardown;
 /// 终端卡的签发:`/term`、面板与回执上的「>_ 打开终端」、私聊卡上的「🔄 换一组新链接」。
 mod terminal;
@@ -642,6 +643,8 @@ struct FollowupCtx<'a> {
     /// 当前这一轮是 `/handoff` 写交接的那一轮:轮内到达的消息一律不并进来,排到交接之后再跑。
     /// 交接只看这一轮自己的回复,并进来的消息会让回复变成对它的回答。
     handoff_turn: bool,
+    /// 事件轮保留登记人身份用于鉴权，不能据此把真人消息并入自动任务。
+    event_turn: bool,
     /// 轮内 steer / `!` 重跑的**完整入站组装**(引用回文、附件路径、发件人信封、共 @ 提示)。
     ///
     /// 2026-08-07 回归:此前轮内路径只取裸文本,于是追加消息在 agent 眼里既没有来源也没有引用
@@ -1067,8 +1070,13 @@ fn scheduled_chat_task(
     // agent 从未被告知的命令。
     reactions_injected: bool,
 ) -> ChatTask {
+    let event = subscriptions::is_event(&fire_id);
+    let prefix = if event { "" } else { SCHEDULED_PROMPT_PREFIX };
     let output_hint = match output {
         summon_core::ScheduleOutput::Progress => String::new(),
+        summon_core::ScheduleOutput::Result if event => {
+            format!("\n\n{}", summon_i18n::text!("events.hint"))
+        }
         summon_core::ScheduleOutput::Result => summon_i18n::text!("r336d7ad5b2").to_string(),
     };
     ChatTask {
@@ -1077,15 +1085,15 @@ fn scheduled_chat_task(
             .then(|| scheduled_fire_notice(prompt)),
         fresh_context: context == summon_core::ScheduleContext::Fresh,
         fresh_requested: false,
-        queued: false,
+        queued: event,
         handoff: None,
         sender_is_bot: false,
         // 这句约束是必要的:PRIMER 教了 agent「每一次回复都必须 summon react」,而定时触发
         // **没有可回应的真实飞书消息**(message_id 是合成的 fire_id),react 必然失败。不说清楚,
         // agent 就会照做、失败、然后在回复里向用户解释一段与任务无关的工具错误。
         text: format!(
-            "{SCHEDULED_PROMPT_PREFIX}{prompt}{}{output_hint}",
-            if reactions_injected {
+            "{prefix}{prompt}{}{output_hint}",
+            if reactions_injected && !event {
                 summon_i18n::text!("r930cbbcad8")
             } else {
                 ""
@@ -1094,7 +1102,12 @@ fn scheduled_chat_task(
         message_id: fire_id,
         // 合成的 fire_id 在飞书上没有对应消息 —— 表情/回复/CoT 都不能拿它去调。
         anchor_message_id: None,
-        who: summon_i18n::text!("rf9a58325cf").to_string(),
+        who: if event {
+            summon_i18n::text!("events.sender")
+        } else {
+            summon_i18n::text!("rf9a58325cf")
+        }
+        .to_string(),
         // 定时触发没有发送人:两条 id 都空 → 执行闸判「身份缺失」= 全权(owner 预设的任务)。
         who_id: String::new(),
         who_union_id: String::new(),

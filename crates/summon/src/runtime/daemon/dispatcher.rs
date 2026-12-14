@@ -2394,6 +2394,61 @@ fn dispatcher_identity_store(
     }
 }
 
+/// 临时无法入队的事件仍由 pending WAL 持有。这里仅安排本进程内的重投，
+/// 重启则由入站恢复重投。每次重投重新进入 dispatcher 的身份与路由校验。
+#[derive(Default)]
+struct EventRetries(VecDeque<(Instant, DispatchMsg)>);
+
+#[derive(Debug, PartialEq, Eq)]
+enum GroupFireRoute {
+    Admit,
+    Deferred,
+    Skipped,
+}
+
+impl EventRetries {
+    fn defer(&mut self, id: &str, fire: impl FnOnce() -> DispatchMsg) -> bool {
+        if !super::subscriptions::is_event(id) {
+            return false;
+        }
+        self.0
+            .push_back((Instant::now() + Duration::from_secs(30), fire()));
+        true
+    }
+
+    fn route_group_fire(
+        &mut self,
+        wal: &crate::runtime::inbox_wal::InboxWal,
+        agent: &str,
+        id: &str,
+        slot: &anyhow::Result<Option<&str>>,
+        remote: bool,
+        fire: impl FnOnce() -> DispatchMsg,
+    ) -> GroupFireRoute {
+        if matches!(slot, Ok(None)) && !remote {
+            return GroupFireRoute::Admit;
+        }
+        if self.defer(id, fire) {
+            return GroupFireRoute::Deferred;
+        }
+        wal.mark_consumed(agent, id);
+        GroupFireRoute::Skipped
+    }
+
+    fn pop_due(&mut self, now: Instant) -> Option<DispatchMsg> {
+        if self.0.front().is_some_and(|(at, _)| *at <= now) {
+            return self.0.pop_front().map(|(_, msg)| msg);
+        }
+        None
+    }
+
+    fn wait(&self, now: Instant, idle: Duration) -> Duration {
+        self.0
+            .front()
+            .map_or(idle, |(at, _)| idle.min(at.saturating_duration_since(now)))
+    }
+}
+
 fn boot_chat_allowed_by_bridge(
     store: &crate::bridge::store::BridgeStore,
     storage_scope: &str,
@@ -2674,6 +2729,7 @@ pub(super) fn agent_dispatcher_with_stores(
     // ChatExited 作为退出屏障；其余事件原序放回这里，下一轮优先处理，不能因修复一次 send
     // failure 而吞掉或重排其他 chat 的工作。
     let mut deferred_dispatches = VecDeque::new();
+    let mut event_retries = EventRetries::default();
 
     // 升级迁移(终审阻塞,2026-08-13),**必须在下面两个 boot 恢复扫描之前**:恢复出的
     // handle 在 spawn 时从 durable marker 账本读 idle_prompted,老版本发过卡的会话若此刻
@@ -2772,13 +2828,16 @@ pub(super) fn agent_dispatcher_with_stores(
     }
 
     loop {
-        let dispatch = match deferred_dispatches.pop_front() {
+        let dispatch = match deferred_dispatches
+            .pop_front()
+            .or_else(|| event_retries.pop_due(Instant::now()))
+        {
             Some(message) => Ok(message),
             // 等「距下次扫描还剩多久」而非一整个周期——否则每条消息都把唤醒推后一拍,
             // 扫描间隔抖到 2×idle_scan(见 next_recv_timeout 的 why)。
-            None => rx.recv_timeout(next_recv_timeout(
-                effective.idle_scan(),
-                last_scan.elapsed(),
+            None => rx.recv_timeout(event_retries.wait(
+                Instant::now(),
+                next_recv_timeout(effective.idle_scan(), last_scan.elapsed()),
             )),
         };
         // 热重载对所有事件生效:卡片按钮回调也会用最新 operators/allowed_users 判权。
@@ -5807,6 +5866,30 @@ pub(super) fn agent_dispatcher_with_stores(
                 output,
                 context,
             }) => {
+                let retry = || DispatchMsg::ScheduledFire {
+                    chat_id: chat_id.clone(),
+                    chat_type: chat_type.clone(),
+                    prompt: prompt.clone(),
+                    fire_id: fire_id.clone(),
+                    output,
+                    context,
+                };
+                if super::subscriptions::is_event(&fire_id)
+                    && (output != summon_core::ScheduleOutput::Result
+                        || context != summon_core::ScheduleContext::Resume
+                        || super::subscriptions::verify(
+                            &agent,
+                            &storage_scope.key,
+                            &chat_id,
+                            &chat_type,
+                            &fire_id,
+                            Some(&prompt),
+                        )
+                        .is_err())
+                {
+                    log(summon_i18n::text!("events.denied"));
+                    continue;
+                }
                 match inbox_wal.reject_disabled(&agent.name, &storage_scope.key, &fire_id) {
                     Ok(true) => continue,
                     Ok(false) => {}
@@ -5834,29 +5917,35 @@ pub(super) fn agent_dispatcher_with_stores(
                         &agent.name,
                         &chat_id,
                     );
-                    match bridge_slot_message(&bridge_store, &target) {
-                        Ok(None) => {}
-                        Ok(Some(_)) => {
-                            inbox_wal.mark_consumed(&agent.name, &fire_id);
-                            let _ = send_markdown_archived(
-                                &fc,
-                                &agent.state_dir(),
-                                &chat_type,
-                                &chat_id,
-                                summon_i18n::text!("r61ed647e50"),
-                            );
+                    let slot = bridge_slot_message(&bridge_store, &target);
+                    let remote = matches!(slot, Ok(None))
+                        && crate::remote::inbound::remote_bound(&agent, &chat_id);
+                    match event_retries.route_group_fire(
+                        &inbox_wal,
+                        &agent.name,
+                        &fire_id,
+                        &slot,
+                        remote,
+                        retry,
+                    ) {
+                        GroupFireRoute::Admit => {}
+                        GroupFireRoute::Deferred => continue,
+                        GroupFireRoute::Skipped => {
+                            match slot {
+                                Ok(Some(_)) => {
+                                    let _ = send_markdown_archived(
+                                        &fc,
+                                        &agent.state_dir(),
+                                        &chat_type,
+                                        &chat_id,
+                                        summon_i18n::text!("r61ed647e50"),
+                                    );
+                                }
+                                Err(error) => log(&summon_i18n::format!("r53718abd5f", agent.name)),
+                                Ok(None) => log(&summon_i18n::format!("r512a6133cf", agent.name)),
+                            }
                             continue;
                         }
-                        Err(error) => {
-                            inbox_wal.mark_consumed(&agent.name, &fire_id);
-                            log(&summon_i18n::format!("r53718abd5f", agent.name));
-                            continue;
-                        }
-                    }
-                    if crate::remote::inbound::remote_bound(&agent, &chat_id) {
-                        inbox_wal.mark_consumed(&agent.name, &fire_id);
-                        log(&summon_i18n::format!("r512a6133cf", agent.name));
-                        continue;
                     }
                 }
                 // 会话名:优先盘上 .meta 记录的(owner 裸名等历史命名),缺失再按规则 derive
@@ -5905,6 +5994,7 @@ pub(super) fn agent_dispatcher_with_stores(
                 log(&summon_i18n::format!("r9ae8d8c755", agent.name));
                 if handle.tx.send(ThreadMsg::Task(Box::new(task))).is_err() {
                     chats.remove(&chat_id); // 线程已退,下条重起
+                    event_retries.defer(&fire_id, retry);
                 }
             }
             Ok(DispatchMsg::ScheduledAdmitted { chat_id, fire_id }) => {
@@ -11832,6 +11922,81 @@ mod chat_exit_settle_tests {
             |_| true
         )
         .is_none());
+    }
+
+    #[test]
+    fn subscription_blocked_routes_keep_pending_until_readmitted() {
+        use crate::runtime::inbox_wal::{InboxWal, MarkStartedOutcome, ScheduledAppend};
+        use summon_core::{ScheduleContext, ScheduleOutput};
+
+        let temp = tempfile::tempdir().unwrap();
+        let wal = InboxWal::new(temp.path().join("inbox"));
+        let mut retries = EventRetries::default();
+        let output = ScheduleOutput::Result;
+        let context = ScheduleContext::Resume;
+        let id = "evt-retry";
+        let fire = || DispatchMsg::ScheduledFire {
+            chat_id: "oc_event".into(),
+            chat_type: "group".into(),
+            prompt: "event".into(),
+            fire_id: id.into(),
+            output,
+            context,
+        };
+        let append = || {
+            wal.append_scheduled(
+                "agent", "scope", "oc_event", "group", "event", output, context, id, 1,
+            )
+            .unwrap()
+        };
+        assert_eq!(append(), ScheduledAppend::Inserted);
+        for (slot, remote) in [
+            (Ok(Some("busy")), false),
+            (Err(anyhow::anyhow!("unavailable")), false),
+            (Ok(None), true),
+        ] {
+            let timer_id = format!("sched-SCH-1-{}", uuid::Uuid::new_v4());
+            let timer = || {
+                wal.append_scheduled(
+                    "agent", "scope", "oc_event", "group", "timer", output, context, &timer_id, 1,
+                )
+                .unwrap()
+            };
+            assert_eq!(timer(), ScheduledAppend::Inserted);
+            assert_eq!(
+                retries.route_group_fire(&wal, "agent", &timer_id, &slot, remote, || panic!()),
+                GroupFireRoute::Skipped
+            );
+            assert_eq!(timer(), ScheduledAppend::Consumed);
+            assert_eq!(
+                retries.route_group_fire(&wal, "agent", id, &slot, remote, fire),
+                GroupFireRoute::Deferred
+            );
+            let now = Instant::now();
+            assert!(retries.pop_due(now).is_none());
+            assert!(retries.wait(now, Duration::from_secs(60)) <= Duration::from_secs(30));
+            let due = now + Duration::from_secs(31);
+            let Some(DispatchMsg::ScheduledFire {
+                fire_id, prompt, ..
+            }) = retries.pop_due(due)
+            else {
+                panic!()
+            };
+            assert_eq!(fire_id, id);
+            assert_eq!(prompt, "event");
+            assert!(retries.pop_due(due).is_none());
+            assert_eq!(append(), ScheduledAppend::Pending);
+            let records = wal.scan_pending_strict().unwrap();
+            assert_eq!(records.len(), 1);
+            assert!(!records[0].started);
+        }
+        assert_eq!(
+            retries.route_group_fire(&wal, "agent", id, &Ok(None), false, || panic!()),
+            GroupFireRoute::Admit
+        );
+        let claim = || wal.mark_started("agent", "scope", id).unwrap();
+        assert_eq!(claim(), MarkStartedOutcome::Marked);
+        assert_eq!(claim(), MarkStartedOutcome::AlreadyStarted);
     }
 
     #[test]

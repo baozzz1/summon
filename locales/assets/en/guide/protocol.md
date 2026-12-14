@@ -159,3 +159,21 @@ Supported on Claude / Codex / Traex (not Cursor / agy). Source remains unchanged
 sessions cannot be overwritten even when idle. After preparation, the next target
 message creates the copy; parent history is not flooded as messages into the target.
 Previously issued `/fork #<code>` invitations remain redeemable in the target chat.
+
+## Waiting for a queryable event
+
+In a human Owner turn, use `summon events` to register a one-shot wait in this chat. Use the current turn credential for TURN.
+
+Use direct chats and regular group timelines only. The Owner needs operate permission in this chat at creation and execution. Probes run from private snapshots. Use absolute paths for dependencies. Topic groups and threads are excluded.
+
+```sh
+summon events history --turn-id "$TURN" --source build
+summon events add --turn-id "$TURN" --source build --key project.438 --timeout 2h --interval 60 --content 'Verify and report this build' --on-timeout 'Report the outcome and pause'
+summon events ls --turn-id "$TURN"
+summon events cancel --turn-id "$TURN" --id "$ID"
+```
+
+- The agent supplies a positive integer timeout (s/m/h/d) each time. Consult the last 30 same-source outcomes in this chat, including matched durations, P90, expired and unverified counts. Respect the user's deadline, allow for workload variation and explain estimates when data is sparse. Report the ID and absolute deadline, then finish this turn. Poll every 10–86400 seconds (default 300).
+- The same bot queues a result-only turn in this chat. Include recovery context and authorized actions. Only waiting records can be cancelled. Ready indicates a frozen decision. Accepted means the inbox recorded the task. Check the conversation for actual completion.
+- Check again at the deadline or on restart. Events from registration through the deadline inclusive count even if discovered later. Late, timed out and unverified are distinct outcomes. All use --on-timeout, defaulting to a report. Queuing and downtime delay notification. Upstream must retain transient signals.
+- The Owner installs a trusted read-only executable named for the source under event-sources/ in the agent directory. It must be owned by the current user and not group/world writable. Re-register after changes. Source and unique run key use 1–128 ASCII letters, digits, dots, underscores and hyphens starting with a letter or digit. The probe runs as the local user in / with the key as its only argument and inherits only HOME, PATH, LANG and TMPDIR. Keep it read-only and do not spawn background jobs. Exit 0 within 10 seconds and print pending or a Unix millisecond occurrence timestamp (32 bytes maximum). Other results are unknown.

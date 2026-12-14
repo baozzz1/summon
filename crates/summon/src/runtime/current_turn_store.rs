@@ -21,6 +21,7 @@ pub(crate) enum CurrentTurnOrigin {
     #[default]
     Feishu,
     Schedule,
+    Event,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

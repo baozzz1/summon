@@ -27,6 +27,7 @@ pub mod sentinel;
 pub mod services;
 pub mod session;
 pub mod subagent;
+pub mod subscription;
 pub mod tools;
 pub mod web_terminal;
 pub mod workflow;
