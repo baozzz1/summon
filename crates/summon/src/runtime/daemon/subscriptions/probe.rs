@@ -94,12 +94,12 @@ pub(super) fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::test_support::write_test_executable;
     #[test]
     fn isolated_source_and_query_deadline() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("source");
-        std::fs::write(
+        write_test_executable(
             &path,
             r#"#!/bin/sh
 case "$1" in
@@ -110,9 +110,7 @@ case "$1" in
     *) echo "untrusted payload" ;;
 esac
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let digest = fingerprint(&path).unwrap();
         let read = |key| {
             query(
@@ -128,7 +126,7 @@ esac
         for key in ["failure", "payload", "hang"] {
             assert_eq!(read(key), Observation::Unknown)
         }
-        std::fs::write(&path, "#!/bin/sh\necho pending").unwrap();
+        write_test_executable(&path, "#!/bin/sh\necho pending");
         assert_eq!(read("mr.9"), Observation::Unknown);
     }
 }

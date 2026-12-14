@@ -3,7 +3,6 @@ use crate::runtime::current_turn_store::CurrentTurnOrigin;
 use clap::Parser;
 use std::{
     collections::HashMap,
-    os::unix::fs::PermissionsExt,
     sync::{mpsc::channel, RwLock},
 };
 
@@ -46,8 +45,7 @@ fn install(
     answer: &str,
 ) -> Record {
     let path = source_path(agent, source);
-    fs::write(&path, format!("#!/bin/sh\necho {answer}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_support::write_test_executable(&path, &format!("#!/bin/sh\necho {answer}\n"));
     let args = || Action::Add {
         source: source.into(),
         key: "project.438".into(),
