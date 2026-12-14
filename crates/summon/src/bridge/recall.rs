@@ -666,6 +666,7 @@ pub(crate) fn recall_card_for_agent(
     }
     // 外部 Cursor CLI 与 ACP 的 SID 命名空间不互通。目标 agent 走 `cursor-acp` 时只列
     // summon-owned ACP 会话，绝不把 `~/.cursor/chats` 的 exec SID 交给 session/load。
+    let mut codex_paths = std::collections::HashMap::new();
     let mut candidates = if agent.resume_cli_kind() == agent.cli_kind() {
         match crate::bridge::recall_headless::discover(provider) {
             Ok(candidates) => candidates
@@ -677,6 +678,9 @@ pub(crate) fn recall_card_for_agent(
                     {
                         entry.candidate.source_observation_id =
                             super::recall_codex::observe(&entry, store, card_issued_at_ms).ok();
+                    }
+                    if provider == RecallProvider::Codex {
+                        codex_paths.insert(entry.candidate.sid.clone(), entry.source_path);
                     }
                     entry.candidate
                 })
@@ -700,7 +704,12 @@ pub(crate) fn recall_card_for_agent(
             }
         }
     }
-    let result = paginate_candidates(candidates, page, page_size);
+    let mut result = paginate_candidates(candidates, page, page_size);
+    if !codex_paths.is_empty() {
+        if let Ok(home) = super::recall_codex::codex_home() {
+            super::recall_headless::fill_codex_titles(&home, &codex_paths, &mut result.items);
+        }
+    }
     let card = summon_core::feishu::card_recall(
         provider,
         &result.items,

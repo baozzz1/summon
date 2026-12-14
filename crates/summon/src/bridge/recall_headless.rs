@@ -6,13 +6,14 @@
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
-use std::io::Read as _;
+use std::io::{BufRead, BufReader, Read as _, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use summon_core::recall::{RecallProvider, SessionCandidate};
 
 use crate::observe::external_sessions::{
-    cursor_resume_id, discover_terminal_processes, is_rollout, parse_codex_recall_metadata,
-    parse_codex_recall_session, CodexPhase, TerminalProcess, TerminalProvider,
+    codex_recall_prompt, cursor_resume_id, discover_terminal_processes, display_title, is_rollout,
+    parse_codex_recall_metadata, parse_codex_recall_session, CodexPhase, TerminalProcess,
+    TerminalProvider,
 };
 
 const CURSOR_WORKER_LOG_PREFIX_BYTES: u64 = 256 * 1024;
@@ -481,6 +482,107 @@ fn scan_codex_at(
     dedupe_latest(candidates)
 }
 
+/// Codex 的索引按改名顺序追加。同一线程取最后一个有效名称，忽略写到一半的记录。
+fn codex_index_titles(
+    home: &Path,
+    wanted: &HashSet<&str>,
+) -> std::io::Result<HashMap<String, String>> {
+    #[derive(Deserialize)]
+    struct Entry {
+        id: String,
+        thread_name: String,
+    }
+    const INDEX_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+    let mut file = std::fs::File::open(home.join("session_index.jsonl"))?;
+    let start = file.metadata()?.len().saturating_sub(INDEX_TAIL_BYTES);
+    let mut titles = HashMap::new();
+    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
+    let mut reader = BufReader::new(file.take(INDEX_TAIL_BYTES + 1));
+    if start > 0 {
+        reader.skip_until(b'\n')?;
+    }
+    for line in reader.split(b'\n') {
+        let Ok(entry) = serde_json::from_slice::<Entry>(&line?) else {
+            continue;
+        };
+        if wanted.contains(entry.id.as_str()) && !entry.thread_name.trim().is_empty() {
+            titles.insert(entry.id, display_title(&entry.thread_name));
+        }
+    }
+    Ok(titles)
+}
+
+/// 标题只用来展示，不能从索引增加候选。只查询本页外部会话，托管会话仍显示来源群名。
+pub(super) fn fill_codex_titles(
+    home: &Path,
+    paths: &HashMap<String, PathBuf>,
+    items: &mut [SessionCandidate],
+) {
+    use rusqlite::{Connection, OpenFlags};
+    use summon_core::recall::RecallOwnership;
+
+    let wanted: HashSet<_> = items
+        .iter()
+        .filter(|item| {
+            item.provider == RecallProvider::Codex && item.ownership == RecallOwnership::External
+        })
+        .map(|item| item.sid.as_str())
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let mut titles = codex_index_titles(home, &wanted).unwrap_or_default();
+    // 部分新版会话只在本机状态库有名称。库缺失、版本变化或被锁时直接退回用户事件。
+    let db = home.canonicalize().ok().and_then(|root| {
+        Connection::open_with_flags(
+            root.join("state_5.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .ok()
+    });
+    let mut query = db.as_ref().and_then(|db| {
+        db.busy_timeout(std::time::Duration::ZERO).ok()?;
+        db.prepare(
+            "SELECT substr(name,1,512), substr(title,1,512), substr(preview,1,512)
+                    FROM threads WHERE id=?1 AND rollout_path=?2",
+        )
+        .ok()
+    });
+    for item in items {
+        if item.provider != RecallProvider::Codex || item.ownership != RecallOwnership::External {
+            continue;
+        }
+        let Some(path) = paths.get(&item.sid) else {
+            continue;
+        };
+        let stored = query.as_mut().and_then(|query| {
+            query
+                .query_row([item.sid.as_str(), path.to_str()?], |row| {
+                    let field = |i| {
+                        row.get::<_, Option<String>>(i)
+                            .ok()
+                            .flatten()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| display_title(&s))
+                    };
+                    Ok((field(0), field(1).or_else(|| field(2))))
+                })
+                .ok()
+        });
+        let (name, preview) = stored.unwrap_or_default();
+        if let Some(title) = name
+            .or_else(|| titles.remove(&item.sid))
+            .or(preview)
+            .or_else(|| codex_recall_prompt(path, &item.sid))
+        {
+            item.prompt_preview = title;
+            item.name.clear();
+        }
+    }
+}
+
 fn collect_rollouts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > MAX_SCAN_DEPTH {
         return;
@@ -780,6 +882,119 @@ mod tests {
         assert!(found
             .iter()
             .all(|candidate| candidate.candidate.provider == RecallProvider::Codex));
+    }
+
+    #[test]
+    fn codex_recall_card_shows_the_current_thread_name_and_preserves_the_action_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let path = home.join("sessions/rollout-sample.jsonl");
+        write_codex_rollout(&path, "sample", "cli", "user");
+        std::fs::write(
+            home.join("session_index.jsonl"),
+            concat!(
+                "{\"id\":\"sample\",\"thread_name\":\"旧标题\"}\n",
+                "{\"id\":\"sample\",\"thread_name\":\"修复登录页\\n布局\"}\n",
+                "{\"id\":\"another\",\"thread_name\":\"其他会话\"}\n",
+                "{\"id\":\"sample\",\"thread_name\":\"   \"}\n",
+                "{\"incomplete\":",
+            ),
+        )
+        .unwrap();
+        let mut item = scan_codex_at(home, &[], &HashSet::new())
+            .pop()
+            .unwrap()
+            .candidate;
+        item.live_pid = Some(42);
+        item.source_observation_id = Some("observation".into());
+        let paths = HashMap::from([(item.sid.clone(), path)]);
+        fill_codex_titles(home, &paths, std::slice::from_mut(&mut item));
+        let card = summon_core::feishu::card_recall(
+            RecallProvider::Codex,
+            &[item],
+            1,
+            1,
+            1,
+            0,
+            Some(summon_core::feishu::CardRecallOrigin {
+                chat_id: "test-group",
+                chat_type: "group",
+            }),
+        );
+        let card: serde_json::Value = serde_json::from_str(&card).unwrap();
+        let columns = &card["body"]["elements"][1]["columns"];
+        let panel = &columns[0]["elements"][0];
+        let header = panel["header"]["title"]["content"].as_str().unwrap();
+        assert!(header.contains("修复登录页 布局"), "{header}");
+        assert!(!header.contains("sample"));
+        let action = &columns[1]["elements"][0]["behaviors"][0]["value"];
+        assert_eq!(action["sid"], "sample");
+        assert_eq!(action["source_observation"], "observation");
+        assert!(!action.to_string().contains("修复登录页"));
+        assert!(!home.join("state_5.sqlite").exists());
+    }
+
+    #[test]
+    fn codex_recall_uses_native_thread_metadata_for_unindexed_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let path = home.join("sessions/rollout-local.jsonl");
+        write_codex_rollout(&path, "local", "cli", "user");
+        let db = rusqlite::Connection::open(home.join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, name TEXT, title TEXT, preview TEXT)").unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES ('local', ?1, '排查编译问题', '旧提问', '预览')",
+            [path.to_str().unwrap()],
+        )
+        .unwrap();
+        let paths = HashMap::from([("local".to_owned(), path)]);
+        let mut item = scan_codex_at(home, &[], &HashSet::new())
+            .pop()
+            .unwrap()
+            .candidate;
+        fill_codex_titles(home, &paths, std::slice::from_mut(&mut item));
+        assert_eq!(item.prompt_preview, "排查编译问题");
+        db.execute("UPDATE threads SET name=NULL, title=''", [])
+            .unwrap();
+        fill_codex_titles(home, &paths, std::slice::from_mut(&mut item));
+        assert_eq!(item.prompt_preview, "预览");
+        db.execute("UPDATE threads SET rollout_path='other'", [])
+            .unwrap();
+        fill_codex_titles(home, &paths, std::slice::from_mut(&mut item));
+        assert_eq!(item.prompt_preview, "修复 Codex 召回");
+    }
+
+    #[test]
+    fn codex_recall_finds_visible_user_events_after_large_tui_setup() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let path = home.join("archived_sessions/rollout-example.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::File::create(&path).unwrap();
+        let meta = serde_json::json!({"type":"session_meta","payload":{
+            "id":"example","cwd":home,"source":"vscode","originator":"codex-tui"
+        }});
+        writeln!(file, "{meta}").unwrap();
+        let setup = serde_json::json!({"type":"response_item","payload":{
+            "type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions".repeat(4096)}]
+        }});
+        writeln!(file, "{setup}").unwrap();
+        for (kind, message) in [
+            ("AgentMessage", "不能显示助手回复"),
+            ("UserMessage", "配置  本地工具"),
+        ] {
+            let event = serde_json::json!({"type":"event_msg","payload":{
+                "type":"item_completed","item":{"type":kind,"content":[{"type":"image","url":"ignore"},{"type":"text","text":message}]}
+            }});
+            writeln!(file, "{event}").unwrap();
+        }
+        let mut item = scan_codex_at(home, &[], &HashSet::new())
+            .pop()
+            .unwrap()
+            .candidate;
+        let paths = HashMap::from([(item.sid.clone(), path)]);
+        fill_codex_titles(home, &paths, std::slice::from_mut(&mut item));
+        assert_eq!(item.prompt_preview, "配置 本地工具");
     }
 
     #[test]

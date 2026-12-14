@@ -790,7 +790,7 @@ fn parse_codex_cli_rollout(path: &Path) -> std::io::Result<Option<ParsedCodexSes
     parse_codex_rollout_with(path, parse_codex_cli_session_meta)
 }
 
-/// Bridge 召回只需 identity + 首条用户任务，不读 rollout 尾部。它接受 Codex CLI/exec 与
+/// Bridge 扫描时只读首行，首条用户任务留到分页后再读。它接受 Codex CLI/exec 与
 /// Codex Desktop 的顶层用户线程；subagent/automation 永远排除。三者共用 Codex 原生 UUID，
 /// 当前 `codex exec resume <UUID>` 都能消费。
 pub(crate) fn parse_codex_recall_metadata(
@@ -803,31 +803,8 @@ pub(crate) fn parse_codex_recall_metadata(
     let Some((id, cwd)) = parse_codex_recall_session_meta(&line) else {
         return Ok(None);
     };
-    let mut title = None;
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            break;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        if value.get("type").and_then(Value::as_str) == Some("event_msg")
-            && value.pointer("/payload/type").and_then(Value::as_str) == Some("user_message")
-        {
-            title = value
-                .pointer("/payload/message")
-                .and_then(Value::as_str)
-                .map(display_title)
-                .filter(|value| !value.is_empty());
-            break;
-        }
-    }
-    // 新版 TUI 的前缀可能没有 user_message，同一工作目录下用线程 ID 区分会话。
-    let title = title.unwrap_or_else(|| {
-        let directory = fallback_title(cwd.as_deref().unwrap_or(""), "codex");
-        format!("{directory} · {}", display_title(&id))
-    });
+    let directory = fallback_title(cwd.as_deref().unwrap_or(""), "codex");
+    let title = format!("{directory} · {}", display_title(&id));
     Ok(Some(ParsedCodexSession {
         id,
         cwd,
@@ -836,6 +813,18 @@ pub(crate) fn parse_codex_recall_metadata(
         turn_id: None,
         last_event_at: None,
     }))
+}
+
+/// 只认明确的用户事件。原始 response_item 中的 user 角色也可能是客户端注入的工作区说明。
+pub(crate) fn codex_recall_prompt(path: &Path, sid: &str) -> Option<String> {
+    let mut prefix = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(ROLLOUT_PREFIX_BYTES)
+        .read_to_end(&mut prefix)
+        .ok()?;
+    let (id, _, title) = parse_codex_identity_with(&prefix, parse_codex_recall_session_meta)?;
+    (id == sid).then_some(title).flatten()
 }
 
 pub(crate) fn parse_codex_recall_session(
@@ -908,22 +897,25 @@ fn parse_codex_identity_with(
 ) -> Option<(String, Option<String>, Option<String>)> {
     let mut lines = bytes.split(|byte| *byte == b'\n');
     let identity = parse_meta(lines.next()?)?;
-    let mut title = None;
-    for line in lines {
-        let Ok(value) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        if title.is_none()
-            && value.get("type").and_then(Value::as_str) == Some("event_msg")
-            && value.pointer("/payload/type").and_then(Value::as_str) == Some("user_message")
-        {
-            title = value
-                .pointer("/payload/message")
-                .and_then(Value::as_str)
-                .map(display_title)
-                .filter(|value| !value.is_empty());
+    let title = lines.find_map(|line| {
+        let value = serde_json::from_slice::<Value>(line).ok()?;
+        if value["type"] != "event_msg" {
+            return None;
         }
-    }
+        let payload = &value["payload"];
+        let text = match payload["type"].as_str()? {
+            "user_message" => payload["message"].as_str()?,
+            "item_completed" if payload["item"]["type"] == "UserMessage" => payload["item"]
+                ["content"]
+                .as_array()?
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .find(|text| !text.trim().is_empty())?,
+            _ => return None,
+        };
+        non_empty(display_title(text))
+    });
     Some((identity.0, identity.1, title))
 }
 
@@ -1079,7 +1071,7 @@ fn non_empty(value: String) -> Option<String> {
     (!value.trim().is_empty()).then_some(value)
 }
 
-fn display_title(value: &str) -> String {
+pub(crate) fn display_title(value: &str) -> String {
     let one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = one_line.chars();
     let clipped = chars.by_ref().take(TITLE_CHARS).collect::<String>();
