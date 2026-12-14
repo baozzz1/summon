@@ -2399,6 +2399,13 @@ fn dispatcher_identity_store(
 #[derive(Default)]
 struct EventRetries(VecDeque<(Instant, DispatchMsg)>);
 
+#[derive(Debug, PartialEq, Eq)]
+enum GroupFireRoute {
+    Admit,
+    Deferred,
+    Skipped,
+}
+
 impl EventRetries {
     fn defer(&mut self, id: &str, fire: impl FnOnce() -> DispatchMsg) -> bool {
         if !super::subscriptions::is_event(id) {
@@ -2409,14 +2416,23 @@ impl EventRetries {
         true
     }
 
-    fn defer_blocked(
+    fn route_group_fire(
         &mut self,
+        wal: &crate::runtime::inbox_wal::InboxWal,
+        agent: &str,
         id: &str,
         slot: &anyhow::Result<Option<&str>>,
         remote: bool,
         fire: impl FnOnce() -> DispatchMsg,
-    ) -> bool {
-        (!matches!(slot, Ok(None)) || remote) && self.defer(id, fire)
+    ) -> GroupFireRoute {
+        if matches!(slot, Ok(None)) && !remote {
+            return GroupFireRoute::Admit;
+        }
+        if self.defer(id, fire) {
+            return GroupFireRoute::Deferred;
+        }
+        wal.mark_consumed(agent, id);
+        GroupFireRoute::Skipped
     }
 
     fn pop_due(&mut self, now: Instant) -> Option<DispatchMsg> {
@@ -5904,32 +5920,32 @@ pub(super) fn agent_dispatcher_with_stores(
                     let slot = bridge_slot_message(&bridge_store, &target);
                     let remote = matches!(slot, Ok(None))
                         && crate::remote::inbound::remote_bound(&agent, &chat_id);
-                    if event_retries.defer_blocked(&fire_id, &slot, remote, retry) {
-                        continue;
-                    }
-                    match slot {
-                        Ok(None) => {}
-                        Ok(Some(_)) => {
-                            inbox_wal.mark_consumed(&agent.name, &fire_id);
-                            let _ = send_markdown_archived(
-                                &fc,
-                                &agent.state_dir(),
-                                &chat_type,
-                                &chat_id,
-                                summon_i18n::text!("r61ed647e50"),
-                            );
+                    match event_retries.route_group_fire(
+                        &inbox_wal,
+                        &agent.name,
+                        &fire_id,
+                        &slot,
+                        remote,
+                        retry,
+                    ) {
+                        GroupFireRoute::Admit => {}
+                        GroupFireRoute::Deferred => continue,
+                        GroupFireRoute::Skipped => {
+                            match slot {
+                                Ok(Some(_)) => {
+                                    let _ = send_markdown_archived(
+                                        &fc,
+                                        &agent.state_dir(),
+                                        &chat_type,
+                                        &chat_id,
+                                        summon_i18n::text!("r61ed647e50"),
+                                    );
+                                }
+                                Err(error) => log(&summon_i18n::format!("r53718abd5f", agent.name)),
+                                Ok(None) => log(&summon_i18n::format!("r512a6133cf", agent.name)),
+                            }
                             continue;
                         }
-                        Err(error) => {
-                            inbox_wal.mark_consumed(&agent.name, &fire_id);
-                            log(&summon_i18n::format!("r53718abd5f", agent.name));
-                            continue;
-                        }
-                    }
-                    if remote {
-                        inbox_wal.mark_consumed(&agent.name, &fire_id);
-                        log(&summon_i18n::format!("r512a6133cf", agent.name));
-                        continue;
                     }
                 }
                 // 会话名:优先盘上 .meta 记录的(owner 裸名等历史命名),缺失再按规则 derive
@@ -11939,8 +11955,23 @@ mod chat_exit_settle_tests {
             (Err(anyhow::anyhow!("unavailable")), false),
             (Ok(None), true),
         ] {
-            assert!(!retries.defer_blocked("sched-SCH-1", &slot, remote, || panic!()));
-            assert!(retries.defer_blocked(id, &slot, remote, fire));
+            let timer_id = format!("sched-SCH-1-{}", uuid::Uuid::new_v4());
+            let timer = || {
+                wal.append_scheduled(
+                    "agent", "scope", "oc_event", "group", "timer", output, context, &timer_id, 1,
+                )
+                .unwrap()
+            };
+            assert_eq!(timer(), ScheduledAppend::Inserted);
+            assert_eq!(
+                retries.route_group_fire(&wal, "agent", &timer_id, &slot, remote, || panic!()),
+                GroupFireRoute::Skipped
+            );
+            assert_eq!(timer(), ScheduledAppend::Consumed);
+            assert_eq!(
+                retries.route_group_fire(&wal, "agent", id, &slot, remote, fire),
+                GroupFireRoute::Deferred
+            );
             let now = Instant::now();
             assert!(retries.pop_due(now).is_none());
             assert!(retries.wait(now, Duration::from_secs(60)) <= Duration::from_secs(30));
@@ -11959,7 +11990,10 @@ mod chat_exit_settle_tests {
             assert_eq!(records.len(), 1);
             assert!(!records[0].started);
         }
-        assert!(!retries.defer_blocked(id, &Ok(None), false, || panic!()));
+        assert_eq!(
+            retries.route_group_fire(&wal, "agent", id, &Ok(None), false, || panic!()),
+            GroupFireRoute::Admit
+        );
         let claim = || wal.mark_started("agent", "scope", id).unwrap();
         assert_eq!(claim(), MarkStartedOutcome::Marked);
         assert_eq!(claim(), MarkStartedOutcome::AlreadyStarted);
