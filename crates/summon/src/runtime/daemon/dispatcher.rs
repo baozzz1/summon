@@ -5807,6 +5807,22 @@ pub(super) fn agent_dispatcher_with_stores(
                 output,
                 context,
             }) => {
+                if super::subscriptions::is_event(&fire_id)
+                    && (output != summon_core::ScheduleOutput::Result
+                        || context != summon_core::ScheduleContext::Resume
+                        || super::subscriptions::verify(
+                            &agent,
+                            &storage_scope.key,
+                            &chat_id,
+                            &chat_type,
+                            &fire_id,
+                            Some(&prompt),
+                        )
+                        .is_err())
+                {
+                    log(summon_i18n::text!("events.denied"));
+                    continue;
+                }
                 match inbox_wal.reject_disabled(&agent.name, &storage_scope.key, &fire_id) {
                     Ok(true) => continue,
                     Ok(false) => {}

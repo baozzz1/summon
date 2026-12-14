@@ -172,6 +172,13 @@ pub enum ServicesAction {
 
 #[derive(Subcommand)]
 pub enum Cmd {
+    #[command(about=summon_i18n::text!("events.cli"))]
+    Events {
+        #[arg(long,global=true,help=summon_i18n::text!("r3e6848a7fa"))]
+        turn_id: Option<String>,
+        #[command(subcommand)]
+        action: crate::runtime::daemon::subscriptions::Action,
+    },
     #[command(about = summon_i18n::text!("r7e09aa5d48"))]
     /// 查看或停止文档评论的起草任务。
     Comments {
@@ -1192,6 +1199,10 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                 summary.as_deref(),
                 dry_run,
             )
+        }
+        Cmd::Events { turn_id, action } => {
+            let (agent, turn) = resolve_turn_target(&cfg, turn_id.as_deref().unwrap_or_default())?;
+            crate::runtime::daemon::subscriptions::command(&agent, &turn, action)
         }
         Cmd::Remind {
             turn_id,
@@ -4282,6 +4293,10 @@ fn ensure_turn_can_remind(
     context: &crate::runtime::current_turn_store::CurrentTurnContext,
     unanswered: u32,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        context.origin != crate::runtime::current_turn_store::CurrentTurnOrigin::Event,
+        summon_i18n::text!("events.denied")
+    );
     let limit = crate::runtime::self_followup::MAX_UNANSWERED_FOLLOWUPS;
     if context.origin == crate::runtime::current_turn_store::CurrentTurnOrigin::Schedule
         && unanswered >= limit
@@ -4308,7 +4323,7 @@ fn schedule_creator_of_turn(
 fn ensure_turn_can_ask(
     context: &crate::runtime::current_turn_store::CurrentTurnContext,
 ) -> anyhow::Result<()> {
-    if context.origin == crate::runtime::current_turn_store::CurrentTurnOrigin::Schedule {
+    if context.origin != crate::runtime::current_turn_store::CurrentTurnOrigin::Feishu {
         anyhow::bail!(summon_i18n::format!("r83dd49fdfb"));
     }
     Ok(())
@@ -4317,7 +4332,7 @@ fn ensure_turn_can_ask(
 fn ensure_turn_allows_message_output(
     context: &crate::runtime::current_turn_store::CurrentTurnContext,
 ) -> anyhow::Result<()> {
-    if context.origin == crate::runtime::current_turn_store::CurrentTurnOrigin::Schedule
+    if context.origin != crate::runtime::current_turn_store::CurrentTurnOrigin::Feishu
         && context.schedule_output == summon_core::ScheduleOutput::Result
     {
         anyhow::bail!(summon_i18n::format!("r5bfe153726"));

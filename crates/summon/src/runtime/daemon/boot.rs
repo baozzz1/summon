@@ -1384,6 +1384,11 @@ pub fn run() -> anyhow::Result<()> {
     spawn_outbox_drain(Arc::clone(&drain_agents), Arc::clone(&shutdown));
 
     // P2 定时器:daemon 内单条 scheduler 线程,~30s tick → due_plan → ScheduledFire(随 shutdown 退)。
+    let subscriptions = subscriptions::spawn(
+        core.clone(),
+        Arc::clone(&drain_agents),
+        Arc::clone(&shutdown),
+    );
     let scheduler = scheduler::spawn_scheduler(
         core.clone(),
         Arc::clone(&shutdown),
@@ -1424,6 +1429,7 @@ pub fn run() -> anyhow::Result<()> {
             let _ = guard.join();
         }
         let _ = remote_fleet.join();
+        let _ = subscriptions.join();
         let _ = scheduler.join();
         let _ = bridge_drain.join();
         if let Some(scanner) = claude_usage {
@@ -1524,6 +1530,9 @@ pub fn run() -> anyhow::Result<()> {
     let _ = remove_daemon_version_if_matches(daemon_pid);
     let _ = std::fs::remove_file(events_sock());
     let _ = std::fs::remove_file(control_sock());
+    if subscriptions.join().is_err() {
+        log(summon_i18n::text!("events.retry"));
+    }
     if scheduler.join().is_err() {
         log(summon_i18n::text!("rab20d60b2e"));
     }

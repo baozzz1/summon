@@ -203,6 +203,7 @@ mod steward;
 mod subagent_api_error;
 mod subagent_card;
 mod subagent_watcher;
+pub(crate) mod subscriptions;
 mod teardown;
 /// 终端卡的签发:`/term`、面板与回执上的「>_ 打开终端」、私聊卡上的「🔄 换一组新链接」。
 mod terminal;
@@ -1067,6 +1068,8 @@ fn scheduled_chat_task(
     // agent 从未被告知的命令。
     reactions_injected: bool,
 ) -> ChatTask {
+    let event = subscriptions::is_event(&fire_id);
+    let prefix = if event { "" } else { SCHEDULED_PROMPT_PREFIX };
     let output_hint = match output {
         summon_core::ScheduleOutput::Progress => String::new(),
         summon_core::ScheduleOutput::Result => summon_i18n::text!("r336d7ad5b2").to_string(),
@@ -1077,14 +1080,14 @@ fn scheduled_chat_task(
             .then(|| scheduled_fire_notice(prompt)),
         fresh_context: context == summon_core::ScheduleContext::Fresh,
         fresh_requested: false,
-        queued: false,
+        queued: event,
         handoff: None,
         sender_is_bot: false,
         // 这句约束是必要的:PRIMER 教了 agent「每一次回复都必须 summon react」,而定时触发
         // **没有可回应的真实飞书消息**(message_id 是合成的 fire_id),react 必然失败。不说清楚,
         // agent 就会照做、失败、然后在回复里向用户解释一段与任务无关的工具错误。
         text: format!(
-            "{SCHEDULED_PROMPT_PREFIX}{prompt}{}{output_hint}",
+            "{prefix}{prompt}{}{output_hint}",
             if reactions_injected {
                 summon_i18n::text!("r930cbbcad8")
             } else {

@@ -2567,6 +2567,21 @@ pub(super) fn chat_thread_run(
                         continue;
                     }
                 }
+                if task.kind.is_scheduled()
+                    && super::subscriptions::is_event(&task.message_id)
+                    && super::subscriptions::verify(
+                        &agent,
+                        delivery_scope,
+                        &chat_id,
+                        &chat_type,
+                        &task.message_id,
+                        None,
+                    )
+                    .is_err()
+                {
+                    log(summon_i18n::text!("events.denied"));
+                    continue;
+                }
                 if wal.is_recalled(&agent.name, &task.message_id) {
                     log(&summon_i18n::format!(
                         "r6e29a605bb",
@@ -4401,6 +4416,7 @@ fn turn_credential_prompt(
     use crate::runtime::current_turn_store::CurrentTurnOrigin;
     let source = match context.origin {
         CurrentTurnOrigin::Feishu => "origin=feishu".to_string(),
+        CurrentTurnOrigin::Event => "origin=event output=result".to_string(),
         CurrentTurnOrigin::Schedule => format!(
             "origin=schedule output={}",
             match context.schedule_output {
@@ -4489,7 +4505,9 @@ fn publish_turn_context(
         chat_type: chat_type.to_string(),
         conversation_tag: chat_tag(chat_type, chat_id),
         message_id: task.message_id.clone(),
-        origin: if task.kind.is_scheduled() {
+        origin: if task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id) {
+            crate::runtime::current_turn_store::CurrentTurnOrigin::Event
+        } else if task.kind.is_scheduled() {
             crate::runtime::current_turn_store::CurrentTurnOrigin::Schedule
         } else {
             crate::runtime::current_turn_store::CurrentTurnOrigin::Feishu
@@ -4930,7 +4948,7 @@ impl ChatCodexToolHandler {
             agent: agent.clone(),
             feishu,
             allows_message_output: context.origin
-                != crate::runtime::current_turn_store::CurrentTurnOrigin::Schedule
+                == crate::runtime::current_turn_store::CurrentTurnOrigin::Feishu
                 || context.schedule_output != summon_core::ScheduleOutput::Result,
             identity: summon_core::core_port::ChatAgentIdentity {
                 turn_id: context.turn_id.clone(),
@@ -14846,7 +14864,9 @@ fn ledger_internal(task: &ChatTask) -> bool {
 /// 这一轮在台账里的来源。
 fn ledger_origin(task: &ChatTask) -> summon_core::turn_ledger::TurnOrigin {
     use summon_core::turn_ledger::TurnOrigin;
-    if task.kind.is_scheduled() {
+    if task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id) {
+        TurnOrigin::Event
+    } else if task.kind.is_scheduled() {
         TurnOrigin::Schedule
     } else if task.kind.is_slash() {
         TurnOrigin::Slash
@@ -14896,9 +14916,7 @@ fn record_ledger_turn(
         chat_id: chat_id.to_string(),
         tag: tag.clone(),
         origin: ledger_origin(task),
-        schedule: task
-            .kind
-            .is_scheduled()
+        schedule: (task.kind.is_scheduled() && !super::subscriptions::is_event(&task.message_id))
             .then(|| summon_core::schedule::schedule_id_of_fire(&task.message_id).to_string()),
         requester: (!task.who_id.is_empty()).then(|| task.who_id.clone()),
         message_id: task.feishu_anchor().unwrap_or(&task.message_id).to_string(),
@@ -15037,7 +15055,9 @@ fn generated_protocol_tail_bytes(metadata: &str) -> Option<usize> {
     }
     if !matches!(
         (*origin, rest),
-        ("origin=feishu", []) | ("origin=schedule", ["output=progress" | "output=result"])
+        ("origin=feishu", [])
+            | ("origin=event", ["output=result"])
+            | ("origin=schedule", ["output=progress" | "output=result"])
     ) {
         return None;
     }
@@ -20215,6 +20235,30 @@ mod tests {
 
     /// H2 回归:SlashCommand **必须**发布 current-turn。修复前 raw 早返回绕过 activate,
     /// hook 读不到发起人就 fail-open —— 外部人发 `/任意词 正文` 即可整条绕过执行闸。
+    #[test]
+    fn subscription_uses_a_queued_result_only_turn() {
+        let (agent, _tmp) = crate::test_support::agent_dir("codex", "");
+        let task = super::super::scheduled_chat_task(
+            "evt-example".into(),
+            "verified",
+            true,
+            summon_core::config::builtin_messaging(),
+            summon_core::ScheduleOutput::Result,
+            summon_core::ScheduleContext::Resume,
+            true,
+        );
+        assert!(task.queued);
+        assert!(task.feishu_anchor().is_none());
+        assert!(task.text.starts_with("verified"));
+        assert_eq!(
+            ledger_origin(&task),
+            summon_core::turn_ledger::TurnOrigin::Event
+        );
+        let published = publish_turn_context(&agent, "scope", &task, "oc_chat", "group", "")
+            .unwrap()
+            .unwrap();
+        assert!(turn_credential_prompt(&published.context).contains("origin=event output=result"));
+    }
     #[test]
     fn slash_and_scheduled_turns_publish_current_turn_context() {
         let ThreadMsg::Task(mut slash_task) = task_msg("om_slash", "/compact 顺便跑个命令")
