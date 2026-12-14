@@ -1074,6 +1074,9 @@ fn scheduled_chat_task(
     let prefix = if event { "" } else { SCHEDULED_PROMPT_PREFIX };
     let output_hint = match output {
         summon_core::ScheduleOutput::Progress => String::new(),
+        summon_core::ScheduleOutput::Result if event => {
+            format!("\n\n{}", summon_i18n::text!("events.hint"))
+        }
         summon_core::ScheduleOutput::Result => summon_i18n::text!("r336d7ad5b2").to_string(),
     };
     ChatTask {
@@ -1090,7 +1093,7 @@ fn scheduled_chat_task(
         // agent 就会照做、失败、然后在回复里向用户解释一段与任务无关的工具错误。
         text: format!(
             "{prefix}{prompt}{}{output_hint}",
-            if reactions_injected {
+            if reactions_injected && !event {
                 summon_i18n::text!("r930cbbcad8")
             } else {
                 ""
@@ -1099,7 +1102,12 @@ fn scheduled_chat_task(
         message_id: fire_id,
         // 合成的 fire_id 在飞书上没有对应消息 —— 表情/回复/CoT 都不能拿它去调。
         anchor_message_id: None,
-        who: summon_i18n::text!("rf9a58325cf").to_string(),
+        who: if event {
+            summon_i18n::text!("events.sender")
+        } else {
+            summon_i18n::text!("rf9a58325cf")
+        }
+        .to_string(),
         // 定时触发没有发送人:两条 id 都空 → 执行闸判「身份缺失」= 全权(owner 预设的任务)。
         who_id: String::new(),
         who_union_id: String::new(),

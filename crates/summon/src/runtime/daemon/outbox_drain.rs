@@ -4505,6 +4505,27 @@ mod tests {
 
     /// 没开跑的定时 fire 照常自动重注入 —— 零双执行风险,漏了就是任务没做。
     #[test]
+    fn subscription_restart_replays_only_unclaimed_events() {
+        for crash in [false, true] {
+            let mut records = vec![
+                scheduled_rec("evt-deferred", false),
+                scheduled_rec("evt-started", true),
+            ];
+            for record in &mut records {
+                record.scheduled.as_mut().unwrap().output = summon_core::ScheduleOutput::Result;
+            }
+            let disposition = classify_inbox_recovery(records, crash, true, false, false);
+            assert_eq!(disposition.scheduled_reinject.len(), 1);
+            let retry = &disposition.scheduled_reinject[0];
+            assert_eq!(retry.fire_id, "evt-deferred");
+            assert_eq!(retry.output, summon_core::ScheduleOutput::Result);
+            assert_eq!(retry.context, summon_core::ScheduleContext::Resume);
+            assert_eq!(disposition.scheduled_retire.len(), 1);
+            assert_eq!(disposition.scheduled_retire[0].fire_id, "evt-started");
+        }
+    }
+
+    #[test]
     fn unstarted_scheduled_is_auto_reinjected_even_after_crash() {
         for was_crash in [false, true] {
             let d = classify_inbox_recovery(

@@ -2280,7 +2280,9 @@ fn note_self_followup(
     conversation_tag: &str,
     task: &ChatTask,
 ) -> anyhow::Result<()> {
-    if task.reattach {
+    if task.reattach
+        || (task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id))
+    {
         Ok(())
     } else if task.kind.is_scheduled() {
         crate::runtime::self_followup::note_scheduled_turn(agent_dir, conversation_tag)
@@ -4264,7 +4266,11 @@ pub(super) fn notify_scheduled_interrupted(
     if !task.kind.is_scheduled() || result != TurnResult::Interrupted {
         return;
     }
-    let notice = summon_core::interrupted_fire_notice(&task.message_id);
+    let notice = if super::subscriptions::is_event(&task.message_id) {
+        summon_i18n::format!("events.interrupted", task.message_id)
+    } else {
+        summon_core::interrupted_fire_notice(&task.message_id)
+    };
     let delivered = match frontend.send_message(chat, &notice) {
         Ok(()) => true,
         Err(error) => {
@@ -19329,6 +19335,59 @@ mod tests {
             ),
             SettledCardRefresh::LeaveAsIs
         );
+    }
+
+    #[test]
+    fn subscription_turns_leave_timer_budget_and_label_intact() {
+        use crate::runtime::self_followup::{unanswered, MAX_UNANSWERED_FOLLOWUPS};
+        let dir = tempfile::tempdir().unwrap();
+        let tag = "g_event";
+        for (id, count) in [
+            ("evt-1", 0),
+            ("evt-2", 0),
+            ("sched-SCH-1-0", 1),
+            ("evt-3", 1),
+            ("sched-SCH-2-0", 2),
+            ("sched-SCH-3-0", 3),
+        ] {
+            let task = scheduled_chat_task(
+                id.into(),
+                "work",
+                true,
+                summon_core::config::builtin_messaging(),
+                summon_core::ScheduleOutput::Result,
+                summon_core::ScheduleContext::Resume,
+                true,
+            );
+            note_self_followup(dir.path(), tag, &task).unwrap();
+            assert_eq!(unanswered(dir.path(), tag), count);
+            if id.starts_with("evt-") {
+                assert!(!task.text.contains("定时器"));
+                assert!(
+                    task.text.contains("summon react") && task.text.contains("summon send-image")
+                );
+                assert_eq!(task.who, "事件订阅");
+                let fe = SpyFrontend {
+                    sent: std::cell::RefCell::new(Vec::new()),
+                    fail_send: false,
+                };
+                let outbox =
+                    crate::runtime::outbox_store::OutboxStore::new(dir.path().join("outbox"));
+                notify_scheduled_interrupted(
+                    &fe,
+                    &spy_chat(&dir),
+                    "tester",
+                    &outbox,
+                    &task,
+                    TurnResult::Interrupted,
+                );
+                assert_eq!(
+                    *fe.sent.borrow(),
+                    vec![format!("事件订阅 {id} 的处理被打断，结果未送达。")]
+                );
+            }
+        }
+        assert_eq!(unanswered(dir.path(), tag), MAX_UNANSWERED_FOLLOWUPS);
     }
 
     /// 自续计数:定时轮加一,真人消息清零;别的 bot 的消息不清零(否则两个 bot 互相回话就永远
