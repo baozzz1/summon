@@ -88,13 +88,17 @@ pub fn codex_model_supports_fast(catalog_json: &str, model: &str) -> Option<bool
     )
 }
 
-/// codex 的独立 effort 合法集。取 CLI 侧 catalog 的**并集**(校 CLI 级,不追 per-model 漂移,
-/// 见设计 §3.2):`~/.codex/models_cache.json`(client 0.146.0)里 gpt-5.6-sol/terra 公布到 `ultra`、
-/// luna 到 `max`、gpt-5.5 及更早到 `xhigh`;CLI 另仍接受旧模型的 none/minimal。
-/// 并集意味着「合法 ≠ 当前 model 一定支持」——per-model 不支持的档位由 codex 自己拒,这是刻意的
-/// 取舍:summon 不复制会漂移的 per-model catalog。
+/// 保留 Codex 各模型支持的档位并集，具体模型是否支持由 Codex 校验。
 pub const EFFORTS: &[&str] = &[
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
 ];
 
 /// codex:model→`-m <id>`;effort 无独立 flag,走 `-c model_reasoning_effort=<v>`(config 覆盖,
@@ -316,6 +320,10 @@ mod tests {
         assert!(resolve_launch(Some("gpt-5.6-sol"), Some("max")).is_ok());
         // ultra:sol/terra 的 catalog 公布了它,合法集必须收(否则面板/`/effort ultra` 被误拒)。
         assert!(resolve_launch(Some("gpt-5.6-sol"), Some("ultra")).is_ok());
+        assert_eq!(
+            resolve_launch(None, Some("persistent")).unwrap().args,
+            ["-c", "model_reasoning_effort=persistent"]
+        );
         assert!(resolve_launch(Some("gpt-5.6-sol"), Some("warp")).is_err());
     }
 

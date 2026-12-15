@@ -478,10 +478,17 @@ pub(crate) fn record_gone_owner(
     write_all_checked(&records)
 }
 
-fn upsert_gone_owner(
-    records: &mut Vec<RpcProc>,
+/// 外部接管先做只读预检，避免中断源后才发现登记损坏或有别的 writer。
+pub(crate) fn preflight_gone_owner(agent: &str, session: &str, sid: &str) -> anyhow::Result<()> {
+    let _guard = WRITE_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!(summon_i18n::format!("radac5174ac")))?;
+    ensure_no_live_owner(&read_all_for_update()?, agent, session, sid)
+}
+
+fn ensure_no_live_owner(
+    records: &[RpcProc],
     agent: &str,
-    tag: &str,
     session: &str,
     sid: &str,
 ) -> anyhow::Result<()> {
@@ -493,6 +500,17 @@ fn upsert_gone_owner(
         }),
         summon_i18n::format!("r5ca784fc8f")
     );
+    Ok(())
+}
+
+fn upsert_gone_owner(
+    records: &mut Vec<RpcProc>,
+    agent: &str,
+    tag: &str,
+    session: &str,
+    sid: &str,
+) -> anyhow::Result<()> {
+    ensure_no_live_owner(records, agent, session, sid)?;
     records.retain(|record| {
         !(record.gone
             && record.agent == agent

@@ -32,6 +32,8 @@ pub(crate) struct RecallSourceObservation {
     pub id: String,
     pub sid: String,
     pub process: ProcessFingerprint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) codex: Option<super::recall_codex::Source>,
     pub created_at_ms: u64,
 }
 
@@ -42,6 +44,7 @@ impl RecallSourceObservation {
             id: uuid::Uuid::new_v4().to_string(),
             sid: sid.to_string(),
             process,
+            codex: None,
             created_at_ms,
         }
     }
@@ -473,7 +476,10 @@ pub(crate) fn terminate_active_source(
     };
     use anyhow::Context as _;
 
-    anyhow::ensure!(observation.sid == sid, summon_i18n::format!("r6c6e906632"));
+    anyhow::ensure!(
+        observation.codex.is_none() && observation.sid == sid,
+        summon_i18n::format!("r6c6e906632")
+    );
     let expected = &observation.process;
     let outcome = match probe_exact_process(expected)? {
         ExactProcessStatus::Gone => KillOutcome::AlreadyGone,
@@ -589,7 +595,7 @@ fn remote_controlled_for(agent: &summon_core::registry::Agent) -> RemoteControll
 }
 
 /// `/bridge` 的 provider 单一分派点：每个 agent 只看到自己 CLI 能消费的原生会话。
-/// Claude 保留原有 transcript takeover；Cursor/Codex 走无头历史绑定。
+/// 只有可复验的活跃来源才生成接管按钮。
 pub(crate) struct RecallCardRequest<'a> {
     pub(crate) page: usize,
     pub(crate) page_size: usize,
@@ -660,20 +666,36 @@ pub(crate) fn recall_card_for_agent(
     }
     // 外部 Cursor CLI 与 ACP 的 SID 命名空间不互通。目标 agent 走 `cursor-acp` 时只列
     // summon-owned ACP 会话，绝不把 `~/.cursor/chats` 的 exec SID 交给 session/load。
-    let mut candidates = if agent.resume_cli_kind() == agent.cli_kind() {
-        match crate::bridge::recall_headless::discover(provider) {
-            Ok(candidates) => candidates
-                .into_iter()
-                .map(|entry| entry.candidate)
-                .collect(),
+    let mut codex_paths = std::collections::HashMap::new();
+    let mut codex_home = None;
+    let mut candidates = Vec::new();
+    if agent.resume_cli_kind() == agent.cli_kind() {
+        match super::recall_headless::discover(agent, provider) {
+            Ok(discovery) => {
+                for mut entry in discovery.entries {
+                    if let Some(runtime) = &discovery.codex {
+                        if entry.candidate.is_active()
+                            && origin.is_some_and(|(_, ty)| matches!(ty, "group" | "topic_group"))
+                        {
+                            entry.candidate.source_observation_id = super::recall_codex::observe(
+                                &entry,
+                                store,
+                                card_issued_at_ms,
+                                runtime,
+                            )
+                            .ok();
+                        }
+                        codex_paths.insert(entry.candidate.sid.clone(), entry.source_path);
+                    }
+                    candidates.push(entry.candidate);
+                }
+                codex_home = discovery.codex.map(|runtime| runtime.home);
+            }
             Err(error) => {
                 crate::observe::log::log(&summon_i18n::format!("r6b182add48", provider.label()));
-                Vec::new()
             }
         }
-    } else {
-        Vec::new()
-    };
+    }
     if let Some((target_chat_id, target_chat_type)) = origin {
         if matches!(target_chat_type, "group" | "topic_group") {
             let pool = crate::capture::rpc_pool::shared(inflight);
@@ -685,7 +707,10 @@ pub(crate) fn recall_card_for_agent(
             }
         }
     }
-    let result = paginate_candidates(candidates, page, page_size);
+    let mut result = paginate_candidates(candidates, page, page_size);
+    if let Some(home) = codex_home {
+        super::recall_headless::fill_codex_titles(&home, &codex_paths, &mut result.items);
+    }
     let card = summon_core::feishu::card_recall(
         provider,
         &result.items,

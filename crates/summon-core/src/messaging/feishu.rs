@@ -6134,9 +6134,19 @@ pub fn card_recall_with_remote(
                 }
                 buttons
             }
+            (_, crate::recall::RecallProvider::Codex, true)
+                if item.source_observation_id.is_some()
+                    && origin.is_some_and(|o| matches!(o.chat_type, "group" | "topic_group")) =>
+            {
+                vec![cb_btn_confirm(
+                    summon_i18n::text!("rea878d5d09"),
+                    "danger",
+                    resume_value,
+                    summon_i18n::text!("r39de80a91d"),
+                )]
+            }
             (_, _, true) => {
-                // Cursor/Codex 没有与 Claude 等价的 source ACK 证明。活跃 writer 只展示，
-                // 不下发 callback capability；用户退出源后刷新即可按历史会话恢复。
+                // 无法证明来源身份的活跃会话不下发接管按钮。
                 vec![cb_btn_disabled(
                     summon_i18n::text!("rfa48e89389"),
                     "default",
@@ -9735,6 +9745,53 @@ mod tests {
             .iter()
             .filter(|callback| callback["action"] == "recall_page")
             .all(|callback| callback["cli"] == "claude"));
+    }
+
+    #[test]
+    fn codex_recall_requires_both_group_and_observation_to_offer_takeover() {
+        use crate::recall::{RecallProvider, SessionCandidate};
+        let group = CardRecallOrigin {
+            chat_id: "group-a",
+            chat_type: "group",
+        };
+        let mut item = SessionCandidate {
+            provider: RecallProvider::Codex,
+            ownership: crate::recall::RecallOwnership::External,
+            sid: "codex-active".into(),
+            cwd: "/fixture".into(),
+            name: "任务".into(),
+            prompt_preview: String::new(),
+            last_active_ms: 3,
+            live_pid: Some(12345),
+            live_status: None,
+            source_observation_id: Some("snapshot".into()),
+            background_tasks: vec![],
+        };
+        let render = |item: &SessionCandidate, origin| {
+            card_recall(
+                RecallProvider::Codex,
+                std::slice::from_ref(item),
+                1,
+                1,
+                1,
+                10,
+                origin,
+            )
+        };
+        let card = render(&item, Some(group));
+        let value = serde_json::from_str(&card).unwrap();
+        let mut cbs = Vec::new();
+        collect_callback_values(&value, &mut cbs);
+        cbs.retain(|value| value["action"] == "recall_resume");
+        assert_eq!(cbs.len(), 1);
+        assert_eq!(cbs[0]["source_observation"], "snapshot");
+        assert!(!cbs[0].to_string().contains("/fixture"));
+        assert!(!card.contains("12345"));
+        assert!(card.contains(r#""confirm""#));
+        assert!(card.contains(summon_i18n::text!("r39de80a91d")));
+        assert!(!render(&item, None).contains("recall_resume"));
+        item.source_observation_id = None;
+        assert!(!render(&item, Some(group)).contains("recall_resume"));
     }
 
     #[test]
@@ -13737,8 +13794,9 @@ mod tests {
                 _ => 0,
             }
         }
-        let efforts = ["low", "medium", "high", "xhigh", "max", "ultra"].map(str::to_string);
-        for count in [9, 12, 32] {
+        let messaging = crate::config::builtin_messaging();
+        let efforts = crate::config::model_effort::options_for(&messaging, "codex").efforts;
+        for count in [0, 9, 12, 32] {
             let models: Vec<_> = (0..count).map(|i| format!("model-{i}")).collect();
             let controls = SessionPanelControls {
                 codex_speed: Some(CodexSpeedControl {
@@ -13786,6 +13844,20 @@ mod tests {
             );
             let mut callbacks = Vec::new();
             collect_callback_values(&value, &mut callbacks);
+            let offers_persistent = |action: &str| {
+                callbacks
+                    .iter()
+                    .any(|v| v["action"] == action && v["effort"] == "persistent")
+            };
+            assert!(
+                offers_persistent("effort"),
+                "{count} models: missing persistent"
+            );
+            // 模型列表为空时仍有足够空间显示「设为默认」。
+            if count == 0 {
+                assert!(offers_persistent("effort_default"));
+                continue;
+            }
             for action in [
                 "model",
                 "effort",
