@@ -187,6 +187,7 @@ mod fd_limit;
 mod fork;
 mod fork_entry;
 pub(crate) mod group_target;
+mod group_workdir;
 mod headless_activity;
 mod headless_completion;
 mod mentionless;
@@ -325,6 +326,7 @@ pub(crate) enum DispatchMsg {
     /// 本机 CLI 刚改了这个 agent 的 agent.yaml:唤醒 dispatcher,循环顶部的 mtime 检查当场把改动
     /// 推给在线 chat 线程。不唤醒就要等下一个事件或空闲扫描节拍(`idle_scan_secs`)。
     AgentYamlWritten,
+    GroupWorkdir(Box<group_workdir::Change>),
     Inbound(Inbound),
     MentionlessChecked(mentionless::Checked),
     MentionlessSetupChecked(mentionless_setup::Checked),
@@ -550,6 +552,7 @@ impl DispatchMsg {
             Self::ClaudePermissionCard { .. } => "ClaudePermissionCard",
             Self::ClaudePermissionVoid { .. } => "ClaudePermissionVoid",
             Self::ClaudeCompacted { .. } => "ClaudeCompacted",
+            Self::GroupWorkdir(_) => "GroupWorkdir",
             Self::ScheduledFire { .. } => "ScheduledFire",
             Self::ScheduledAdmitted { .. } => "ScheduledAdmitted",
             Self::SentinelFire { .. } => "SentinelFire",
@@ -740,6 +743,8 @@ impl ModelConfirm {
 }
 
 pub(crate) enum ThreadMsg {
+    /// 群目录已落盘，轮间尝试切换现有终端，批量回执由发起方汇总。
+    GroupWorkdir(String),
     Task(Box<ChatTask>), // Box:ChatTask 带 Messaging 快照较大,避免撑大枚举
     /// 生命周期动作。`card_message_id` = 触发该动作的会话面板卡片(收尾后 PATCH 成「已退出」
     /// 终态:保留面板原貌、控件置灰 + footer);非卡片触发(配置变更快重置)为 None。

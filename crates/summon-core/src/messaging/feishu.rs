@@ -4139,6 +4139,20 @@ pub fn card_workdir_picker(
     items: &[WorkDirPickItem<'_>],
 ) -> String {
     use serde_json::json;
+    let group = matches!(target_chat_type, "group" | "topic_group");
+    let all_button = |label: &str, path: &str| {
+        cb_btn_confirm(
+            label,
+            "default",
+            json!({
+                "action": "set_workdir_to", "all_bots": true,
+                "target_chat_id": target_chat_id, "target_chat_type": target_chat_type,
+                "path": path,
+            }),
+            &format!("{}\n{path}", summon_i18n::text!("group_cd.confirm")),
+        )
+    };
+    let selected = current_dir;
     let current_dir = current_dir
         .map(escape_lark_md)
         .map(|path| path.replace('`', "\\`"))
@@ -4149,6 +4163,12 @@ pub fn card_workdir_picker(
             "rd1f471e666"
         )
     })];
+    if let Some(path) = selected.filter(|p| group && !p.is_empty()) {
+        elements.push(button_row(vec![all_button(
+            summon_i18n::text!("group_cd.current"),
+            path,
+        )]));
+    }
     let shown = items.len().min(WORKDIR_PICK_CAP);
     for row in items[..shown].chunks(WORKDIR_PICK_BTNS_PER_ROW) {
         for it in row {
@@ -4158,7 +4178,7 @@ pub fn card_workdir_picker(
                 "content": summon_i18n::format!("r1cd9c7c93d")
             }));
         }
-        let btns: Vec<serde_json::Value> = row
+        let mut btns: Vec<serde_json::Value> = row
             .iter()
             .map(|it| {
                 // 按钮文案 = 路径 · 来源提示(两者都是本地/内置文本,飞书 plain_text 不解析标签)。
@@ -4174,6 +4194,12 @@ pub fn card_workdir_picker(
                 )
             })
             .collect();
+        if group {
+            btns.extend(
+                row.iter()
+                    .map(|it| all_button(summon_i18n::text!("group_cd.button"), it.path)),
+            );
+        }
         elements.push(button_row(btns));
     }
     if items.len() > shown {
@@ -13879,8 +13905,25 @@ mod tests {
         collect_callback_values(&v, &mut cbs);
         let picks: Vec<&serde_json::Value> = cbs
             .iter()
-            .filter(|x| x["action"] == "set_workdir_to")
+            .filter(|x| x["action"] == "set_workdir_to" && x["all_bots"].is_null())
             .collect();
+        let batch = cbs
+            .iter()
+            .filter(|x| x["all_bots"] == true)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            batch
+                .iter()
+                .map(|v| v["path"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["~/current/worktree", "~/peer/worktree", "~/projects"]
+        );
+        assert!(batch.iter().all(|x| x["target_chat_id"] == "oc_group"
+            && x["target_chat_type"] == "group"
+            && x["action"] == "set_workdir_to"));
+        assert_eq!(c.matches("\"confirm\"").count(), 3);
+        let private = card_workdir_picker("oc_dm", "p2p", Some("~/current"), &items);
+        assert!(!private.contains("all_bots"));
         assert_eq!(picks.len(), 2);
         assert!(
             picks
@@ -13942,9 +13985,13 @@ mod tests {
         collect_callback_values(&v, &mut cbs);
         let picks = cbs
             .iter()
-            .filter(|x| x["action"] == "set_workdir_to")
+            .filter(|x| x["action"] == "set_workdir_to" && x["all_bots"].is_null())
             .count();
         assert!(picks <= 10, "候选按钮数必须收口,实际 {picks}");
+        assert_eq!(
+            cbs.iter().filter(|x| x["all_bots"] == true).count(),
+            picks + 1
+        );
         assert!(c.contains("未列出"), "超出上限应提示可 /cd 手打");
     }
 

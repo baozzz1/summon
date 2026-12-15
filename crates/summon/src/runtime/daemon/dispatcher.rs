@@ -2971,6 +2971,16 @@ pub(super) fn agent_dispatcher_with_stores(
                 log(&summon_i18n::format!("r928fae447c", agent.name));
                 break;
             }
+            Ok(DispatchMsg::GroupWorkdir(change)) => {
+                change.apply(
+                    &agent,
+                    &epoch_identity,
+                    &chats,
+                    &bridge_store,
+                    &inbox_wal,
+                    dispatch_identity_blocked,
+                );
+            }
             Ok(DispatchMsg::Inbound(msg)) if dispatch_identity_blocked => {
                 inbound_gate.record(&msg.message_id, &msg.chat_id, msg.create_time_ms);
                 let _ = send_markdown_archived(
@@ -4375,6 +4385,33 @@ pub(super) fn agent_dispatcher_with_stores(
                         );
                         continue;
                     }
+                    if let Some(path) = group_workdir::all_path(&arg) {
+                        let dir = if path.is_empty() {
+                            effective_work_dir(&agent, &tmux_name, Some(&chat_id))
+                                .unwrap_or_default()
+                        } else {
+                            path.to_string()
+                        };
+                        if !sender_is_bot {
+                            group_workdir::start(
+                                &core,
+                                &agent,
+                                &fc,
+                                &epoch_identity,
+                                group_workdir::Request {
+                                    chat: chat_id.clone(),
+                                    kind: chat_type.clone(),
+                                    user: msg.sender.clone(),
+                                    union: op_union,
+                                    path: dir,
+                                    reply: group_workdir::Reply::Group(
+                                        command_anchor(&msg).map(str::to_owned),
+                                    ),
+                                },
+                            );
+                        }
+                        continue;
+                    }
                     if arg.is_empty() {
                         let _ = send_markdown_archived_anchored(
                             &fc,
@@ -5319,9 +5356,14 @@ pub(super) fn agent_dispatcher_with_stores(
                     // 群面板「私信候选目录」→ 主动私聊操作者选择器卡(路径不进群)。operate 档已集中鉴权。
                     CardAction::PickWorkdir => handle_card_pick_workdir(&chats, &agent, &fc, &card),
                     // 私信候选按钮 → 写目标 chat 的 .cwd。集中闸豁免,handler 按目标 chat 判,是唯一一道 operate 闸。
-                    CardAction::SetWorkdirTo => {
-                        handle_card_set_workdir_to(&chats, &agent, &fc, &card)
-                    }
+                    CardAction::SetWorkdirTo => handle_card_set_workdir_to(
+                        &chats,
+                        &agent,
+                        &fc,
+                        &card,
+                        &core,
+                        &epoch_identity,
+                    ),
                     // 面板 / 回执 / 降级菜单卡上的「>_ 打开终端」:operate 档已集中鉴权(按卡所在 chat)。
                     CardAction::TerminalOpen => {
                         super::terminal::handle_card_terminal_open(&chats, &agent, &fc, &card)

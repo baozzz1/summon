@@ -1062,9 +1062,9 @@ pub(super) fn sidecar_session_key(
         .unwrap_or_else(|| chat_session_name(agent, chat_type, chat_id))
 }
 
-/// A5:「设置本会话工作目录」的唯一实现——`/cd` 命令与面板 set_workdir 两个入口共用。
+/// 单个 Bot 设置本会话工作目录——`/cd` 命令与面板 set_workdir 两个入口共用。
 /// expand_tilde → is_dir 校验(失败发回执返回 None)→ write_chat_cwd + update .session cwd。
-/// 返回 Some(折叠展示路径)表示成功,调用方据此注入 /cd 并给用户回执。
+/// 返回 Some 表示路径通过校验，写入失败只记日志。批量操作另用 checked 写入并读回。
 pub(super) fn apply_chat_workdir(
     agent: &Agent,
     fc: &FeishuClient,

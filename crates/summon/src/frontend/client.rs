@@ -891,6 +891,15 @@ impl FeishuClient {
     /// **判否必须翻到底**:列表分页,只看首页找不到就断言「已退群」会误杀在群多的 Bot;
     /// `has_more` 为真却拿不到下一页游标时同样不能判否——那是分页不收敛,只能报「证不了」。
     pub fn prove_bot_in_chat(&self, chat_id: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.bot_in_chat(chat_id)?,
+            summon_i18n::format!("r3bc82e2cfd")
+        );
+        Ok(())
+    }
+
+    /// 只有完整列表才能判定不在群。查询失败时批量操作需要单独提示。
+    pub(crate) fn bot_in_chat(&self, chat_id: &str) -> anyhow::Result<bool> {
         anyhow::ensure!(!chat_id.is_empty(), summon_i18n::format!("rf419165b2a"));
         anyhow::ensure!(!self.dry_run, summon_i18n::format!("rb6fe4ccdc4"));
         let mut page_token: Option<String> = None;
@@ -914,11 +923,11 @@ impl FeishuClient {
                 .iter()
                 .any(|item| item["chat_id"].as_str() == Some(chat_id))
             {
-                return Ok(());
+                return Ok(true);
             }
             let has_more = response["data"]["has_more"].as_bool().unwrap_or(false);
             if !has_more {
-                anyhow::bail!(summon_i18n::format!("r3bc82e2cfd"));
+                return Ok(false);
             }
             let next = response["data"]["page_token"]
                 .as_str()
@@ -1637,6 +1646,13 @@ impl FeishuClient {
         }
         let v: serde_json::Value = serde_json::from_str(&body)
             .map_err(|e| anyhow::anyhow!(summon_i18n::format!("rfb092f0969")))?;
+        anyhow::ensure!(
+            v["code"] == 0
+                && v["data"]["user"]["union_id"]
+                    .as_str()
+                    .is_none_or(|id| id == union_id),
+            summon_i18n::text!("group_cd.unknown_identity")
+        );
         v["data"]["user"]["open_id"]
             .as_str()
             .filter(|s| !s.is_empty())

@@ -5148,7 +5148,7 @@ pub(super) fn handle_card_pick_workdir(
             )
         })
         .collect();
-    if displays.is_empty() {
+    if displays.is_empty() && current_dir.is_none() {
         // 空集降级:群里只提示手打,不列任何路径。
         let _ = send_markdown_archived(
             fc,
@@ -5230,8 +5230,10 @@ fn set_workdir_to_allowed(
 pub(super) fn handle_card_set_workdir_to(
     chats: &HashMap<String, ChatHandle>,
     agent: &Agent,
-    fc: &FeishuClient,
+    fc: &Arc<FeishuClient>,
     card: &CardActionMsg,
+    core: &Arc<crate::runtime::core::Core>,
+    epoch: &FeishuEpochIdentity,
 ) {
     let dm_id = &card.chat_id; // 私信 p2p(候选卡所在)
     let dm_type = "p2p";
@@ -5287,6 +5289,23 @@ pub(super) fn handle_card_set_workdir_to(
             dm_type,
             dm_id,
             summon_i18n::text!("r9cf64c9319"),
+        );
+        return;
+    }
+    if card.value.get("all_bots") == Some(&serde_json::Value::Bool(true)) {
+        group_workdir::start(
+            core,
+            agent,
+            fc,
+            epoch,
+            group_workdir::Request {
+                chat: target_chat_id,
+                kind: target_chat_type,
+                user: card.operator_open_id.clone(),
+                union: op_union,
+                path,
+                reply: group_workdir::Reply::Private,
+            },
         );
         return;
     }

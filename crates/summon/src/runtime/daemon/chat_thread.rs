@@ -2273,6 +2273,22 @@ fn note_on_final_reply(
     }
 }
 
+fn switch_terminal_dir(sess: &Session, command: &str) -> anyhow::Result<()> {
+    sess.send_line_for_driver(command, InjectGate::IdleOnly)?;
+    if poll_switch_confirm(sess).is_some() {
+        // Claude 首次切换目录时选择信任菜单中的「Yes, move here」。
+        let _ = sess.tmux.send_key("2");
+        std::thread::sleep(sess.driver().startup_grace());
+        let _ = sess.tmux.send_enter();
+    } else {
+        for _ in 0..2 {
+            std::thread::sleep(sess.driver().startup_grace());
+            let _ = sess.tmux.send_enter();
+        }
+    }
+    Ok(())
+}
+
 /// 自续上限的计数:定时轮加一、真人消息清零;别的 bot 的消息不算人类回复;接管轮在上一代已经
 /// 计过一次,不再计。
 fn note_self_followup(
@@ -3462,6 +3478,20 @@ pub(super) fn chat_thread_run(
                     }
                 }
             }
+            ThreadMsg::GroupWorkdir(path) => {
+                // 排队期间单独 /cd 可能已经覆盖本次选择。
+                if read_chat_cwd(&agent, &sess.tmux.session).as_deref() == Some(path.as_str()) {
+                    if CliDriver::from_kind(agent.cli_kind()) == CliDriver::Claude
+                        && !agent.capture_mode().is_headless()
+                        && frozen_epoch.matches_current(&agent)
+                        && sess.tmux.has_session()
+                        && switch_terminal_dir(&sess, &format!("/cd {path}")).is_err()
+                    {
+                        log(summon_i18n::text!("group_cd.reload_failed"));
+                    }
+                    return ChatThreadOutcome::Reload;
+                }
+            }
             ThreadMsg::SwitchApply {
                 slash,
                 receipt,
@@ -3530,40 +3560,23 @@ pub(super) fn chat_thread_run(
                     // /cd 切目录 claude 可能弹「信任目录」确认(首次切到新目录):
                     // 注入后探屏,命中则自动选「Yes, move here」(发 2 + Enter),无需用户手动 attach 确认;
                     // 没弹则补 enter 兜底提交。不用 inject_command 的盲发 2 enter——会选中默认 No。
-                    Some(cmd) if cmd.starts_with("/cd") => {
-                        match sess.send_line_for_driver(cmd, InjectGate::IdleOnly) {
-                            Ok(()) => {
-                                if let Some(_st) = poll_switch_confirm(&sess) {
-                                    // 弹了信任目录确认:自动选 2(Yes, move here)+ Enter 提交。
-                                    let _ = sess.tmux.send_key("2");
-                                    std::thread::sleep(sess.driver().startup_grace());
-                                    let _ = sess.tmux.send_enter();
-                                    receipt
-                                } else {
-                                    // 没弹确认(该目录已信任 / 老版本无此闸):补 graced enter 兜底。
-                                    for _ in 0..2 {
-                                        std::thread::sleep(sess.driver().startup_grace());
-                                        let _ = sess.tmux.send_enter();
-                                    }
-                                    receipt
-                                }
-                            }
-                            Err(e) => {
-                                log(&summon_i18n::format!("rb961d2772b", agent.name));
-                                send_refused_menu_card_to(
-                                    &fc,
-                                    &agent,
-                                    &sess,
-                                    &chat_type,
-                                    &chat_id,
-                                    anchor.as_deref(),
-                                    &e,
-                                );
-                                refused = true;
-                                CommandAck::Note(switch_inject_failure(&e))
-                            }
+                    Some(cmd) if cmd.starts_with("/cd") => match switch_terminal_dir(&sess, cmd) {
+                        Ok(()) => receipt,
+                        Err(e) => {
+                            log(&summon_i18n::format!("rb961d2772b", agent.name));
+                            send_refused_menu_card_to(
+                                &fc,
+                                &agent,
+                                &sess,
+                                &chat_type,
+                                &chat_id,
+                                anchor.as_deref(),
+                                &e,
+                            );
+                            refused = true;
+                            CommandAck::Note(switch_inject_failure(&e))
                         }
-                    }
+                    },
                     // 其余 slash 沿用 inject_command 的稳健提交(2 补发 enter)。等确认的 `/model`
                     // 只提交一次:切到要先同意用额度的模型时 claude 会弹确认框，补发的回车会替人选掉
                     // 默认项;注入前记下转录末尾，注入后从那里读 claude 的回应。
