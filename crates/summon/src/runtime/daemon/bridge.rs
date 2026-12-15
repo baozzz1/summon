@@ -1819,13 +1819,22 @@ fn recall_headless_into_group(
             agent.resume_cli_kind()
         );
     }
-    let found = match crate::bridge::recall_headless::find(provider, sid) {
-        Ok(Some(found)) => found,
-        Ok(None) => return summon_i18n::format!("r46c74247e9", provider.label()),
+    let discovery = match crate::bridge::recall_headless::discover(agent, provider) {
+        Ok(discovery) => discovery,
         Err(error) => return summon_i18n::format!("r5574ed2ffc", provider.label()),
     };
+    let Some(found) = discovery
+        .entries
+        .into_iter()
+        .find(|entry| entry.candidate.sid == sid)
+    else {
+        return summon_i18n::format!("r46c74247e9", provider.label());
+    };
     let cwd = found.candidate.cwd.trim();
-    if !std::path::Path::new(cwd).is_absolute() || !std::path::Path::new(cwd).is_dir() {
+    if summon_core::chat_meta::sanitize_value(&found.candidate.cwd) != found.candidate.cwd
+        || !std::path::Path::new(cwd).is_absolute()
+        || !std::path::Path::new(cwd).is_dir()
+    {
         return summon_i18n::text!("r74e7c1450b").to_string();
     }
     match local_chat_blockers(
@@ -1846,7 +1855,12 @@ fn recall_headless_into_group(
     // 所有目标群检查通过后才能打断源。历史卡不携带 observation，始终只读复验。
     let ready = match source_observation_id {
         Some(id) if provider == summon_core::recall::RecallProvider::Codex => {
-            crate::bridge::recall_codex::take_over(&found, store, id)
+            let Some(runtime) = discovery.codex else {
+                return summon_i18n::text!("rc356b22d77").to_string();
+            };
+            let session = agent.tmux_name_for_chat(chat_type, chat_id, false);
+            crate::capture::rpc_procs::preflight_gone_owner(&agent.name, &session, sid)
+                .and_then(|()| crate::bridge::recall_codex::take_over(&found, store, id, &runtime))
         }
         Some(_) => return summon_i18n::text!("rc356b22d77").to_string(),
         None => crate::bridge::recall_headless::ensure_not_open(&found),
@@ -1911,14 +1925,27 @@ fn persist_headless_recall_binding(
         Some(actor_open_id),
     )
     .context(summon_i18n::text!("re26d298c3e"))?;
-    crate::session::resume_store::write_checked(
-        agent,
-        &canonical,
-        agent.cli_kind(),
-        &found.candidate.sid,
-        Some(cwd),
-        None,
-    )
+    let tag = chat_tag(chat_type, chat_id);
+    if found.candidate.provider == summon_core::recall::RecallProvider::Codex
+        && found.candidate.is_active()
+    {
+        crate::session::resume_store::bind_released_codex(
+            agent,
+            &canonical,
+            &tag,
+            &found.candidate.sid,
+            &summon_core::work_dir::normalize_work_dir(cwd),
+        )
+    } else {
+        crate::session::resume_store::write_checked(
+            agent,
+            &canonical,
+            agent.cli_kind(),
+            &found.candidate.sid,
+            Some(cwd),
+            None,
+        )
+    }
     .context(summon_i18n::text!("rcbf01bc04f"))?;
     // resume 记录是这条路的 durable commit;提交成功 = 新的路由生命周期开始。bridge 不过
     // `handle_task` 的 admission,残留的 `closed` 必须在这里清掉,否则刚恢复的会话会被判成已关闭。
@@ -1928,7 +1955,7 @@ fn persist_headless_recall_binding(
     // `local_chat_occupied` 以"resume 记录已存在"拒掉 —— 原操作再也重试不了。这条路不像
     // recall/takeover 有 durable 状态机兜重试,只能就地降级:状态晚一拍,由目标 chat 的下一条
     // 入站经 admission 自愈(与 RPC handoff 同一取舍)。
-    if let Err(error) = crate::session::lifecycle::mark_open(agent, &chat_tag(chat_type, chat_id)) {
+    if let Err(error) = crate::session::lifecycle::mark_open(agent, &tag) {
         log(&summon_i18n::format!("ra1b176c63f", agent.name));
     }
     Ok(canonical)
@@ -4578,11 +4605,18 @@ mod tests {
             std::fs::read_to_string(home.join("summon-fixture")).unwrap(),
             sid
         );
-        let (agent, _dir) = crate::test_support::agent_dir("codex", "");
+        let (mut agent, _dir) = crate::test_support::agent_dir("codex", "");
+        agent.runtime.as_mut().unwrap().env = Some(HashMap::from([(
+            "CODEX_HOME".to_owned(),
+            home.to_string_lossy().into_owned(),
+        )]));
         let tmp = tempfile::tempdir().unwrap();
         let store = crate::bridge::store::BridgeStore::new(tmp.path().join("bridge"));
-        let found = crate::bridge::recall_headless::find(RecallProvider::Codex, &sid)
+        let found = crate::bridge::recall_headless::discover(&agent, RecallProvider::Codex)
             .unwrap()
+            .entries
+            .into_iter()
+            .find(|e| e.candidate.sid == sid)
             .unwrap();
         assert!(found.candidate.is_active());
         assert!(found.source_path.canonicalize().unwrap().starts_with(&home));
@@ -4658,6 +4692,7 @@ mod tests {
         let reply = call(Some(&id));
         let record = read().unwrap_or_else(|| panic!("{reply}"));
         assert_eq!(record.id, sid);
+        assert!(record.strict_resume);
         assert_eq!(record.cwd.as_deref(), Some(found.candidate.cwd.as_str()));
 
         // 保留原 TUI 的订阅，给它处理恢复通知的时间。绑定成功后也不能重新占用会话。
@@ -4666,6 +4701,89 @@ mod tests {
             .join("thread-writer-locks")
             .join(format!("{sid}.lock"))
             .exists());
+    }
+
+    #[test]
+    fn active_codex_recall_survives_restart_and_retries_the_original_sid() {
+        use crate::capture::{
+            rpc_pool::{RpcChat, RpcPool},
+            rpc_procs,
+        };
+        use crate::session::resume_store;
+        let _guard = crate::test_support::process_test_guard();
+        let (mut agent, tmp) = crate::test_support::agent_dir("codex", "");
+        rpc_procs::set_test_runtime_root(tmp.path().to_path_buf());
+        let script = crate::test_support::write_fake_app_server(
+            tmp.path(),
+            r#"
+    *'thread/resume'*)
+        if [ -f "$DIR/retry" ]; then
+            printf '%s\n' '{"id":'"$id"',"result":{"thread":{"id":"th-external","status":{"type":"idle"},"turns":[]}}}'
+        else
+            printf '%s\n' '{"id":'"$id"',"error":{"code":-32603,"message":"try again"}}'
+        fi ;;
+    *'thread/start'*) printf '%s\n' '{"id":'"$id"',"result":{"thread":{"id":"th-empty","status":{"type":"idle"},"turns":[]}}}' ;;
+"#,
+        );
+        agent.runtime.as_mut().unwrap().cli_cmd = Some(script.to_string_lossy().into_owned());
+        let mut found = headless_candidate(
+            summon_core::recall::RecallProvider::Codex,
+            "th-external",
+            tmp.path(),
+        );
+        found.candidate.live_pid = Some(123);
+        found.candidate.cwd.push_str("/./");
+        let chat_id = "oc_fixture";
+        let session =
+            persist_headless_recall_binding(&agent, &found, chat_id, "group", "ou_fixture")
+                .unwrap();
+        let read = || resume_store::read_record(&agent, &session).unwrap();
+        assert!(read().strict_resume);
+        assert_eq!(rpc_procs::sweep_orphans(true).unwrap(), 0);
+        let tag = chat_tag("group", chat_id);
+        let cwd = read_chat_cwd(&agent, &session).unwrap();
+        assert_eq!(read().cwd.as_ref(), Some(&cwd));
+        let chat = RpcChat {
+            agent: &agent,
+            session: &session,
+            tag: &tag,
+            chat_id,
+            cwd: Some(&cwd),
+            primer: None,
+            model: None,
+            service_tier: None,
+            cursor_mode: None,
+            codex_policy: Default::default(),
+            register_platform_tools: false,
+        };
+        let pool = RpcPool::new(crate::runtime::inflight::InFlight::new());
+        assert!(pool.checkout(&chat).is_err());
+        assert_eq!(read().id, "th-external");
+        assert!(read().strict_resume);
+        std::fs::write(tmp.path().join("retry"), "").unwrap();
+        let client = pool.checkout(&chat).unwrap();
+        assert_eq!(client.session_id(), "th-external");
+        assert!(!read().strict_resume);
+        let requests =
+            std::fs::read_to_string(crate::test_support::fake_rpc_server_log(tmp.path())).unwrap();
+        assert_eq!(requests.matches("thread/resume").count(), 2);
+        assert!(!requests.contains("thread/start"));
+    }
+
+    #[test]
+    fn codex_history_recall_keeps_ordinary_resume() {
+        let (agent, tmp) = crate::test_support::agent_dir("codex", "");
+        let found = headless_candidate(
+            summon_core::recall::RecallProvider::Codex,
+            "th-history",
+            tmp.path(),
+        );
+        let session =
+            persist_headless_recall_binding(&agent, &found, "oc_fixture", "group", "ou_fixture")
+                .unwrap();
+        let record = crate::session::resume_store::read_record(&agent, &session).unwrap();
+        assert_eq!(record.id, "th-history");
+        assert!(!record.strict_resume);
     }
 
     #[test]
@@ -5127,7 +5245,8 @@ mod tests {
         for check in [
             "exit_mark::exists(",
             "external_headless_channel_compatible(",
-            "recall_headless::find(",
+            "recall_headless::discover(",
+            "preflight_gone_owner(",
             "local_chat_blockers(",
             "Some(id) if provider == summon_core::recall::RecallProvider::Codex",
         ] {

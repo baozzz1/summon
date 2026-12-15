@@ -26,36 +26,44 @@ pub(crate) struct HeadlessRecallCandidate {
     pub(crate) source_path: PathBuf,
 }
 
-/// 按 agent 的 CLI 发现其真正能 resume 的会话。未知/Claude 不应调用这里。
-pub(crate) fn discover(provider: RecallProvider) -> Result<Vec<HeadlessRecallCandidate>> {
-    anyhow::ensure!(
-        matches!(provider, RecallProvider::Cursor | RecallProvider::Codex),
-        summon_i18n::format!("r8abd0a04ec", provider.as_str())
-    );
-    let home = dirs::home_dir().context(summon_i18n::text!("rde14ef2c2a"))?;
+pub(crate) struct Discovery {
+    pub entries: Vec<HeadlessRecallCandidate>,
+    pub codex: Option<super::recall_codex::Runtime>,
+}
+
+/// 一次发现共用同一份目标环境，避免给每个活跃会话重复解析 agent 配置。
+pub(crate) fn discover(
+    agent: &summon_core::registry::Agent,
+    provider: RecallProvider,
+) -> Result<Discovery> {
     let processes = discover_terminal_processes();
     let managed = managed_session_ids(provider)?;
     match provider {
-        RecallProvider::Cursor => Ok(scan_cursor_at(
-            &home.join(".cursor/chats"),
-            &home.join(".cursor/projects"),
-            &processes,
-            &managed,
-        )),
-        RecallProvider::Codex => {
-            let codex_home = super::recall_codex::codex_home()?;
-            let mut found = scan_codex_at(&codex_home, &processes, &managed);
-            super::recall_codex::mark_shared_sessions(&codex_home, &mut found);
-            Ok(found)
+        RecallProvider::Cursor => {
+            let home = dirs::home_dir().context(summon_i18n::text!("rde14ef2c2a"))?;
+            Ok(Discovery {
+                entries: scan_cursor_at(
+                    &home.join(".cursor/chats"),
+                    &home.join(".cursor/projects"),
+                    &processes,
+                    &managed,
+                ),
+                codex: None,
+            })
         }
-        RecallProvider::Claude => unreachable!("{}", summon_i18n::format!("r89f7850505")),
+        RecallProvider::Codex => {
+            let runtime = super::recall_codex::Runtime::for_agent(agent)?;
+            let mut entries = scan_codex_at(&runtime.home, &processes, &managed);
+            super::recall_codex::mark_shared_sessions(&runtime.home, &mut entries);
+            Ok(Discovery {
+                entries,
+                codex: Some(runtime),
+            })
+        }
+        RecallProvider::Claude => {
+            anyhow::bail!(summon_i18n::format!("r8abd0a04ec", provider.as_str()))
+        }
     }
-}
-
-pub(crate) fn find(provider: RecallProvider, sid: &str) -> Result<Option<HeadlessRecallCandidate>> {
-    Ok(discover(provider)?
-        .into_iter()
-        .find(|entry| entry.candidate.sid == sid))
 }
 
 /// 点击时对 selected source path 做独立 lsof 复验。卡片上的 `live_pid=None` 只是展示快照，
@@ -1055,7 +1063,10 @@ mod tests {
     fn discovers_real_headless_sessions_without_cross_provider_candidates() {
         for provider in [RecallProvider::Cursor, RecallProvider::Codex] {
             let started = std::time::Instant::now();
-            let found = discover(provider).expect("本机发现不应失败");
+            let (agent, _dir) = crate::test_support::agent_dir(provider.as_str(), "");
+            let found = discover(&agent, provider)
+                .expect("本机发现不应失败")
+                .entries;
             let discovery_elapsed = started.elapsed();
             assert!(
                 !found.is_empty(),

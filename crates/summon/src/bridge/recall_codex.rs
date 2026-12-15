@@ -8,6 +8,8 @@ use crate::observe::external_sessions::{
 };
 use anyhow::{ensure, Context as _, Result};
 use serde::{Deserialize, Serialize};
+use std::io::{Read as _, Seek as _};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use summon_core::bridge::ProcessFingerprint;
 use summon_core::recall::{RecallOwnership, RecallProvider};
+use summon_core::registry::{Agent, CaptureMode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Source {
@@ -27,39 +30,87 @@ pub(super) struct Source {
     untracked_len: Option<u64>,
     /// 记录实际端点，不能在点击时自动切到新 daemon，也不允许退回到给共享进程发信号。
     socket: Option<PathBuf>,
+    // 旧卡缺少程序身份，点击时要求刷新。
+    #[serde(default)]
+    program: PathBuf,
 }
 
-pub(super) fn codex_home() -> Result<PathBuf> {
-    std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|p| p.join(".codex")))
-        .context(summon_i18n::text!("rde14ef2c2a"))
+pub(crate) struct Runtime {
+    pub(super) home: PathBuf,
+    program: Option<PathBuf>,
+    env: Vec<(String, String)>,
 }
 
-fn shared_server(home: &Path) -> Option<(u32, PathBuf)> {
-    use nix::sys::socket::{getsockopt, sockopt};
-    let path = home
-        .join("app-server-control/app-server-control.sock")
-        .canonicalize()
-        .ok()?;
-    let stream = UnixStream::connect(&path).ok()?;
+impl Runtime {
+    pub(super) fn for_agent(agent: &Agent) -> Result<Self> {
+        // 与 RPC 的 env_clear + ChildEnvBuilder 一致，不能继承 daemon 自己的 CODEX_HOME。
+        let env = crate::runtime::daemon::ChildEnvBuilder::new()
+            .with_essential_system_env()
+            .with_agent_extra_env(agent)
+            .build();
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let home = get("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| get("HOME").map(|dir| Path::new(dir).join(".codex")))
+            .context(stale())?;
+        // 相对路径会随 RPC 的工作目录变化，不能按 daemon 的 cwd 猜测。
+        ensure!(home.is_absolute(), stale());
+        let home = home.canonicalize()?;
+        // 遇到相对 PATH 项后，后续命中可能被源 cwd 下的同名文件抢先匹配。
+        let search = std::env::join_paths(
+            std::env::split_paths(get("PATH").unwrap_or_default())
+                .take_while(|dir| dir.is_absolute()),
+        )?;
+        let program = summon_core::tools::find_executable(Path::new(&agent.cli_cmd()), &search)
+            .filter(|p| p.is_absolute() && agent.capture_mode() == CaptureMode::Rpc);
+        Ok(Self { home, program, env })
+    }
+}
+
+fn shared_server(home: &Path) -> Result<Option<(u32, PathBuf)>> {
+    use nix::sys::socket::{
+        connect, getsockopt, socket, sockopt, AddressFamily, SockFlag, SockType, UnixAddr,
+    };
+    let path = home.join("app-server-control/app-server-control.sock");
+    // 只有明确没有共享端点时才允许按独立终端判断。队列满、拒连和身份不明都拒绝接管。
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        other => {
+            other?;
+        }
+    }
+    let path = path.canonicalize()?;
+    #[cfg(target_os = "linux")]
+    let flags = SockFlag::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = SockFlag::empty();
+    let fd = socket(AddressFamily::Unix, SockType::Stream, flags, None)?;
+    #[cfg(not(target_os = "linux"))]
+    nix::fcntl::fcntl(
+        &fd,
+        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC),
+    )?;
+    let stream = UnixStream::from(fd);
+    stream.set_nonblocking(true)?;
+    connect(stream.as_raw_fd(), &UnixAddr::new(&path)?)?;
     #[cfg(target_os = "macos")]
     let (pid, uid) = (
-        getsockopt(&stream, sockopt::LocalPeerPid).ok()?,
-        nix::unistd::getpeereid(&stream).ok()?.0.as_raw(),
+        getsockopt(&stream, sockopt::LocalPeerPid)?,
+        nix::unistd::getpeereid(&stream)?.0.as_raw(),
     );
     #[cfg(target_os = "linux")]
     let (pid, uid) = {
-        let cred = getsockopt(&stream, sockopt::PeerCredentials).ok()?;
+        let cred = getsockopt(&stream, sockopt::PeerCredentials)?;
         (cred.pid(), cred.uid())
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let (pid, uid) = (0, 0);
-    (pid > 1 && uid == nix::unistd::getuid().as_raw()).then_some((pid as u32, path))
+    ensure!(pid > 1 && uid == nix::unistd::getuid().as_raw(), stale());
+    Ok(Some((pid as u32, path)))
 }
 
 pub(super) fn mark_shared_sessions(home: &Path, entries: &mut [HeadlessRecallCandidate]) {
-    let Some((pid, _)) = shared_server(home) else {
+    let Ok(Some((pid, _))) = shared_server(home) else {
         return;
     };
     let files = lsof_names(&[pid], false);
@@ -80,13 +131,8 @@ fn same_file(source: &Source, path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.dev() == source.device && m.ino() == source.inode)
 }
 
-fn standalone(process: &ProcessFingerprint, path: &Path) -> bool {
-    let program = summon_core::tools::resolve(summon_core::tools::Tool::Codex);
-    let executable = summon_core::tools::find_executable(
-        &program,
-        &std::env::var_os("PATH").unwrap_or_default(),
-    )
-    .and_then(|path| path.canonicalize().ok());
+fn standalone(process: &ProcessFingerprint, path: &Path, program: &Path) -> bool {
+    let executable = program.canonicalize().ok();
     if executable.as_deref() != Some(Path::new(&process.executable)) {
         return false;
     }
@@ -97,7 +143,12 @@ fn standalone(process: &ProcessFingerprint, path: &Path) -> bool {
     })
 }
 
-fn snapshot(entry: &HeadlessRecallCandidate, home: &Path) -> Result<(ProcessFingerprint, Source)> {
+fn snapshot(
+    entry: &HeadlessRecallCandidate,
+    runtime: &Runtime,
+) -> Result<(ProcessFingerprint, Source)> {
+    let home = &runtime.home;
+    let program = runtime.program.as_ref().context(stale())?;
     let item = &entry.candidate;
     let path = &entry.source_path;
     let pid = item.live_pid.context(stale())?;
@@ -130,9 +181,13 @@ fn snapshot(entry: &HeadlessRecallCandidate, home: &Path) -> Result<(ProcessFing
         stale()
     );
     let socket = shared_server(home)
+        .map_err(|_| anyhow::anyhow!(stale()))?
         .filter(|(owner, _)| *owner == pid)
         .map(|(_, s)| s);
-    ensure!(socket.is_some() || standalone(&process, path), stale());
+    ensure!(
+        socket.is_some() || standalone(&process, path, program),
+        stale()
+    );
     Ok((
         process,
         Source {
@@ -143,6 +198,7 @@ fn snapshot(entry: &HeadlessRecallCandidate, home: &Path) -> Result<(ProcessFing
             untracked_len: parsed.turn_id.is_none().then_some(metadata.len()),
             turn_id: parsed.turn_id,
             socket,
+            program: program.clone(),
         },
     ))
 }
@@ -151,32 +207,101 @@ pub(super) fn observe(
     entry: &HeadlessRecallCandidate,
     store: &BridgeStore,
     now_ms: u64,
+    runtime: &Runtime,
 ) -> Result<String> {
-    let (process, source) = snapshot(entry, &codex_home()?)?;
+    let (process, source) = snapshot(entry, runtime)?;
     let mut observation = RecallSourceObservation::new(&entry.candidate.sid, process, now_ms);
     observation.codex = Some(source);
     store.persist_recall_source_observation(&observation)?;
     Ok(observation.id)
 }
 
-fn verify(
-    entry: &HeadlessRecallCandidate,
+/// 卡片发现时的 FD 上限只能用于筛选。向整个进程发信号前，单独检查其全部 FD。
+fn ensure_exclusive(pid: u32, path: &Path) -> Result<()> {
+    let mut output = tempfile::tempfile()?;
+    let errors = tempfile::tempfile()?;
+    let mut command = Command::new("lsof");
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-F0pftn"])
+        .stdout(output.try_clone()?)
+        .stderr(errors.try_clone()?);
+    run_checked(&mut command, Duration::from_secs(3))?;
+    ensure!(
+        errors.metadata()?.len() == 0 && output.metadata()?.len() <= 8 * 1024 * 1024,
+        stale()
+    );
+    output.rewind()?;
+    let mut bytes = Vec::new();
+    output.read_to_end(&mut bytes)?;
+    ensure!(only_rollout(&bytes, pid, path), stale());
+    Ok(())
+}
+
+fn only_rollout(output: &[u8], pid: u32, path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Some(files) = output.strip_prefix(format!("p{pid}\0\n").as_bytes()) else {
+        return false;
+    };
+    // -F0 的字段以 NUL 结尾。截断、类型未知、常规文件无路径时都无法证明独占。
+    let mut found = false;
+    let Some(records) = files.strip_suffix(b"\n") else {
+        return false;
+    };
+    for record in records.split(|b| *b == b'\n') {
+        let Some(record) = record.strip_suffix(b"\0") else {
+            return false;
+        };
+        let mut fields = record.split(|b| *b == 0);
+        if !fields
+            .next()
+            .is_some_and(|fd| fd.starts_with(b"f") && fd.len() > 1)
+        {
+            return false;
+        }
+        let Some(kind) = fields.next().and_then(|f| f.strip_prefix(b"t")) else {
+            return false;
+        };
+        if kind.is_empty() || kind.eq_ignore_ascii_case(b"unknown") || kind == b"UNKN" {
+            return false;
+        }
+        let Some(name) = fields.next().and_then(|f| f.strip_prefix(b"n")) else {
+            if kind == b"REG" {
+                return false;
+            }
+            continue;
+        };
+        let file = Path::new(std::ffi::OsStr::from_bytes(name));
+        if fields.next().is_some() || (kind == b"REG" && !file.is_absolute()) {
+            return false;
+        }
+        if is_rollout(file) {
+            if found || file != path || kind != b"REG" {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
+/// 共享服务和独立终端都必须对照旧卡的进程身份，不能让新持有者用自己的快照自证。
+fn release_verified(
     observation: &RecallSourceObservation,
-    home: &Path,
+    current: &ProcessFingerprint,
+    source: &Source,
+    archive: impl FnOnce(&Path) -> Result<()>,
+    signal: impl FnOnce(&ProcessFingerprint) -> Result<()>,
 ) -> Result<()> {
     ensure!(
-        entry.candidate.sid == observation.sid && observation.codex.is_some(),
+        current == &observation.process && Some(source) == observation.codex.as_ref(),
         stale()
     );
-    let (current, source) = snapshot(entry, home)?;
-    ensure!(
-        current == observation.process
-            && Some(&source) == observation.codex.as_ref()
-            && open_processes(&source.path)? == std::collections::HashSet::from([current.pid])
-            && probe_exact_process(&current)? == ExactProcessStatus::AliveExact,
-        stale()
-    );
-    Ok(())
+    match &source.socket {
+        Some(socket) => archive(socket),
+        None => signal(current),
+    }
 }
 
 fn release_command(program: &Path, op: &str, socket: &Path) -> Result<Command> {
@@ -195,16 +320,20 @@ fn release_command(program: &Path, op: &str, socket: &Path) -> Result<Command> {
     Ok(command)
 }
 
-fn run_cli(command: &mut Command, home: &Path) -> Result<()> {
-    let mut child = command
+fn run_cli(command: &mut Command, runtime: &Runtime, cwd: &str) -> Result<()> {
+    command
         .env_clear()
-        .envs(crate::runtime::daemon::essential_system_env())
-        .env("CODEX_HOME", home)
-        .stdin(Stdio::null())
+        .envs(runtime.env.iter().map(|(k, v)| (k, v)))
+        .env("CODEX_HOME", &runtime.home)
+        .current_dir(cwd)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(8);
+        .stderr(Stdio::null());
+    run_checked(command, Duration::from_secs(8))
+}
+
+fn run_checked(command: &mut Command, timeout: Duration) -> Result<()> {
+    let mut child = command.stdin(Stdio::null()).spawn()?;
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(status.success(), summon_i18n::format!("rac2418eb28"));
@@ -232,6 +361,15 @@ fn release_shared(
         .join(source.path.file_name().context(stale())?);
     ensure!(!archived.try_exists()?, stale());
     let result = run("archive");
+    // 结束本地 CLI 无法撤销服务端已接受的请求。给迟到的移动留出恢复窗口。
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while result.is_err()
+        && same_file(source, &source.path)
+        && !archived.try_exists()?
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let moved = same_file(source, &archived) && !source.path.try_exists()?;
     if moved {
         let _ = run("unarchive");
@@ -243,6 +381,9 @@ fn release_shared(
         same_file(source, &source.path) && !archived.try_exists()?,
         summon_i18n::format!("r021d6a401d")
     );
+    if !moved && result.is_err() {
+        anyhow::bail!(summon_i18n::format!("rc74011cad7"));
+    }
     result?;
     ensure!(moved, summon_i18n::format!("rac2418eb28"));
     Ok(())
@@ -252,26 +393,52 @@ pub(crate) fn take_over(
     entry: &HeadlessRecallCandidate,
     store: &BridgeStore,
     id: &str,
+    runtime: &Runtime,
 ) -> Result<()> {
     let observation = store.load_recall_source_observation(id)?;
-    let home = codex_home()?;
     let source = observation.codex.as_ref().context(stale())?;
     let sid = &observation.sid;
+    let program = runtime.program.as_ref().context(stale())?;
+    ensure!(
+        entry.candidate.sid == *sid
+            && source.program == *program
+            && source.path == entry.source_path,
+        stale()
+    );
     if let Some(socket) = &source.socket {
-        let program = summon_core::tools::resolve(summon_core::tools::Tool::Codex);
         // 旧版 CLI 可能不支持独立恢复。先确认参数可用，再操作源会话。
         run_cli(
-            release_command(&program, "unarchive", socket)?.arg("--help"),
-            &home,
+            release_command(program, "unarchive", socket)?.arg("--help"),
+            runtime,
+            &source.cwd,
         )?;
-        verify(entry, &observation, &home)?;
-        release_shared(source, &home, sid, |op| {
-            run_cli(release_command(&program, op, socket)?.arg(sid), &home)
-        })?;
-    } else {
-        super::handoff::signal_exact_interactive_source(&observation.process, || {
-            verify(entry, &observation, &home)
-        })?;
+    }
+    let (current, fresh) = snapshot(entry, runtime)?;
+    ensure!(
+        open_processes(&fresh.path)? == std::collections::HashSet::from([current.pid])
+            && probe_exact_process(&current)? == ExactProcessStatus::AliveExact,
+        stale()
+    );
+    release_verified(
+        &observation,
+        &current,
+        &fresh,
+        |socket| {
+            release_shared(source, &runtime.home, sid, |op| {
+                run_cli(
+                    release_command(program, op, socket)?.arg(sid),
+                    runtime,
+                    &source.cwd,
+                )
+            })
+        },
+        |process| {
+            super::handoff::signal_exact_interactive_source(process, || {
+                ensure_exclusive(process.pid, &source.path)
+            })
+        },
+    )?;
+    if source.socket.is_none() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while probe_exact_process(&observation.process)? != ExactProcessStatus::Gone {
             ensure!(Instant::now() < deadline, stale());
@@ -324,9 +491,202 @@ mod tests {
                 turn_id: Some("turn".into()),
                 untracked_len: None,
                 socket: Some(home.join("test.sock")),
+                program: home.join("codex"),
             },
             archived,
         )
+    }
+
+    #[test]
+    fn codex_recall_uses_the_agents_expanded_home_and_program() {
+        let (mut agent, root) = crate::test_support::agent_dir("codex", "");
+        let dir = root.path().canonicalize().unwrap();
+        let home = dir.join(".codex");
+        fs::create_dir(&home).unwrap();
+        fs::write(
+            agent.dir.join(".env"),
+            format!("FIXTURE_ROOT={}\n", dir.display()),
+        )
+        .unwrap();
+        let config = agent.runtime.as_mut().unwrap();
+        config.cli_cmd = Some("/bin/sh".into());
+        config.env = Some(std::collections::HashMap::from([(
+            "HOME".into(),
+            "${FIXTURE_ROOT}".into(),
+        )]));
+        let runtime = Runtime::for_agent(&agent).unwrap();
+        assert_eq!(runtime.home, home);
+        assert_eq!(runtime.program.as_deref(), Some(Path::new("/bin/sh")));
+        let env = agent.runtime.as_mut().unwrap().env.as_mut().unwrap();
+        env.insert("CODEX_HOME".into(), "${FIXTURE_ROOT}/other".into());
+        let other = dir.join("other");
+        fs::create_dir(&other).unwrap();
+        let runtime = Runtime::for_agent(&agent).unwrap();
+        assert_eq!(runtime.home, other);
+        let mut probe = Command::new(runtime.program.as_ref().unwrap());
+        probe.args(["-c", r#"test "$CODEX_HOME" = "$HOME/other""#]);
+        run_cli(&mut probe, &runtime, dir.to_str().unwrap()).unwrap();
+        agent
+            .runtime
+            .as_mut()
+            .unwrap()
+            .env
+            .as_mut()
+            .unwrap()
+            .insert("CODEX_HOME".into(), "relative".into());
+        assert!(Runtime::for_agent(&agent).is_err());
+    }
+
+    #[test]
+    fn codex_recall_never_signals_or_archives_a_changed_process() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut source, _) = fixture(root.path());
+        let process = ProcessFingerprint {
+            pid: 123,
+            start_time: "before".into(),
+            executable: "/fixture/codex".into(),
+        };
+        let mut observation = RecallSourceObservation::new("thread", process.clone(), 1);
+        for shared in [true, false] {
+            source.socket = shared.then(|| root.path().join("test.sock"));
+            observation.codex = Some(source.clone());
+            let mut archived = 0;
+            let mut signaled = 0;
+            let mut attempt = |current: &ProcessFingerprint| {
+                release_verified(
+                    &observation,
+                    current,
+                    &source,
+                    |_| {
+                        archived += 1;
+                        Ok(())
+                    },
+                    |_| {
+                        signaled += 1;
+                        Ok(())
+                    },
+                )
+            };
+            let mut changed = process.clone();
+            changed.start_time = "after".into();
+            assert!(attempt(&changed).is_err());
+            attempt(&process).unwrap();
+            assert_eq!((archived, signaled), if shared { (1, 0) } else { (0, 1) });
+        }
+    }
+
+    #[test]
+    fn codex_recall_distinguishes_absent_and_unreachable_control_sockets() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let control = dir.path().join("app-server-control");
+        fs::create_dir(&control).unwrap();
+        assert!(shared_server(dir.path()).unwrap().is_none());
+        let listener =
+            std::os::unix::net::UnixListener::bind(control.join("app-server-control.sock"))
+                .unwrap();
+        assert_eq!(
+            shared_server(dir.path()).unwrap().unwrap().0,
+            std::process::id()
+        );
+        drop(listener);
+        assert!(shared_server(dir.path()).is_err());
+    }
+
+    #[test]
+    fn codex_recall_incomplete_descriptors_cannot_prove_exclusivity() {
+        let path = Path::new("/tmp/rollout-first.jsonl");
+        let first = "p42\0\nf4\0tREG\0n/tmp/rollout-first.jsonl\0\n";
+        assert!(only_rollout(first.as_bytes(), 42, path));
+        for extra in [
+            "f1100\0tREG\0n/tmp/rollout-second.jsonl\0\n",
+            "f1100\0tunknown\0nreadlink: Permission denied\0\n",
+            "f1100\0tREG\0\n",
+            "f1100\0\n",
+            "f1100\0tREG\0n/tmp/partial",
+        ] {
+            assert!(!only_rollout(
+                format!("{first}{extra}").as_bytes(),
+                42,
+                path
+            ));
+        }
+    }
+
+    #[test]
+    fn codex_recall_exclusivity_includes_high_descriptors() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let primary = dir.path().canonicalize().unwrap().join("rollout-one.jsonl");
+        let secondary = primary.with_file_name("rollout-two.jsonl");
+        let mut child = Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import os, resource, sys
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+high = 1100 if hard == resource.RLIM_INFINITY or hard > 1100 else hard - 1
+if soft != resource.RLIM_INFINITY and soft <= high:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (high + 1, hard))
+primary = open(sys.argv[1], 'w')
+print('ready', flush=True)
+input()
+with open(sys.argv[2], 'w') as other:
+    os.dup2(other.fileno(), high)
+print('both', flush=True)
+sys.stdin.read()
+"#,
+            ])
+            .arg(&primary)
+            .arg(secondary)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(reader.next().unwrap().unwrap(), "ready");
+        let first = ensure_exclusive(child.id(), &primary);
+        writeln!(child.stdin.as_mut().unwrap()).unwrap();
+        assert_eq!(reader.next().unwrap().unwrap(), "both");
+        let both = ensure_exclusive(child.id(), &primary);
+        assert!(child.wait().unwrap().success());
+        first.unwrap();
+        assert!(both.is_err());
+    }
+
+    #[test]
+    fn codex_recall_restores_a_late_archive_without_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let (source, archived) = fixture(root.path());
+        let mut ops = Vec::new();
+        std::thread::scope(|scope| {
+            let result = release_shared(&source, root.path(), "thread", |op| {
+                ops.push(op.to_owned());
+                if op == "archive" {
+                    scope.spawn(|| {
+                        std::thread::sleep(Duration::from_millis(100));
+                        fs::rename(&source.path, &archived).unwrap();
+                    });
+                    anyhow::bail!("timeout");
+                }
+                fs::rename(&archived, &source.path)?;
+                Ok(())
+            });
+            assert!(result.is_err());
+        });
+        assert_eq!(ops, ["archive", "unarchive"]);
+        assert!(same_file(&source, &source.path));
+    }
+
+    #[test]
+    fn codex_recall_unknown_archive_reports_the_recovery_command() {
+        let root = tempfile::tempdir().unwrap();
+        let (source, _) = fixture(root.path());
+        let error = release_shared(&source, root.path(), "fixture-id", |op| {
+            assert_eq!(op, "archive");
+            anyhow::bail!("timeout")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("codex unarchive fixture-id"));
     }
 
     #[test]
