@@ -99,9 +99,9 @@ pub(crate) fn restore_previous_checked(
     )
 }
 
-/// fork 提交的暂存文件序号。**每次调用必须拿到唯一的暂存名** —— 见
+/// 新建会话提交的暂存文件序号。**每次调用必须拿到唯一的暂存名** —— 见
 /// [`write_fork_pending_checked`] 里的理由:共用一个名字会让并发者搬走对方的内容。
-static FORK_STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SESSION_STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Bridge 占用探测使用的无副作用视图。Corrupt/Unreadable 都必须 fail-closed，不能像正常 resume
 /// 读取那样把它们折叠成 None 后误判目标群空闲。
@@ -440,6 +440,24 @@ pub(crate) fn clear_strict_checked(
     atomic_write(&path, rendered.as_bytes()).context(summon_i18n::text!("r075aa10b3c"))
 }
 
+/// 显式接管只允许从原 SID 恢复。先登记旧写入者已释放，崩溃重启才能验证这条严格记录。
+pub(crate) fn bind_released_codex(
+    agent: &Agent,
+    session: &str,
+    tag: &str,
+    sid: &str,
+    cwd: &str,
+) -> anyhow::Result<()> {
+    let path = record_path(agent, session);
+    anyhow::ensure!(
+        matches!(inspect_path(&path), ResumePresence::Missing),
+        summon_i18n::format!("r1b843af126")
+    );
+    crate::capture::rpc_procs::record_gone_owner(&agent.name, tag, session, sid)?;
+    let content = summon_core::session_id::format_strict_record("codex", sid, Some(cwd), None);
+    commit_new_record(path, &content)
+}
+
 /// 跨群 fork 的**唯一提交点**:把目标 chat 的 `.session` 写成「带血缘、待 fork」的记录。
 ///
 /// 目标记录必须严格不存在 —— 覆盖等于把别人正在聊的会话销毁掉,那是不可逆的信息丢失。判据放在
@@ -456,7 +474,7 @@ pub(crate) fn write_fork_pending_checked(
     created_at: Option<&str>,
     origin: &summon_core::session_id::ForkOrigin,
 ) -> anyhow::Result<()> {
-    use anyhow::{ensure, Context as _};
+    use anyhow::ensure;
 
     ensure!(
         !new_sid.trim().is_empty(),
@@ -483,6 +501,11 @@ pub(crate) fn write_fork_pending_checked(
     }
     let content =
         summon_core::session_id::format_fork_pending_record(kind, new_sid, cwd, created_at, origin);
+    commit_new_record(path, &content)
+}
+
+fn commit_new_record(path: PathBuf, content: &str) -> anyhow::Result<()> {
+    use anyhow::Context as _;
     // **提交必须是 no-replace,不能用 `atomic_write`。** 上面那次 `inspect_path` 只是「此刻还
     // 空着」,而不同 chat 各跑一个线程、真并行:两个源群同时 fork 到同一个目标群时,两条命令
     // 都能通过检查,后写的那条会覆盖前一条 —— 目标群的 `.session` 指向 B 的历史,而 A 那边
@@ -498,7 +521,7 @@ pub(crate) fn write_fork_pending_checked(
     let staging = path.with_extension(format!(
         "session.fork-staging.{}.{}",
         std::process::id(),
-        FORK_STAGING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        SESSION_STAGING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     atomic_write(&staging, content.as_bytes()).context(summon_i18n::text!("rbe1f705716"))?;
     match rename_no_replace(&staging, &path) {
