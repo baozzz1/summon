@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 )
 
@@ -742,87 +744,167 @@ func TestWSClientIdleKeepAliveAcrossMultipleIntervals(t *testing.T) {
 	}
 }
 
-// 4. 服务端动态调整心跳周期：bootstrap 下发初值(10s) + Pong payload 下发更短周期(1s)，
-// 验证客户端及时按新周期发 Ping 并按新周期触发超时。
+// 4. 服务端动态调整心跳周期：分别验证仅由 bootstrap 下发周期（Pong 无 ClientConfig）
+// 以及 Pong payload 动态缩短 bootstrap 周期时，客户端均按新周期发 Ping 并触发超时。
 func TestWSClientDynamicPingIntervalFromBootstrapAndPong(t *testing.T) {
-	var pingMu sync.Mutex
-	var pingTimes []time.Time
+	t.Run("bootstrap_ping_interval_applied_without_pong_config", func(t *testing.T) {
+		var pingMu sync.Mutex
+		var pingTimes []time.Time
 
-	srv := newMockWSServer(t,
-		func(w http.ResponseWriter, r *http.Request, wsBase string) {
-			_ = json.NewEncoder(w).Encode(&larkws.EndpointResp{
-				Code: larkws.OK,
-				Data: &larkws.Endpoint{
-					Url:          wsBase + "/ws?device_id=dev_dyn&service_id=7",
-					ClientConfig: &larkws.ClientConfig{PingInterval: 10},
-				},
-			})
-		},
-		func(connNum int, conn *websocket.Conn, r *http.Request) {
-			for {
-				mt, msg, err := conn.ReadMessage()
-				if err != nil {
-					return
-				}
-				if mt != websocket.BinaryMessage {
-					continue
-				}
-				var f larkws.Frame
-				if err := f.Unmarshal(msg); err != nil {
-					continue
-				}
-				hs := larkws.Headers(f.Headers)
-				if larkws.FrameType(f.Method) == larkws.FrameTypeControl &&
-					larkws.MessageType(hs.GetString(larkws.HeaderType)) == larkws.MessageTypePing {
-					pingMu.Lock()
-					pingTimes = append(pingTimes, time.Now())
-					n := len(pingTimes)
-					pingMu.Unlock()
-					if n == 1 {
-						// Dynamically shorten PingInterval from 10s down to 1s.
-						pong, _ := makePongFrameBytes(f.Service, &larkws.ClientConfig{PingInterval: 1})
-						_ = conn.WriteMessage(websocket.BinaryMessage, pong)
+		srv := newMockWSServer(t,
+			func(w http.ResponseWriter, r *http.Request, wsBase string) {
+				_ = json.NewEncoder(w).Encode(&larkws.EndpointResp{
+					Code: larkws.OK,
+					Data: &larkws.Endpoint{
+						Url:          wsBase + "/ws?device_id=dev_boot&service_id=7",
+						ClientConfig: &larkws.ClientConfig{PingInterval: 1},
+					},
+				})
+			},
+			func(connNum int, conn *websocket.Conn, r *http.Request) {
+				for {
+					mt, msg, err := conn.ReadMessage()
+					if err != nil {
+						return
 					}
-					// Drop subsequent Pings to trigger timeout under the new 1s interval.
+					if mt != websocket.BinaryMessage {
+						continue
+					}
+					var f larkws.Frame
+					if err := f.Unmarshal(msg); err != nil {
+						continue
+					}
+					hs := larkws.Headers(f.Headers)
+					if larkws.FrameType(f.Method) == larkws.FrameTypeControl &&
+						larkws.MessageType(hs.GetString(larkws.HeaderType)) == larkws.MessageTypePing {
+						pingMu.Lock()
+						pingTimes = append(pingTimes, time.Now())
+						n := len(pingTimes)
+						pingMu.Unlock()
+						if n == 1 {
+							// Pong carries no ClientConfig; interval must come from bootstrap.
+							pong, _ := makePongFrameBytes(f.Service, nil)
+							_ = conn.WriteMessage(websocket.BinaryMessage, pong)
+						}
+					}
 				}
-			}
-		},
-	)
-	defer srv.Close()
+			},
+		)
+		defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
 
-	cli := newWSClient(wsClientConfig{
-		AppID:        "cli_test",
-		AppSecret:    "sec_value",
-		Domain:       srv.URL,
-		HTTPClient:   srv.Client(),
-		PingInterval: 2 * time.Minute,
-		PingGrace:    80 * time.Millisecond,
-		WriteTimeout: 500 * time.Millisecond,
+		cli := newWSClient(wsClientConfig{
+			AppID:        "cli_test",
+			AppSecret:    "sec_value",
+			Domain:       srv.URL,
+			HTTPClient:   srv.Client(),
+			PingInterval: 2 * time.Minute,
+			PingGrace:    80 * time.Millisecond,
+			WriteTimeout: 500 * time.Millisecond,
+		})
+		res := cli.Run(ctx)
+
+		if !res.Connected || res.Reason != wsReasonPongTimeout {
+			t.Fatalf("expected pong_timeout under bootstrap 1s interval, got %+v", res)
+		}
+		if !res.HasPong {
+			t.Fatal("expected HasPong=true after first Pong")
+		}
+		if res.ConnectedFor >= 5*time.Second {
+			t.Fatalf("timeout did not adopt bootstrap 1s interval (connectedFor=%v)", res.ConnectedFor)
+		}
+
+		pingMu.Lock()
+		defer pingMu.Unlock()
+		if len(pingTimes) < 2 {
+			t.Fatalf("expected at least 2 pings under bootstrap 1s interval, got %d", len(pingTimes))
+		}
+		gap := pingTimes[1].Sub(pingTimes[0])
+		if gap < 600*time.Millisecond || gap > 3*time.Second {
+			t.Fatalf("expected second ping around 1s after first, got gap=%v", gap)
+		}
 	})
-	res := cli.Run(ctx)
 
-	if !res.Connected || res.Reason != wsReasonPongTimeout {
-		t.Fatalf("expected pong_timeout after dynamic shrink, got %+v", res)
-	}
-	if !res.HasPong {
-		t.Fatal("expected HasPong=true after first Pong")
-	}
-	if res.ConnectedFor >= 5*time.Second {
-		t.Fatalf("timeout did not adopt shortened 1s interval (connectedFor=%v)", res.ConnectedFor)
-	}
+	t.Run("pong_payload_shortens_bootstrap_interval", func(t *testing.T) {
+		var pingMu sync.Mutex
+		var pingTimes []time.Time
 
-	pingMu.Lock()
-	defer pingMu.Unlock()
-	if len(pingTimes) < 2 {
-		t.Fatalf("expected at least 2 pings under shortened interval, got %d", len(pingTimes))
-	}
-	gap := pingTimes[1].Sub(pingTimes[0])
-	if gap < 600*time.Millisecond || gap > 3*time.Second {
-		t.Fatalf("expected second ping around 1s after first, got gap=%v", gap)
-	}
+		srv := newMockWSServer(t,
+			func(w http.ResponseWriter, r *http.Request, wsBase string) {
+				_ = json.NewEncoder(w).Encode(&larkws.EndpointResp{
+					Code: larkws.OK,
+					Data: &larkws.Endpoint{
+						Url:          wsBase + "/ws?device_id=dev_dyn&service_id=7",
+						ClientConfig: &larkws.ClientConfig{PingInterval: 10},
+					},
+				})
+			},
+			func(connNum int, conn *websocket.Conn, r *http.Request) {
+				for {
+					mt, msg, err := conn.ReadMessage()
+					if err != nil {
+						return
+					}
+					if mt != websocket.BinaryMessage {
+						continue
+					}
+					var f larkws.Frame
+					if err := f.Unmarshal(msg); err != nil {
+						continue
+					}
+					hs := larkws.Headers(f.Headers)
+					if larkws.FrameType(f.Method) == larkws.FrameTypeControl &&
+						larkws.MessageType(hs.GetString(larkws.HeaderType)) == larkws.MessageTypePing {
+						pingMu.Lock()
+						pingTimes = append(pingTimes, time.Now())
+						n := len(pingTimes)
+						pingMu.Unlock()
+						if n == 1 {
+							pong, _ := makePongFrameBytes(f.Service, &larkws.ClientConfig{PingInterval: 1})
+							_ = conn.WriteMessage(websocket.BinaryMessage, pong)
+						}
+					}
+				}
+			},
+		)
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+
+		cli := newWSClient(wsClientConfig{
+			AppID:        "cli_test",
+			AppSecret:    "sec_value",
+			Domain:       srv.URL,
+			HTTPClient:   srv.Client(),
+			PingInterval: 2 * time.Minute,
+			PingGrace:    80 * time.Millisecond,
+			WriteTimeout: 500 * time.Millisecond,
+		})
+		res := cli.Run(ctx)
+
+		if !res.Connected || res.Reason != wsReasonPongTimeout {
+			t.Fatalf("expected pong_timeout after dynamic shrink, got %+v", res)
+		}
+		if !res.HasPong {
+			t.Fatal("expected HasPong=true after first Pong")
+		}
+		if res.ConnectedFor >= 5*time.Second {
+			t.Fatalf("timeout did not adopt shortened 1s interval (connectedFor=%v)", res.ConnectedFor)
+		}
+
+		pingMu.Lock()
+		defer pingMu.Unlock()
+		if len(pingTimes) < 2 {
+			t.Fatalf("expected at least 2 pings under shortened interval, got %d", len(pingTimes))
+		}
+		gap := pingTimes[1].Sub(pingTimes[0])
+		if gap < 600*time.Millisecond || gap > 3*time.Second {
+			t.Fatalf("expected second ping around 1s after first, got gap=%v", gap)
+		}
+	})
 }
 
 // 5. 连续 100 次重连后协程数量不持续增长。
@@ -1056,7 +1138,8 @@ func TestWSClientLogsSanitizedAndStructuredMetrics(t *testing.T) {
 			}
 
 			// Verify structured fields for connect_failed, pong_timeout, and recover_ms.
-			if !strings.Contains(allLogs, "app=cli_test reason=connect_failed connected_for=0s last_pong_age=none reconnect_in=") {
+			if !strings.Contains(allLogs, "app=cli_test reason=connect_failed attempt_duration=") ||
+				!strings.Contains(allLogs, " retry_in=") {
 				t.Fatalf("missing structured connect_failed log:\n%s", allLogs)
 			}
 			if !strings.Contains(allLogs, "app=cli_test reason=pong_timeout connected_for=") {
@@ -1291,7 +1374,7 @@ func TestWSClientFragmentReassemblyAndEventAck(t *testing.T) {
 			t.Fatal("expired prior fragment should have been evicted")
 		}
 
-		// Complete with empty chunk allowed (tracked by received[] rather than len > 0).
+		// Empty chunks still count as received fragments.
 		if _, ok := a.add(t0.Add(7*time.Second), "empty_ok", 2, 0, []byte{}); ok {
 			t.Fatal("should wait for second fragment")
 		}
@@ -1483,4 +1566,318 @@ func TestWSClientBootstrapAndHandshakeErrorSemantics(t *testing.T) {
 			t.Fatalf("handshake timeout took too long: %v", elapsed)
 		}
 	})
+}
+
+type readDeadlineRecord struct {
+	delta time.Duration
+}
+
+type recordingReadDeadlineConn struct {
+	net.Conn
+	armed    atomic.Bool
+	mu       sync.Mutex
+	records  []readDeadlineRecord
+	shortCh  chan struct{}
+	shortHit sync.Once
+}
+
+func (c *recordingReadDeadlineConn) SetReadDeadline(t time.Time) error {
+	if c.armed.Load() && !t.IsZero() {
+		delta := time.Until(t)
+		c.mu.Lock()
+		c.records = append(c.records, readDeadlineRecord{delta: delta})
+		c.mu.Unlock()
+		if delta >= time.Second && delta <= 3*time.Second {
+			c.shortHit.Do(func() { close(c.shortCh) })
+		}
+	}
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *recordingReadDeadlineConn) snapshot() []readDeadlineRecord {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]readDeadlineRecord, len(c.records))
+	copy(out, c.records)
+	return out
+}
+
+// 9. 底层 net.Conn 的 SetReadDeadline 随建连与 Pong 动态心跳周期实时刷新。
+func TestWSClientRefreshesReadDeadlineOnConnectAndDynamicPong(t *testing.T) {
+	srv := newMockWSServer(t,
+		func(w http.ResponseWriter, r *http.Request, wsBase string) {
+			_ = json.NewEncoder(w).Encode(&larkws.EndpointResp{
+				Code: larkws.OK,
+				Data: &larkws.Endpoint{
+					Url:          wsBase + "/ws?device_id=dev_rd&service_id=7",
+					ClientConfig: &larkws.ClientConfig{PingInterval: 10},
+				},
+			})
+		},
+		func(connNum int, conn *websocket.Conn, r *http.Request) {
+			for {
+				mt, msg, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				if mt != websocket.BinaryMessage {
+					continue
+				}
+				var f larkws.Frame
+				if err := f.Unmarshal(msg); err != nil {
+					continue
+				}
+				hs := larkws.Headers(f.Headers)
+				if larkws.FrameType(f.Method) == larkws.FrameTypeControl &&
+					larkws.MessageType(hs.GetString(larkws.HeaderType)) == larkws.MessageTypePing {
+					pong, _ := makePongFrameBytes(f.Service, &larkws.ClientConfig{PingInterval: 1})
+					_ = conn.WriteMessage(websocket.BinaryMessage, pong)
+				}
+			}
+		},
+	)
+	defer srv.Close()
+
+	var recConn *recordingReadDeadlineConn
+	var recMu sync.Mutex
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	cli := newWSClient(wsClientConfig{
+		AppID:        "cli_test",
+		AppSecret:    "sec_value",
+		Domain:       srv.URL,
+		HTTPClient:   srv.Client(),
+		PingInterval: 2 * time.Minute,
+		PingGrace:    100 * time.Millisecond,
+		WriteTimeout: 500 * time.Millisecond,
+		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			rc := &recordingReadDeadlineConn{
+				Conn:    raw,
+				shortCh: make(chan struct{}),
+			}
+			recMu.Lock()
+			recConn = rc
+			recMu.Unlock()
+			return rc, nil
+		},
+		OnConnected: func() {
+			recMu.Lock()
+			if recConn != nil {
+				recConn.armed.Store(true)
+			}
+			recMu.Unlock()
+		},
+	})
+
+	runDone := make(chan wsSessionResult, 1)
+	go func() { runDone <- cli.Run(ctx) }()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		recMu.Lock()
+		rc := recConn
+		recMu.Unlock()
+		if rc != nil {
+			select {
+			case <-rc.shortCh:
+				goto observed
+			case <-deadline:
+				t.Fatalf("timed out waiting for refreshed short SetReadDeadline; records=%+v", rc.snapshot())
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for dial")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+
+observed:
+	cancel()
+	<-runDone
+
+	recMu.Lock()
+	records := recConn.snapshot()
+	recMu.Unlock()
+
+	var sawInitialLong, sawRefreshedShort bool
+	for _, r := range records {
+		if r.delta >= 18*time.Second && r.delta <= 22*time.Second {
+			sawInitialLong = true
+		}
+		if r.delta >= 1500*time.Millisecond && r.delta <= 3*time.Second {
+			sawRefreshedShort = true
+		}
+	}
+	if !sawInitialLong || !sawRefreshedShort {
+		t.Fatalf("expected both initial (~20.1s) and refreshed (~2.1s) SetReadDeadline calls, got %+v", records)
+	}
+}
+
+// 10. 事件回调 panic 时日志对包含 URL 凭据的 panic 内容脱敏。
+func TestWSClientHandlerPanicSanitizesURLSecrets(t *testing.T) {
+	const panicSecretCanary = "tk_panic_secret_5544"
+
+	srv := newMockWSServer(t,
+		func(w http.ResponseWriter, r *http.Request, wsBase string) {
+			_ = json.NewEncoder(w).Encode(&larkws.EndpointResp{
+				Code: larkws.OK,
+				Data: &larkws.Endpoint{Url: wsBase + "/ws?device_id=dev_p&service_id=7"},
+			})
+		},
+		func(connNum int, conn *websocket.Conn, r *http.Request) {
+			df, _ := makeDataFrameBytes("m_panic", 1, 0, makeTextMessagePayload(t, "ev_panic", "om_panic", "trigger"))
+			_ = conn.WriteMessage(websocket.BinaryMessage, df)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		},
+	)
+	defer srv.Close()
+
+	panicked := make(chan struct{})
+	var once sync.Once
+	handler := dispatcher.NewEventDispatcher("", "").
+		OnP2MessageReceiveV1(func(ctx context.Context, e *larkim.P2MessageReceiveV1) error {
+			once.Do(func() { close(panicked) })
+			panic("boom on wss://frontier.example.test/ws/v2?access_key=ak_panic&ticket=" + panicSecretCanary)
+		})
+
+	logs := &syncBuffer{}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	cli := newWSClient(wsClientConfig{
+		AppID:        "cli_test",
+		AppSecret:    "sec_value",
+		Domain:       srv.URL,
+		HTTPClient:   srv.Client(),
+		EventHandler: handler,
+		PingInterval: time.Second,
+		PingGrace:    200 * time.Millisecond,
+		LogOutput:    logs,
+	})
+	runDone := make(chan wsSessionResult, 1)
+	go func() { runDone <- cli.Run(ctx) }()
+
+	select {
+	case <-panicked:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for panicking event handler")
+	}
+
+	// Wait briefly for deferred recover() log write before canceling.
+	cancel()
+	<-runDone
+
+	logText := logs.String()
+	if !strings.Contains(logText, "websocket event handler panic app=cli_test:") {
+		t.Fatalf("expected sanitized panic log, got:\n%s", logText)
+	}
+	if strings.Contains(logText, panicSecretCanary) || strings.Contains(logText, "ak_panic") {
+		t.Fatalf("panic URL secret leaked into logs:\n%s", logText)
+	}
+	if !strings.Contains(logText, "wss://frontier.example.test/ws/v2") {
+		t.Fatalf("expected redacted base URL in panic log, got:\n%s", logText)
+	}
+}
+
+// 11. 外部事件回调阻塞且无视 ctx 时，Close() 与 Run() 在有界 drain 窗口内返回不死锁。
+func TestWSClientBlockedEventHandlerDoesNotStallSessionExit(t *testing.T) {
+	srv := newMockWSServer(t,
+		func(w http.ResponseWriter, r *http.Request, wsBase string) {
+			_ = json.NewEncoder(w).Encode(&larkws.EndpointResp{
+				Code: larkws.OK,
+				Data: &larkws.Endpoint{Url: wsBase + "/ws?device_id=dev_hang&service_id=7"},
+			})
+		},
+		func(connNum int, conn *websocket.Conn, r *http.Request) {
+			df, _ := makeDataFrameBytes("m_hang", 1, 0, makeTextMessagePayload(t, "ev_hang", "om_hang", "block handler"))
+			_ = conn.WriteMessage(websocket.BinaryMessage, df)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		},
+	)
+	defer srv.Close()
+
+	handlerEntered := make(chan struct{})
+	unblockHandler := make(chan struct{})
+	handlerExited := make(chan struct{})
+	var enterOnce sync.Once
+	var unblockOnce sync.Once
+	releaseHandler := func() {
+		unblockOnce.Do(func() { close(unblockHandler) })
+	}
+	defer func() {
+		releaseHandler()
+		select {
+		case <-handlerExited:
+		case <-time.After(time.Second):
+		}
+	}()
+
+	handler := dispatcher.NewEventDispatcher("", "").
+		OnP2MessageReceiveV1(func(ctx context.Context, e *larkim.P2MessageReceiveV1) error {
+			enterOnce.Do(func() { close(handlerEntered) })
+			defer close(handlerExited)
+			// Intentionally ignore ctx to simulate a stalled downstream sink write.
+			<-unblockHandler
+			return nil
+		})
+
+	cli := newWSClient(wsClientConfig{
+		AppID:               "cli_test",
+		AppSecret:           "sec_value",
+		Domain:              srv.URL,
+		HTTPClient:          srv.Client(),
+		EventHandler:        handler,
+		PingInterval:        time.Second,
+		PingGrace:           200 * time.Millisecond,
+		WriteTimeout:        500 * time.Millisecond,
+		HandlerDrainTimeout: 60 * time.Millisecond,
+	})
+
+	runDone := make(chan wsSessionResult, 1)
+	go func() { runDone <- cli.Run(context.Background()) }()
+
+	select {
+	case <-handlerEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for event handler to start")
+	}
+
+	startClose := time.Now()
+	cli.Close()
+
+	select {
+	case res := <-runDone:
+		elapsed := time.Since(startClose)
+		if !res.Connected || res.Reason != wsReasonClosed {
+			t.Fatalf("unexpected session result: %+v", res)
+		}
+		if elapsed > 500*time.Millisecond {
+			t.Fatalf("Run() stalled behind blocked event handler: elapsed=%v", elapsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run() deadlocked waiting on blocked event handler")
+	}
+
+	// Unblock handler and wait for clean exit before finishing test.
+	releaseHandler()
+	select {
+	case <-handlerExited:
+	case <-time.After(time.Second):
+		t.Fatal("blocked event handler did not exit after release")
+	}
 }

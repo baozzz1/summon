@@ -1693,21 +1693,22 @@ func nextReconnectBackoffWithBounds(cur, connectedFor, minBackoff, maxBackoff, s
 }
 
 type appRunOptions struct {
-	Domain           string
-	HTTPClient       *http.Client
-	NetDialContext   func(ctx context.Context, network, addr string) (net.Conn, error)
-	PingInterval     time.Duration
-	PingGrace        time.Duration
-	WriteTimeout     time.Duration
-	BootstrapTimeout time.Duration
-	HandshakeTimeout time.Duration
-	BackoffMin       time.Duration
-	BackoffMax       time.Duration
-	StableReset      time.Duration
-	LogOutput        io.Writer
-	EventHandler     *dispatcher.EventDispatcher
-	OnConnected      func()
-	OnSessionEnd     func(wsSessionResult)
+	Domain              string
+	HTTPClient          *http.Client
+	NetDialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
+	PingInterval        time.Duration
+	PingGrace           time.Duration
+	WriteTimeout        time.Duration
+	BootstrapTimeout    time.Duration
+	HandshakeTimeout    time.Duration
+	HandlerDrainTimeout time.Duration
+	BackoffMin          time.Duration
+	BackoffMax          time.Duration
+	StableReset         time.Duration
+	LogOutput           io.Writer
+	EventHandler        *dispatcher.EventDispatcher
+	OnConnected         func()
+	OnSessionEnd        func(wsSessionResult)
 }
 
 // runApp 串行维护单个 app 的唯一一条长连接，在断线或建连失败后按指数退避重连。
@@ -1751,18 +1752,19 @@ func runAppLoop(ctx context.Context, app appCfg, sk *sink, opts appRunOptions) {
 			handler = buildEventDispatcher(app, sk)
 		}
 		cli := newWSClient(wsClientConfig{
-			AppID:            app.AppID,
-			AppSecret:        app.AppSecret,
-			Domain:           domain,
-			EventHandler:     handler,
-			HTTPClient:       opts.HTTPClient,
-			NetDialContext:   opts.NetDialContext,
-			PingInterval:     opts.PingInterval,
-			PingGrace:        opts.PingGrace,
-			WriteTimeout:     opts.WriteTimeout,
-			BootstrapTimeout: opts.BootstrapTimeout,
-			HandshakeTimeout: opts.HandshakeTimeout,
-			LogOutput:        logOut,
+			AppID:               app.AppID,
+			AppSecret:           app.AppSecret,
+			Domain:              domain,
+			EventHandler:        handler,
+			HTTPClient:          opts.HTTPClient,
+			NetDialContext:      opts.NetDialContext,
+			PingInterval:        opts.PingInterval,
+			PingGrace:           opts.PingGrace,
+			WriteTimeout:        opts.WriteTimeout,
+			BootstrapTimeout:    opts.BootstrapTimeout,
+			HandshakeTimeout:    opts.HandshakeTimeout,
+			HandlerDrainTimeout: opts.HandlerDrainTimeout,
+			LogOutput:           logOut,
 			OnConnected: func() {
 				now := time.Now()
 				if hasConnectedOnce && !disconnectedAt.IsZero() {
@@ -1823,7 +1825,7 @@ func runAppLoop(ctx context.Context, app appCfg, sk *sink, opts appRunOptions) {
 				nowStr, appID, reason, formatWSDuration(res.ConnectedFor), lastPongAge, backoff)
 		} else {
 			fmt.Fprintf(logOut, localized("r8adecc4682"),
-				nowStr, appID, reason, formatWSDuration(0), lastPongAge, backoff)
+				nowStr, appID, reason, formatWSDuration(res.AttemptDuration), backoff)
 		}
 
 		timer := time.NewTimer(backoff)

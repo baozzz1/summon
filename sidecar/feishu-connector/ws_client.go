@@ -63,30 +63,32 @@ var (
 )
 
 type wsClientConfig struct {
-	AppID            string
-	AppSecret        string
-	Domain           string
-	EventHandler     *dispatcher.EventDispatcher
-	HTTPClient       *http.Client
-	NetDialContext   func(ctx context.Context, network, addr string) (net.Conn, error)
-	PingInterval     time.Duration
-	PingGrace        time.Duration
-	WriteTimeout     time.Duration
-	BootstrapTimeout time.Duration
-	HandshakeTimeout time.Duration
-	FragmentTTL      time.Duration
-	LogOutput        io.Writer
-	OnConnected      func()
-	OnError          func(error)
+	AppID               string
+	AppSecret           string
+	Domain              string
+	EventHandler        *dispatcher.EventDispatcher
+	HTTPClient          *http.Client
+	NetDialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
+	PingInterval        time.Duration
+	PingGrace           time.Duration
+	WriteTimeout        time.Duration
+	BootstrapTimeout    time.Duration
+	HandshakeTimeout    time.Duration
+	HandlerDrainTimeout time.Duration
+	FragmentTTL         time.Duration
+	LogOutput           io.Writer
+	OnConnected         func()
+	OnError             func(error)
 }
 
 type wsSessionResult struct {
-	Connected    bool
-	Reason       string
-	ConnectedFor time.Duration
-	LastPongAge  time.Duration
-	HasPong      bool
-	Err          error
+	Connected       bool
+	Reason          string
+	AttemptDuration time.Duration
+	ConnectedFor    time.Duration
+	LastPongAge     time.Duration
+	HasPong         bool
+	Err             error
 }
 
 type wsClient struct {
@@ -125,6 +127,9 @@ func newWSClient(cfg wsClientConfig) *wsClient {
 	if cfg.HandshakeTimeout <= 0 {
 		cfg.HandshakeTimeout = defaultWSHandshakeTimeout
 	}
+	if cfg.HandlerDrainTimeout <= 0 {
+		cfg.HandlerDrainTimeout = cfg.WriteTimeout
+	}
 	if cfg.FragmentTTL <= 0 {
 		cfg.FragmentTTL = defaultWSFragmentTTL
 	}
@@ -158,15 +163,16 @@ func (c *wsClient) Close() {
 }
 
 // Run establishes a single WebSocket session, serves until disconnected or canceled,
-// and waits for all internal goroutines to exit before returning.
+// waits for all connection goroutines to exit, and drains in-flight handlers within a bounded window.
 func (c *wsClient) Run(ctx context.Context) wsSessionResult {
+	started := time.Now()
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return wsSessionResult{Reason: wsReasonClosed}
+		return wsSessionResult{Reason: wsReasonClosed, AttemptDuration: time.Since(started)}
 	}
 	c.cancel = runCancel
 	c.mu.Unlock()
@@ -180,20 +186,22 @@ func (c *wsClient) Run(ctx context.Context) wsSessionResult {
 
 	endpoint, err := c.fetchEndpoint(runCtx)
 	if err != nil {
+		attemptDur := time.Since(started)
 		if runCtx.Err() != nil {
-			return wsSessionResult{Reason: wsReasonClosed, Err: runCtx.Err()}
+			return wsSessionResult{Reason: wsReasonClosed, AttemptDuration: attemptDur, Err: runCtx.Err()}
 		}
 		c.reportError(err)
-		return wsSessionResult{Reason: wsReasonConnectFailed, Err: err}
+		return wsSessionResult{Reason: wsReasonConnectFailed, AttemptDuration: attemptDur, Err: err}
 	}
 
 	conn, serviceID, err := c.dialEndpoint(runCtx, endpoint.Url)
 	if err != nil {
+		attemptDur := time.Since(started)
 		if runCtx.Err() != nil {
-			return wsSessionResult{Reason: wsReasonClosed, Err: runCtx.Err()}
+			return wsSessionResult{Reason: wsReasonClosed, AttemptDuration: attemptDur, Err: runCtx.Err()}
 		}
 		c.reportError(err)
-		return wsSessionResult{Reason: wsReasonConnectFailed, Err: err}
+		return wsSessionResult{Reason: wsReasonConnectFailed, AttemptDuration: attemptDur, Err: err}
 	}
 
 	pingInterval := c.cfg.PingInterval
@@ -202,12 +210,13 @@ func (c *wsClient) Run(ctx context.Context) wsSessionResult {
 	}
 
 	session := newWSSession(runCtx, conn, serviceID, pingInterval, c.cfg)
+	attemptDur := session.connectedAt.Sub(started)
 
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		session.closeWithError(wsReasonClosed, nil)
-		return wsSessionResult{Reason: wsReasonClosed}
+		return wsSessionResult{Reason: wsReasonClosed, AttemptDuration: attemptDur}
 	}
 	c.session = session
 	c.mu.Unlock()
@@ -216,7 +225,9 @@ func (c *wsClient) Run(ctx context.Context) wsSessionResult {
 		c.cfg.OnConnected()
 	}
 
-	return session.run()
+	res := session.run()
+	res.AttemptDuration = attemptDur
+	return res
 }
 
 func (c *wsClient) reportError(err error) {
@@ -363,6 +374,13 @@ func redactWSURL(raw string) string {
 	return u.String()
 }
 
+func sanitizeWSString(s, rawURL string) string {
+	if rawURL != "" && strings.Contains(s, rawURL) {
+		s = strings.ReplaceAll(s, rawURL, redactWSURL(rawURL))
+	}
+	return wsURLPattern.ReplaceAllStringFunc(s, redactWSURL)
+}
+
 func sanitizeWSError(err error, rawURL string) error {
 	if err == nil {
 		return nil
@@ -373,11 +391,7 @@ func sanitizeWSError(err error, rawURL string) error {
 	if _, ok := err.(*larkws.ServerError); ok {
 		return err
 	}
-	msg := err.Error()
-	if rawURL != "" && strings.Contains(msg, rawURL) {
-		msg = strings.ReplaceAll(msg, rawURL, redactWSURL(rawURL))
-	}
-	msg = wsURLPattern.ReplaceAllStringFunc(msg, redactWSURL)
+	msg := sanitizeWSString(err.Error(), rawURL)
 	if msg == err.Error() {
 		return err
 	}
@@ -385,16 +399,17 @@ func sanitizeWSError(err error, rawURL string) error {
 }
 
 type wsSession struct {
-	ctx          context.Context
-	cancel       context.CancelFunc
-	conn         *websocket.Conn
-	serviceID    int32
-	appID        string
-	eventHandler *dispatcher.EventDispatcher
-	logOut       io.Writer
-	writeTimeout time.Duration
-	pingGrace    time.Duration
-	connectedAt  time.Time
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	conn                *websocket.Conn
+	serviceID           int32
+	appID               string
+	eventHandler        *dispatcher.EventDispatcher
+	logOut              io.Writer
+	writeTimeout        time.Duration
+	handlerDrainTimeout time.Duration
+	pingGrace           time.Duration
+	connectedAt         time.Time
 
 	writeMu sync.Mutex
 
@@ -406,10 +421,15 @@ type wsSession struct {
 	reason         string
 	closeErr       error
 
+	handlerMu      sync.Mutex
+	activeHandlers int
+	draining       bool
+	drainedCh      chan struct{}
+
 	pingNotify chan struct{}
 	fragments  *fragmentAssembler
 	closeOnce  sync.Once
-	wg         sync.WaitGroup
+	connWG     sync.WaitGroup
 }
 
 func newWSSession(
@@ -422,30 +442,32 @@ func newWSSession(
 	ctx, cancel := context.WithCancel(parentCtx)
 	now := time.Now()
 	return &wsSession{
-		ctx:            ctx,
-		cancel:         cancel,
-		conn:           conn,
-		serviceID:      serviceID,
-		appID:          cfg.AppID,
-		eventHandler:   cfg.EventHandler,
-		logOut:         cfg.LogOutput,
-		writeTimeout:   cfg.WriteTimeout,
-		pingGrace:      cfg.PingGrace,
-		connectedAt:    now,
-		pingInterval:   pingInterval,
-		lastActivityAt: now,
-		pingNotify:     make(chan struct{}, 1),
-		fragments:      newFragmentAssembler(cfg.FragmentTTL, defaultWSMaxFragmentSum, defaultWSMaxFragmentItems),
+		ctx:                 ctx,
+		cancel:              cancel,
+		conn:                conn,
+		serviceID:           serviceID,
+		appID:               cfg.AppID,
+		eventHandler:        cfg.EventHandler,
+		logOut:              cfg.LogOutput,
+		writeTimeout:        cfg.WriteTimeout,
+		handlerDrainTimeout: cfg.HandlerDrainTimeout,
+		pingGrace:           cfg.PingGrace,
+		connectedAt:         now,
+		pingInterval:        pingInterval,
+		lastActivityAt:      now,
+		pingNotify:          make(chan struct{}, 1),
+		fragments:           newFragmentAssembler(cfg.FragmentTTL, defaultWSMaxFragmentSum, defaultWSMaxFragmentItems),
 	}
 }
 
 func (s *wsSession) run() wsSessionResult {
-	s.wg.Add(3)
+	s.connWG.Add(3)
 	go s.watchContext()
 	go s.readLoop()
 	go s.pingLoop()
 
-	s.wg.Wait()
+	s.connWG.Wait()
+	s.drainHandlers()
 
 	now := time.Now()
 	s.stateMu.Lock()
@@ -470,8 +492,37 @@ func (s *wsSession) run() wsSessionResult {
 	return res
 }
 
+func (s *wsSession) drainHandlers() {
+	s.handlerMu.Lock()
+	if s.activeHandlers == 0 {
+		s.handlerMu.Unlock()
+		return
+	}
+	s.draining = true
+	ch := make(chan struct{})
+	s.drainedCh = ch
+	s.handlerMu.Unlock()
+
+	timer := time.NewTimer(s.handlerDrainTimeout)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	}
+}
+
+func (s *wsSession) handlerDone() {
+	s.handlerMu.Lock()
+	s.activeHandlers--
+	if s.activeHandlers == 0 && s.draining && s.drainedCh != nil {
+		close(s.drainedCh)
+		s.drainedCh = nil
+	}
+	s.handlerMu.Unlock()
+}
+
 func (s *wsSession) watchContext() {
-	defer s.wg.Done()
+	defer s.connWG.Done()
 	<-s.ctx.Done()
 	s.closeWithError(wsReasonClosed, s.ctx.Err())
 }
@@ -587,7 +638,7 @@ func (s *wsSession) writeFrame(data []byte) error {
 }
 
 func (s *wsSession) pingLoop() {
-	defer s.wg.Done()
+	defer s.connWG.Done()
 
 	sendPing := func() bool {
 		if s.isLivenessExpired(time.Now()) {
@@ -662,7 +713,7 @@ func (s *wsSession) pingLoop() {
 }
 
 func (s *wsSession) readLoop() {
-	defer s.wg.Done()
+	defer s.connWG.Done()
 
 	for {
 		if s.ctx.Err() != nil {
@@ -748,9 +799,11 @@ func (s *wsSession) dispatchDataFrame(now time.Time, frame larkws.Frame) {
 		payload = combined
 	}
 
-	s.wg.Add(1)
+	s.handlerMu.Lock()
+	s.activeHandlers++
+	s.handlerMu.Unlock()
 	go func(f larkws.Frame, pl []byte) {
-		defer s.wg.Done()
+		defer s.handlerDone()
 		s.handleDataFrame(f, pl)
 	}(frame, payload)
 }
@@ -758,8 +811,9 @@ func (s *wsSession) dispatchDataFrame(now time.Time, frame larkws.Frame) {
 func (s *wsSession) handleDataFrame(frame larkws.Frame, payload []byte) {
 	defer func() {
 		if r := recover(); r != nil {
-			fmt.Fprintf(s.logOut, "%s [summon-sidecar] websocket event handler panic app=%s: %v\n",
-				time.Now().Format("2006/01/02 15:04:05.000000"), s.appID, r)
+			sanitized := sanitizeWSString(fmt.Sprint(r), "")
+			fmt.Fprintf(s.logOut, "%s [summon-sidecar] websocket event handler panic app=%s: %s\n",
+				time.Now().Format("2006/01/02 15:04:05.000000"), s.appID, sanitized)
 		}
 	}()
 

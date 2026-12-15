@@ -1175,7 +1175,7 @@
   "r669e439b69": "[{}] Session mirror yielded ({reason:?}); skipping this terminal → chat={chat_id}",
   "r89ce9dfd2a": "[{}] Idle reminder card → chat={chat_id}",
   "re7e6dbe4b0": "[summon-sidecar] websocket disconnected app={} reason={} connected_for={} last_pong_age={} reconnect_in={}",
-  "r8adecc4682": "[summon-sidecar] websocket connection failed app={} reason={} connected_for={} last_pong_age={} reconnect_in={}",
+  "r8adecc4682": "[summon-sidecar] websocket connection failed app={} reason={} attempt_duration={} retry_in={}",
   "r9c4b2e81a7": "[summon-sidecar] websocket reconnected app={} recover_ms={}",
   "r32ce9f0658": "Quota",
   "rddf93a56c6": "{d}d",
