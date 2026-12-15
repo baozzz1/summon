@@ -115,7 +115,7 @@ pub const GLOBAL_DAEMON_TEMPLATES: &[Template] = &[
     hiding("headless.storage_full.log", &[0, 1]),
 ];
 
-/// sidecar.log 的白名单(去掉行首时间戳之后)。`[summon-sidecar]` 两条出自
+/// sidecar.log 的白名单(去掉行首时间戳之后)。`[summon-sidecar]` 三条出自
 /// `sidecar/feishu-connector/main.go`,其余出自飞书 SDK。
 pub const SIDECAR_TEMPLATES: &[Template] = &[
     t("[Info] [event-dispatch is ready]"),
@@ -123,6 +123,7 @@ pub const SIDECAR_TEMPLATES: &[Template] = &[
     t("[Error] {} connect failed, err: {}"),
     t("re7e6dbe4b0"),
     t("r8adecc4682"),
+    t("r9c4b2e81a7"),
 ];
 
 /// 模板切成字面段:`n` 个占位符对应 `n + 1` 段(首尾可以是空串)。
