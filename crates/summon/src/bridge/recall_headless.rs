@@ -99,7 +99,9 @@ pub(super) fn open_processes(path: &Path) -> Result<HashSet<u32>> {
     let output = std::process::Command::new("lsof")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["-Fn", "--"])
+        // -w 关掉其他挂载点的 can't stat 警告。下面要求 stderr 为空，不关的话有这类挂载的
+        // 机器上永远判为无法确认。
+        .args(["-w", "-Fn", "--"])
         .arg(path)
         .output()
         .with_context(|| summon_i18n::format!("r62ead5f8ce", path.display()))?;

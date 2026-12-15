@@ -1868,11 +1868,17 @@ fn recall_headless_into_group(
     if let Err(error) = ready {
         return summon_i18n::format!("rf37a6602d8");
     }
-    let canonical =
-        match persist_headless_recall_binding(agent, &found, chat_id, chat_type, actor_open_id) {
-            Ok(canonical) => canonical,
-            Err(error) => return summon_i18n::format!("r790fe78bbb"),
-        };
+    let canonical = match persist_headless_recall_binding(
+        agent,
+        &found,
+        chat_id,
+        chat_type,
+        actor_open_id,
+        source_observation_id.is_some(),
+    ) {
+        Ok(canonical) => canonical,
+        Err(error) => return summon_i18n::format!("r790fe78bbb"),
+    };
     log(&summon_i18n::format!(
         "rec4d776fdc",
         agent.name,
@@ -1900,6 +1906,8 @@ fn persist_headless_recall_binding(
     chat_id: &str,
     chat_type: &str,
     actor_open_id: &str,
+    // 经接管释放的 Codex 会话只允许从原 SID 恢复。原卡重试时源已退出，不能按 live_pid 判断。
+    took_over: bool,
 ) -> Result<String> {
     let expected = summon_core::recall::RecallProvider::from_cli_kind(agent.cli_kind());
     anyhow::ensure!(
@@ -1926,9 +1934,7 @@ fn persist_headless_recall_binding(
     )
     .context(summon_i18n::text!("re26d298c3e"))?;
     let tag = chat_tag(chat_type, chat_id);
-    if found.candidate.provider == summon_core::recall::RecallProvider::Codex
-        && found.candidate.is_active()
-    {
+    if found.candidate.provider == summon_core::recall::RecallProvider::Codex && took_over {
         crate::session::resume_store::bind_released_codex(
             agent,
             &canonical,
@@ -4735,7 +4741,7 @@ mod tests {
         found.candidate.cwd.push_str("/./");
         let chat_id = "oc_fixture";
         let session =
-            persist_headless_recall_binding(&agent, &found, chat_id, "group", "ou_fixture")
+            persist_headless_recall_binding(&agent, &found, chat_id, "group", "ou_fixture", true)
                 .unwrap();
         let read = || resume_store::read_record(&agent, &session).unwrap();
         assert!(read().strict_resume);
@@ -4778,9 +4784,15 @@ mod tests {
             "th-history",
             tmp.path(),
         );
-        let session =
-            persist_headless_recall_binding(&agent, &found, "oc_fixture", "group", "ou_fixture")
-                .unwrap();
+        let session = persist_headless_recall_binding(
+            &agent,
+            &found,
+            "oc_fixture",
+            "group",
+            "ou_fixture",
+            false,
+        )
+        .unwrap();
         let record = crate::session::resume_store::read_record(&agent, &session).unwrap();
         assert_eq!(record.id, "th-history");
         assert!(!record.strict_resume);
@@ -4795,9 +4807,15 @@ mod tests {
             "cursor-native-id",
             workspace.path(),
         );
-        let canonical =
-            persist_headless_recall_binding(&agent, &found, "oc_cursor", "group", "ou_owner")
-                .unwrap();
+        let canonical = persist_headless_recall_binding(
+            &agent,
+            &found,
+            "oc_cursor",
+            "group",
+            "ou_owner",
+            false,
+        )
+        .unwrap();
         let record = crate::session::resume_store::read_record(&agent, &canonical).unwrap();
         assert_eq!(record.cli, "cursor");
         assert_eq!(record.id, "cursor-native-id");
@@ -5226,7 +5244,7 @@ mod tests {
         // `.session` 必须仍不存在。
         std::fs::create_dir_all(chat_meta_path(&agent, &canonical)).unwrap();
         let error =
-            persist_headless_recall_binding(&agent, &found, "oc_codex", "group", "ou_owner")
+            persist_headless_recall_binding(&agent, &found, "oc_codex", "group", "ou_owner", false)
                 .expect_err("前置 meta 写失败必须中止");
         assert!(format!("{error:#}").contains("写群元数据"));
         assert!(!crate::session::resume_store::record_path(&agent, &canonical).exists());

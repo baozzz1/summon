@@ -224,7 +224,9 @@ fn ensure_exclusive(pid: u32, path: &Path) -> Result<()> {
     command
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-F0pftn"])
+        // -w 关掉其他挂载点的 can't stat 警告，否则这些机器上 stderr 永远非空。
+        // 本进程的描述符信息不全时，由 only_rollout 按缺字段拒绝。
+        .args(["-w", "-nP", "-a", "-p", &pid.to_string(), "-F0pftn"])
         .stdout(output.try_clone()?)
         .stderr(errors.try_clone()?);
     run_checked(&mut command, Duration::from_secs(3))?;
@@ -399,12 +401,37 @@ pub(crate) fn take_over(
     let source = observation.codex.as_ref().context(stale())?;
     let sid = &observation.sid;
     let program = runtime.program.as_ref().context(stale())?;
+    let archived = runtime
+        .home
+        .join("archived_sessions")
+        .join(source.path.file_name().context(stale())?);
+    // 共享服务归档后 daemon 退出，或归档在复查窗口之后才完成时，发现结果指向归档目录。
+    let left_archived =
+        source.socket.is_some() && !entry.candidate.is_active() && entry.source_path == archived;
     ensure!(
         entry.candidate.sid == *sid
             && source.program == *program
-            && source.path == entry.source_path,
+            && (source.path == entry.source_path || left_archived),
         stale()
     );
+    // 上次点击已释放源、之后某一步失败时，发现结果里不再有持有者。原卡重试只复验释放后的
+    // 状态，不再发信号或归档；留在归档目录的同一个文件先独立恢复到原位。
+    if !entry.candidate.is_active() {
+        if let Some(socket) = source.socket.as_ref().filter(|_| left_archived) {
+            ensure!(
+                same_file(source, &archived) && !source.path.try_exists()?,
+                stale()
+            );
+            run_cli(
+                release_command(program, "unarchive", socket)?.arg(sid),
+                runtime,
+                &source.cwd,
+            )?;
+        }
+        let mut released = entry.clone();
+        released.source_path = source.path.clone();
+        return confirm_released(&released, &observation, source);
+    }
     if let Some(socket) = &source.socket {
         // 旧版 CLI 可能不支持独立恢复。先确认参数可用，再操作源会话。
         run_cli(
@@ -438,36 +465,67 @@ pub(crate) fn take_over(
             })
         },
     )?;
-    if source.socket.is_none() {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while probe_exact_process(&observation.process)? != ExactProcessStatus::Gone {
-            ensure!(Instant::now() < deadline, stale());
-            std::thread::sleep(Duration::from_millis(50));
-        }
+    confirm_released(entry, &observation, source)
+}
+
+/// 源释放后的复验，首次接管和原卡重试共用。
+fn confirm_released(
+    entry: &HeadlessRecallCandidate,
+    observation: &RecallSourceObservation,
+    source: &Source,
+) -> Result<()> {
+    if source.socket.is_some() {
+        ensure!(same_file(source, &entry.source_path), stale());
+        let mut released = entry.clone();
+        released.candidate.live_pid = None;
+        return ensure_not_open(&released);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe_exact_process(&observation.process)? != ExactProcessStatus::Gone {
+        ensure!(Instant::now() < deadline, stale());
+        std::thread::sleep(Duration::from_millis(50));
     }
     ensure!(same_file(source, &entry.source_path), stale());
-    if source.socket.is_none() {
-        // 旧版独立 TUI 响应退出时可能来不及写 turn_aborted。只在已确认该进程退出、
-        // 文件稳定且无人打开时接受原轮次。历史卡和共享服务仍要求明确的终态。
-        let before = source.path.metadata()?;
-        std::thread::sleep(Duration::from_millis(150));
-        let parsed = parse_codex_tui_session(&source.path)?.context(stale())?;
-        let after = source.path.metadata()?;
-        ensure!(
-            same_file(source, &source.path)
-                && before.len() == after.len()
-                && before.modified()? == after.modified()?
-                && parsed.id == *sid
-                && parsed.cwd.as_ref() == Some(&source.cwd)
-                && parsed.turn_id == source.turn_id
-                && open_processes(&source.path)?.is_empty(),
-            stale()
-        );
-        return Ok(());
-    }
-    let mut released = entry.clone();
-    released.candidate.live_pid = None;
-    ensure_not_open(&released)
+    // 旧版独立 TUI 响应退出时可能来不及写 turn_aborted。只在已确认该进程退出、
+    // 文件稳定且无人打开时接受原轮次。历史卡和共享服务仍要求明确的终态。
+    let before = source.path.metadata()?;
+    std::thread::sleep(Duration::from_millis(150));
+    let parsed = parse_codex_tui_session(&source.path)?.context(stale())?;
+    let after = source.path.metadata()?;
+    ensure!(
+        same_file(source, &source.path)
+            && before.len() == after.len()
+            && before.modified()? == after.modified()?
+            && parsed.id == observation.sid
+            && parsed.cwd.as_ref() == Some(&source.cwd)
+            && same_turn(source, parsed.turn_id.as_deref())?
+            && open_processes(&source.path)?.is_empty(),
+        stale()
+    );
+    Ok(())
+}
+
+/// 卡片记下的轮次退出后仍是最后一轮。记录时尾部已没有轮次事件的，只能确认之后追加的内容
+/// 没有开始新一轮；退出时补写的 turn_aborted 会带上原轮次的 ID，不能按相等比较。
+fn same_turn(source: &Source, last_turn: Option<&str>) -> Result<bool> {
+    const APPENDED_LIMIT: u64 = 2 * 1024 * 1024;
+    let (None, Some(len)) = (&source.turn_id, source.untracked_len) else {
+        return Ok(last_turn == source.turn_id.as_deref());
+    };
+    let mut file = std::fs::File::open(&source.path)?;
+    file.seek(std::io::SeekFrom::Start(len))?;
+    let mut appended = Vec::new();
+    file.take(APPENDED_LIMIT + 1).read_to_end(&mut appended)?;
+    Ok(appended.len() as u64 <= APPENDED_LIMIT
+        && !appended.split(|b| *b == b'\n').any(|line| {
+            serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|event| {
+                event["type"] == "event_msg"
+                    && matches!(
+                        event["payload"]["type"].as_str(),
+                        Some("task_started" | "turn_started")
+                    )
+            })
+        }))
 }
 
 #[cfg(test)]
@@ -535,6 +593,146 @@ mod tests {
             .unwrap()
             .insert("CODEX_HOME".into(), "relative".into());
         assert!(Runtime::for_agent(&agent).is_err());
+    }
+
+    /// 发现结果里已没有持有者的外部 Codex 会话。
+    fn released_entry(sid: &str, cwd: &Path, path: &Path) -> HeadlessRecallCandidate {
+        HeadlessRecallCandidate {
+            candidate: summon_core::recall::SessionCandidate {
+                provider: RecallProvider::Codex,
+                ownership: RecallOwnership::External,
+                sid: sid.into(),
+                cwd: cwd.to_str().unwrap().into(),
+                name: String::new(),
+                prompt_preview: String::new(),
+                last_active_ms: 1,
+                live_pid: None,
+                live_status: None,
+                source_observation_id: None,
+                background_tasks: Vec::new(),
+            },
+            source_path: path.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn codex_recall_retry_restores_a_thread_left_archived() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let cwd = home.join("work");
+        fs::create_dir(&cwd).unwrap();
+        let (mut source, archived) = fixture(&home);
+        let sid = "00000000-0000-4000-8000-000000000002";
+        let meta = serde_json::json!({"type":"session_meta","payload":{"source":"cli","originator":"codex","id":sid,"cwd":cwd}});
+        let done = serde_json::json!({"timestamp":"2026-01-01T00:00:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}});
+        fs::write(&source.path, format!("{meta}\n{done}\n")).unwrap();
+        source.cwd = cwd.to_str().unwrap().into();
+        source.program = home.join("codex");
+        // 只接受独立恢复这个线程，其它调用都算失败。脚本按内容共享，目录从 $0 推。
+        crate::test_support::write_test_executable(
+            &source.program,
+            &format!(
+                "#!/bin/sh\n[ \"$*\" = '--no-daemon unarchive {sid}' ] || exit 2\n\
+                 exec /bin/mv \"${{0%/*}}/archived_sessions/rollout-example.jsonl\" \
+                 \"${{0%/*}}/sessions/rollout-example.jsonl\"\n"
+            ),
+        );
+        // 归档之后、恢复之前 daemon 退出：文件留在归档目录。
+        fs::rename(&source.path, &archived).unwrap();
+        let process = ProcessFingerprint {
+            pid: 123,
+            start_time: "fixture".into(),
+            executable: "/fixture/codex".into(),
+        };
+        let mut observation = RecallSourceObservation::new(sid, process, 1);
+        observation.codex = Some(source.clone());
+        let store = BridgeStore::new(home.join("bridge"));
+        store
+            .persist_recall_source_observation(&observation)
+            .unwrap();
+        let runtime = Runtime {
+            home: home.clone(),
+            program: Some(source.program.clone()),
+            env: Vec::new(),
+        };
+        take_over(
+            &released_entry(sid, &cwd, &archived),
+            &store,
+            &observation.id,
+            &runtime,
+        )
+        .unwrap();
+        assert!(same_file(&source, &source.path) && !archived.exists());
+    }
+
+    #[test]
+    fn codex_recall_retry_binds_a_released_terminal_and_rejects_a_new_turn() {
+        use std::io::Write as _;
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let cwd = home.join("work");
+        fs::create_dir(home.join("sessions")).unwrap();
+        fs::create_dir(&cwd).unwrap();
+        let sid = "00000000-0000-4000-8000-000000000001";
+        let path = home.join(format!("sessions/rollout-fixture-{sid}.jsonl"));
+        let meta = serde_json::json!({"type":"session_meta","payload":{"source":"cli","originator":"codex","id":sid,"cwd":cwd}});
+        let event = |kind: &str, turn: &str| {
+            let event =
+                serde_json::json!({"type":"event_msg","payload":{"type":kind,"turn_id":turn}});
+            format!("{event}\n")
+        };
+        // 卡片记下的进程已经退出：上次点击发过信号，或者用户自己关了终端。
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let process = observe_exact_fingerprint(child.id()).unwrap().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let store = BridgeStore::new(home.join("bridge"));
+        let runtime = Runtime {
+            home: home.clone(),
+            program: Some(home.join("codex")),
+            env: Vec::new(),
+        };
+        let entry = released_entry(sid, &cwd, &path);
+        // 记录时尾部没有轮次事件（turn_id 为 None）时，退出补写的终态带着原轮次 ID。
+        for (recorded, appended, accepted) in [
+            (Some("old"), event("turn_aborted", "old"), true),
+            (None, event("turn_aborted", "old"), true),
+            (Some("old"), event("task_started", "new"), false),
+            (
+                None,
+                event("task_started", "new") + &event("turn_aborted", "new"),
+                false,
+            ),
+        ] {
+            fs::write(&path, format!("{meta}\n{}", event("task_started", "old"))).unwrap();
+            let metadata = path.metadata().unwrap();
+            let mut observation = RecallSourceObservation::new(sid, process.clone(), 1);
+            observation.codex = Some(Source {
+                path: path.clone(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                cwd: entry.candidate.cwd.clone(),
+                turn_id: recorded.map(Into::into),
+                untracked_len: recorded.is_none().then_some(metadata.len()),
+                socket: None,
+                program: home.join("codex"),
+            });
+            store
+                .persist_recall_source_observation(&observation)
+                .unwrap();
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(appended.as_bytes())
+                .unwrap();
+            let result = take_over(&entry, &store, &observation.id, &runtime);
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "{recorded:?} {appended} {result:?}"
+            );
+        }
     }
 
     #[test]
