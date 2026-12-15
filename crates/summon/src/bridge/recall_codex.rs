@@ -1,10 +1,11 @@
 //! Codex TUI 的显式接管。共享服务按线程释放，只有独占 rollout 的独立终端才可请求退出。
 use super::process_probe::{observe_exact_fingerprint, probe_exact_process, ExactProcessStatus};
 use super::recall::RecallSourceObservation;
-use super::recall_headless::{ensure_not_open, open_processes, HeadlessRecallCandidate};
+use super::recall_headless::{open_processes, HeadlessRecallCandidate};
 use super::store::BridgeStore;
 use crate::observe::external_sessions::{
-    discover_terminal_processes, is_rollout, lsof_names, parse_codex_tui_session, TerminalProvider,
+    discover_terminal_processes, is_rollout, lsof_names, parse_codex_tui_session, CodexPhase,
+    TerminalProvider,
 };
 use anyhow::{ensure, Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -410,6 +411,7 @@ pub(crate) fn take_over(
         source.socket.is_some() && !entry.candidate.is_active() && entry.source_path == archived;
     ensure!(
         entry.candidate.sid == *sid
+            && entry.candidate.cwd == source.cwd
             && source.program == *program
             && (source.path == entry.source_path || left_archived),
         stale()
@@ -418,19 +420,15 @@ pub(crate) fn take_over(
     // 状态，不再发信号或归档；留在归档目录的同一个文件先独立恢复到原位。
     if !entry.candidate.is_active() {
         if let Some(socket) = source.socket.as_ref().filter(|_| left_archived) {
-            ensure!(
-                same_file(source, &archived) && !source.path.try_exists()?,
-                stale()
-            );
+            ensure!(!source.path.try_exists()?, stale());
+            confirm_shared_release(&archived, sid, source)?;
             run_cli(
                 release_command(program, "unarchive", socket)?.arg(sid),
                 runtime,
                 &source.cwd,
             )?;
         }
-        let mut released = entry.clone();
-        released.source_path = source.path.clone();
-        return confirm_released(&released, &observation, source);
+        return confirm_released(&observation, source);
     }
     if let Some(socket) = &source.socket {
         // 旧版 CLI 可能不支持独立恢复。先确认参数可用，再操作源会话。
@@ -465,27 +463,43 @@ pub(crate) fn take_over(
             })
         },
     )?;
-    confirm_released(entry, &observation, source)
+    confirm_released(&observation, source)
+}
+
+/// 同一文件可追加多轮。撤销归档前和提交绑定前都要对照发卡时的轮次。
+fn confirm_shared_release(path: &Path, sid: &str, source: &Source) -> Result<()> {
+    ensure!(same_file(source, path), stale());
+    let before = path.metadata()?;
+    let parsed = parse_codex_tui_session(path)?.context(stale())?;
+    ensure!(
+        parsed.id == sid
+            && parsed.cwd.as_ref() == Some(&source.cwd)
+            && matches!(parsed.phase, CodexPhase::Completed(_) | CodexPhase::Aborted)
+            && same_turn(source, path, parsed.turn_id.as_deref())?
+            && open_processes(path)?.is_empty(),
+        stale()
+    );
+    let after = path.metadata()?;
+    ensure!(
+        same_file(source, path)
+            && before.len() == after.len()
+            && before.modified()? == after.modified()?,
+        stale()
+    );
+    Ok(())
 }
 
 /// 源释放后的复验，首次接管和原卡重试共用。
-fn confirm_released(
-    entry: &HeadlessRecallCandidate,
-    observation: &RecallSourceObservation,
-    source: &Source,
-) -> Result<()> {
+fn confirm_released(observation: &RecallSourceObservation, source: &Source) -> Result<()> {
     if source.socket.is_some() {
-        ensure!(same_file(source, &entry.source_path), stale());
-        let mut released = entry.clone();
-        released.candidate.live_pid = None;
-        return ensure_not_open(&released);
+        return confirm_shared_release(&source.path, &observation.sid, source);
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while probe_exact_process(&observation.process)? != ExactProcessStatus::Gone {
         ensure!(Instant::now() < deadline, stale());
         std::thread::sleep(Duration::from_millis(50));
     }
-    ensure!(same_file(source, &entry.source_path), stale());
+    ensure!(same_file(source, &source.path), stale());
     // 旧版独立 TUI 响应退出时可能来不及写 turn_aborted。只在已确认该进程退出、
     // 文件稳定且无人打开时接受原轮次。历史卡和共享服务仍要求明确的终态。
     let before = source.path.metadata()?;
@@ -498,7 +512,7 @@ fn confirm_released(
             && before.modified()? == after.modified()?
             && parsed.id == observation.sid
             && parsed.cwd.as_ref() == Some(&source.cwd)
-            && same_turn(source, parsed.turn_id.as_deref())?
+            && same_turn(source, &source.path, parsed.turn_id.as_deref())?
             && open_processes(&source.path)?.is_empty(),
         stale()
     );
@@ -507,12 +521,15 @@ fn confirm_released(
 
 /// 卡片记下的轮次退出后仍是最后一轮。记录时尾部已没有轮次事件的，只能确认之后追加的内容
 /// 没有开始新一轮；退出时补写的 turn_aborted 会带上原轮次的 ID，不能按相等比较。
-fn same_turn(source: &Source, last_turn: Option<&str>) -> Result<bool> {
+fn same_turn(source: &Source, path: &Path, last_turn: Option<&str>) -> Result<bool> {
     const APPENDED_LIMIT: u64 = 2 * 1024 * 1024;
     let (None, Some(len)) = (&source.turn_id, source.untracked_len) else {
         return Ok(last_turn == source.turn_id.as_deref());
     };
-    let mut file = std::fs::File::open(&source.path)?;
+    let mut file = std::fs::File::open(path)?;
+    if file.metadata()?.len() < len {
+        return Ok(false);
+    }
     file.seek(std::io::SeekFrom::Start(len))?;
     let mut appended = Vec::new();
     file.take(APPENDED_LIMIT + 1).read_to_end(&mut appended)?;
@@ -655,13 +672,33 @@ mod tests {
             program: Some(source.program.clone()),
             env: Vec::new(),
         };
-        take_over(
-            &released_entry(sid, &cwd, &archived),
-            &store,
-            &observation.id,
-            &runtime,
-        )
-        .unwrap();
+        let retry = |path: &Path| {
+            take_over(
+                &released_entry(sid, &cwd, path),
+                &store,
+                &observation.id,
+                &runtime,
+            )
+        };
+        let mut changed = meta.clone();
+        changed["payload"]["cwd"] = home.to_str().unwrap().into();
+        fs::write(&archived, format!("{changed}\n{done}\n")).unwrap();
+        assert!(retry(&archived).is_err());
+        assert!(same_file(&source, &archived) && !source.path.exists());
+        let mut later = done.clone();
+        later["payload"]["turn_id"] = "later".into();
+        fs::write(&archived, format!("{meta}\n{later}\n")).unwrap();
+        assert!(retry(&archived).is_err());
+        assert!(same_file(&source, &archived) && !source.path.exists());
+        fs::rename(&archived, &source.path).unwrap();
+        assert!(retry(&source.path).is_err());
+        fs::rename(&source.path, &archived).unwrap();
+        fs::write(&archived, format!("{meta}\n{done}\n")).unwrap();
+        let writer = fs::File::open(&archived).unwrap();
+        assert!(retry(&archived).is_err());
+        assert!(same_file(&source, &archived) && !source.path.exists());
+        drop(writer);
+        retry(&archived).unwrap();
         assert!(same_file(&source, &source.path) && !archived.exists());
     }
 
