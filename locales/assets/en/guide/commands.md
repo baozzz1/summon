@@ -27,7 +27,7 @@ DM commands retain text receipts.
 - /clear: rotate native session with confirmation card.
 - /cd <path>: change this session's working directory.
 - `/cd --all` copies this bot’s configured group directory to enabled bots you can operate in this group on the same host. Use `/cd --all ~/project` for an existing directory, including spaces without quotes. Group chats only. Paths typed in the group are public to its members. To keep them private, open the panel’s direct-message directory picker, select “Apply to group” and confirm.
-- Membership, cross-app identity and permissions are checked per bot. Unverified, Bridge and remote-controlled targets are skipped. The receipt summarizes saved settings. Running tasks continue. Claude terminals try to switch between turns and new sessions use the saved directory. Check runtime paths with `/pwd`.
+- Membership, cross-app identity and permissions are checked per bot. Unverified, Bridge and remote-controlled targets are skipped. The receipt summarizes saved settings. Running tasks continue. Claude terminals try to switch between turns and new sessions use the saved directory. Review any terminal prompts yourself. Check runtime paths with `/pwd`.
 - /pwd: read-only configured startup directory plus actual runtime cwd if running,
   with drift reported. No agent start. Authorized users only; full host paths are
   sent privately, not shown in groups.

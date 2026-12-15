@@ -208,6 +208,18 @@ fn group_workdir_routes_only_members_maps_open_ids_and_preserves_other_chats() {
         ),
         ("outside", "on_owner", vec![OUTSIDE], None),
         (
+            "incomplete",
+            "on_owner",
+            vec![r#"{"code":0,"data":{"items":[],"page_token":"next"}}"#],
+            Some(Outcome::Unavailable),
+        ),
+        (
+            "malformed",
+            "on_owner",
+            vec![r#"{"code":0,"data":{"items":[],"has_more":"false"}}"#],
+            Some(Outcome::Unavailable),
+        ),
+        (
             "mismatch",
             "ou_owner",
             vec![
@@ -304,4 +316,50 @@ fn stale_private_workdir_card_cannot_update_after_leaving() {
     let core = Core::new(HashMap::new(), HashMap::new(), vec![]);
     assert_eq!(run(&core, &fc, &b), summon_i18n::text!("group_cd.denied"));
     server.join().unwrap();
+}
+
+#[test]
+fn source_identity_must_match_before_cache_or_cross_bot_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let source = agent(root, "source", "ou_owner");
+    let target = agent(root, "target", "on_other");
+    let (fc, server) = mock(vec![
+        r#"{"code":1,"data":{"user":{"open_id":"ou_owner","union_id":"on_other"}}}"#,
+        r#"{"code":0,"data":{"user":{"open_id":"ou_other","union_id":"on_other"}}}"#,
+        r#"{"code":0,"data":{"user":{"open_id":"ou_owner","union_id":"on_owner"}}}"#,
+    ]);
+    let mut b = batch(&source, root);
+    for _ in 0..2 {
+        Arc::make_mut(&mut b.request).union = fc.resolve_union_id("ou_owner");
+        assert!(b.request.union.is_empty());
+        assert!(!b.current_source());
+        assert!(!b.request.allowed(&target, ""));
+    }
+    assert_eq!(fc.resolve_union_id("ou_owner"), "on_owner");
+    server.join().unwrap();
+    assert_eq!(fc.resolve_union_id("ou_owner"), "on_owner");
+}
+
+#[test]
+fn group_workdir_never_answers_a_menu_or_retries_on_timeout() {
+    let source = include_str!("../chat_thread.rs");
+    let arm = source
+        .split_once("ThreadMsg::GroupWorkdir(path) => {")
+        .unwrap()
+        .1
+        .split_once("ThreadMsg::SwitchApply {")
+        .unwrap()
+        .0;
+    assert_eq!(arm.matches(".send_command_once(").count(), 1);
+    assert!(arm.contains("InjectGate::IdleOnly"));
+    for unsafe_action in [
+        "send_enter(",
+        "send_key(",
+        "poll_switch_confirm(",
+        "send_line_for_driver(",
+        "inject_command(",
+    ] {
+        assert!(!arm.contains(unsafe_action), "{unsafe_action}");
+    }
 }

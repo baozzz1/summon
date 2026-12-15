@@ -7,7 +7,7 @@
   "group_cd.invalid": "请选择存在的绝对路径或 ~/ 下的目录。省略路径时需先为当前 Bot 设置有效目录。",
   "group_cd.busy": "本群正在统一工作目录，请等本次操作结束后再试。",
   "group_cd.unavailable": "当前无法确认本群的 Bot，请稍后再试。",
-  "group_cd.summary": "本群工作目录 · 本机 Bot 已保存 {saved} 个，权限不足 {denied} 个，未确认 {unavailable} 个，写入失败 {failed} 个。\n运行中的任务不会中断。已保存的目录供下次启动使用，现有 Claude 终端会在轮间尝试切换，可用 /pwd 核实。",
+  "group_cd.summary": "本群工作目录 · 本机 Bot 已保存 {saved} 个，权限不足 {denied} 个，未确认 {unavailable} 个，写入失败 {failed} 个。\n运行中的任务不会中断。已保存的目录供下次启动使用，现有 Claude 终端在轮间尝试切换，若弹窗请自行确认，可用 /pwd 核实。",
   "group_cd.saved": "已保存",
   "group_cd.failed": "写入失败",
   "group_cd.button": "本群统一",

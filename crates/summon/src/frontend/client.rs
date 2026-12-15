@@ -925,7 +925,9 @@ impl FeishuClient {
             {
                 return Ok(true);
             }
-            let has_more = response["data"]["has_more"].as_bool().unwrap_or(false);
+            let has_more = response["data"]["has_more"]
+                .as_bool()
+                .ok_or_else(|| anyhow::anyhow!(summon_i18n::format!("r335718a421")))?;
             if !has_more {
                 return Ok(false);
             }
@@ -1011,10 +1013,13 @@ impl FeishuClient {
             anyhow::bail!(summon_i18n::format!("r2181d626b4"));
         }
         let v: serde_json::Value = serde_json::from_str(&body)?;
-        Ok(v["data"]["user"]["union_id"]
-            .as_str()
-            .unwrap_or("")
-            .to_string())
+        let user = &v["data"]["user"];
+        // 通讯录字段受可见性限制。若响应回显查询键，必须与请求一致才能缓存映射。
+        anyhow::ensure!(
+            v["code"] == 0 && user.get("open_id").is_none_or(|id| id == open_id),
+            summon_i18n::text!("group_cd.unknown_identity")
+        );
+        Ok(user["union_id"].as_str().unwrap_or_default().to_string())
     }
 
     /// 把群 chat_id 解析成群名(带缓存)。缺权限(im:chat:readonly)/失败/dry_run 回退「群聊」。
@@ -1648,8 +1653,8 @@ impl FeishuClient {
             .map_err(|e| anyhow::anyhow!(summon_i18n::format!("rfb092f0969")))?;
         anyhow::ensure!(
             v["code"] == 0
-                && v["data"]["user"]["union_id"]
-                    .as_str()
+                && v["data"]["user"]
+                    .get("union_id")
                     .is_none_or(|id| id == union_id),
             summon_i18n::text!("group_cd.unknown_identity")
         );

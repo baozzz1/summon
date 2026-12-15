@@ -7,7 +7,7 @@
   "group_cd.invalid": "Choose an existing absolute directory or a path under ~/. To omit the path, configure a valid directory for this bot first.",
   "group_cd.busy": "A directory change is already running for this group. Try again after it finishes.",
   "group_cd.unavailable": "Could not verify the bots in this group. Please try again.",
-  "group_cd.summary": "Group working directory · Local bots saved {saved}, unauthorized {denied}, unconfirmed {unavailable}, write failed {failed}.\nRunning tasks continue. Saved directories apply at the next start. Active Claude terminals try to switch between turns. Check with /pwd.",
+  "group_cd.summary": "Group working directory · Local bots saved {saved}, unauthorized {denied}, unconfirmed {unavailable}, write failed {failed}.\nRunning tasks continue. Saved directories apply at the next start. Active Claude terminals try to switch between turns. Review any prompts yourself. Check with /pwd.",
   "group_cd.saved": "Saved",
   "group_cd.failed": "Write failed",
   "group_cd.button": "Apply to group",
