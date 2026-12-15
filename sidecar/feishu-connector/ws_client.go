@@ -467,9 +467,9 @@ func (s *wsSession) run() wsSessionResult {
 	go s.pingLoop()
 
 	s.connWG.Wait()
+	disconnectedAt := time.Now()
 	s.drainHandlers()
 
-	now := time.Now()
 	s.stateMu.Lock()
 	reason := s.reason
 	closeErr := s.closeErr
@@ -482,12 +482,12 @@ func (s *wsSession) run() wsSessionResult {
 	res := wsSessionResult{
 		Connected:    true,
 		Reason:       reason,
-		ConnectedFor: now.Sub(s.connectedAt),
+		ConnectedFor: disconnectedAt.Sub(s.connectedAt),
 		Err:          closeErr,
 	}
 	if !lastPongAt.IsZero() {
 		res.HasPong = true
-		res.LastPongAge = now.Sub(lastPongAt)
+		res.LastPongAge = disconnectedAt.Sub(lastPongAt)
 	}
 	return res
 }

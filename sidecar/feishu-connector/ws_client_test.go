@@ -1774,7 +1774,7 @@ func TestWSClientHandlerPanicSanitizesURLSecrets(t *testing.T) {
 		t.Fatal("timed out waiting for panicking event handler")
 	}
 
-	// Wait briefly for deferred recover() log write before canceling.
+	// Cancel session and wait for Run() to drain the panicking handler's deferred recover() log.
 	cancel()
 	<-runDone
 
