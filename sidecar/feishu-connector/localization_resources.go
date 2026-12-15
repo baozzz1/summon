@@ -25,8 +25,9 @@ var localeMessages = map[string]map[string]string{
 		"ge2c6751f82": "收到",
 		"g08d8564ba1": "📎 [转发消息:处理繁忙，请稍后重试]",
 		"gc39dcdbf86": "capture-one: config 里没有 app",
-		"re7e6dbe4b0": "%s [summon-sidecar] websocket 断开 app=%s 已连=%s %s 后重连\n",
-		"r8adecc4682": "%s [summon-sidecar] websocket 未连上 app=%s 本轮耗时=%s %s 后重试\n",
+		"re7e6dbe4b0": "%s [summon-sidecar] websocket 断开 app=%s reason=%s connected_for=%s last_pong_age=%s reconnect_in=%s\n",
+		"r8adecc4682": "%s [summon-sidecar] websocket 未连上 app=%s reason=%s connected_for=%s last_pong_age=%s reconnect_in=%s\n",
+		"r9c4b2e81a7": "%s [summon-sidecar] websocket 重连恢复 app=%s recover_ms=%s\n",
 	},
 	"en": {
 		"gafdbda6868": "[Received a %s message]",
@@ -51,7 +52,8 @@ var localeMessages = map[string]map[string]string{
 		"ge2c6751f82": "Received",
 		"g08d8564ba1": "📎 [Forwarded messages: processing is busy; please retry later]",
 		"gc39dcdbf86": "capture-one: config has no app",
-		"re7e6dbe4b0": "%s [summon-sidecar] websocket disconnected app=%s connected_for=%s reconnect_in=%s\n",
-		"r8adecc4682": "%s [summon-sidecar] websocket connection failed app=%s attempt_duration=%s retry_in=%s\n",
+		"re7e6dbe4b0": "%s [summon-sidecar] websocket disconnected app=%s reason=%s connected_for=%s last_pong_age=%s reconnect_in=%s\n",
+		"r8adecc4682": "%s [summon-sidecar] websocket connection failed app=%s reason=%s connected_for=%s last_pong_age=%s reconnect_in=%s\n",
+		"r9c4b2e81a7": "%s [summon-sidecar] websocket reconnected app=%s recover_ms=%s\n",
 	},
 }

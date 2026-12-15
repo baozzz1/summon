@@ -123,6 +123,7 @@ pub const SIDECAR_TEMPLATES: &[Template] = &[
     t("[Error] {} connect failed, err: {}"),
     t("re7e6dbe4b0"),
     t("r8adecc4682"),
+    t("r9c4b2e81a7"),
 ];
 
 /// 模板切成字面段:`n` 个占位符对应 `n + 1` 段(首尾可以是空串)。

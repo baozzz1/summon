@@ -25,7 +25,6 @@ import (
 	callback "github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	larkdrive "github.com/larksuite/oapi-sdk-go/v3/service/drive/v1"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
-	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 )
 
 // 与 daemon 经 stdin 下发的配置
@@ -1635,145 +1634,205 @@ func captureOne(cfg config) int {
 	}
 	app := cfg.Apps[0]
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan struct{})
 	var once sync.Once
 	handler := captureDispatcher(os.Stdout, func() {
 		once.Do(func() { close(done); cancel() })
 	})
-	opts := []larkws.ClientOption{
-		larkws.WithEventHandler(handler),
-		larkws.WithLogLevel(larkcore.LogLevelError), // 日志压到 stderr,别污染 stdout 的 JSON 行
-	}
-	if app.Domain == "larksuite.com" || app.Domain == "open.larksuite.com" {
-		opts = append(opts, larkws.WithDomain("https://open.larksuite.com"))
-	}
-	cli := larkws.NewClient(app.AppID, app.AppSecret, opts...)
-	err := cli.Start(ctx) // 阻塞;捕获后 cancel 使其返回
+	cli := newWSClient(wsClientConfig{
+		AppID:        app.AppID,
+		AppSecret:    app.AppSecret,
+		Domain:       wsDomainForApp(app.Domain),
+		EventHandler: handler,
+	})
+	res := cli.Run(ctx)
 	select {
 	case <-done:
 		return 0
 	default:
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "capture-one start: %v\n", err)
+		if res.Err != nil {
+			fmt.Fprintf(os.Stderr, "capture-one start: %v\n", res.Err)
 			return 1
 		}
 		return 0
 	}
 }
 
-// 单连接监督的退避阈值。WHY(治本):larkws SDK(v3.9.4)默认 autoReconnect=true 时,连接被
-// 1006 踢后每个 receiveMessageLoop goroutine 各自调 reconnect()→connect();connect() 开头
-// `if c.conn != nil return` 的去重在锁外读、被并发掏空 → 多 goroutine 各拨一条**真实** WS、
-// c.conn 互相覆盖 → 被覆盖的真连接仍活着但句柄丢失、cli.Close() 关不掉 → 同一 app 累积多条连
-// 接互相踢飞、入站全丢。**飞书一个 app 只允许一条 WS**,故这是致命的。
-// 修法是从根上杜绝并发重连:WithAutoReconnect(false) 关掉 SDK 内部重连,由本进程**串行**地
-// 一次只持一条连接、断了才退避重连。永远单连接,飞书不踢,无累积、无泄漏。
+// 单连接监督的退避阈值。飞书一个 app 仅允许一条长连接，由本进程串行维护唯一连接并在断线后退避重连。
 const (
-	// 重连退避下限。WHY:断开后别立刻重拨给飞书/网络再添堵;3s 起步。
-	reconnectBackoffMin = 3 * time.Second
-	// 重连退避上限。WHY:封顶 60s,既不无限拉长恢复、又不高频重试。
-	reconnectBackoffMax = 60 * time.Second
-	// 一条连接稳定挂够这么久,就把退避清回下限。WHY:一次性抖动不该永久抬高退避;连上后
-	// 稳态≥120s 视为康复,下次再断从最小退避起步。慢速累积(分钟级)因每条连接都先稳够
-	// 120s 再断,故退避不会逐次升级 —— 永远从最小退避快速重连,不退化成长时间不可用。
+	reconnectBackoffMin  = 3 * time.Second
+	reconnectBackoffMax  = 60 * time.Second
 	reconnectStableReset = 120 * time.Second
 )
 
-// nextReconnectBackoff 给定上一条连接稳定挂了多久(connectedFor)与当前退避值,算出下一次
-// 重连前的退避。纯函数,便于单测:连接稳够 reconnectStableReset 就回到下限(慢速累积不升级
-// 退避);否则翻倍并封顶 max(快速反复断开才指数退避)。
-// WHY 用「上条连接活了多久」而非「窗口内事件计数」作判据:真实故障是分钟级慢速累积,任何
-// 短窗爆发率阈值都会漏判(且多 app 摊薄更测不到);改看每条连接的存活时长后,无论断开间隔
-// 多稀疏,每次断开都会触发一次串行重连,结构上不可能"漏掉一次断开不重连"。
+// nextReconnectBackoff 根据上一条连接持续时长计算下一次重连退避：
+// 稳态达到 reconnectStableReset 后重置回下限，否则指数退避并封顶。
 func nextReconnectBackoff(cur, connectedFor time.Duration) time.Duration {
-	if connectedFor >= reconnectStableReset {
-		return reconnectBackoffMin
+	return nextReconnectBackoffWithBounds(
+		cur,
+		connectedFor,
+		reconnectBackoffMin,
+		reconnectBackoffMax,
+		reconnectStableReset,
+	)
+}
+
+func nextReconnectBackoffWithBounds(cur, connectedFor, minBackoff, maxBackoff, stableReset time.Duration) time.Duration {
+	if connectedFor >= stableReset {
+		return minBackoff
 	}
 	next := cur * 2
-	if next < reconnectBackoffMin {
-		next = reconnectBackoffMin
+	if next < minBackoff {
+		next = minBackoff
 	}
-	if next > reconnectBackoffMax {
-		next = reconnectBackoffMax
+	if next > maxBackoff {
+		next = maxBackoff
 	}
 	return next
 }
 
-// runApp 串行维护单个 app 的唯一一条 WS 连接:关掉 SDK 自动重连,每轮起一个全新 client、
-// Start 一条连接;连接断开(onDisconnected)或 Start 自己返回(致命/首连失败)就 Close 收尾、
-// 退避后重连。任一时刻该 app 最多一条连接,杜绝并发重连建多条的泄漏(治本)。
+type appRunOptions struct {
+	Domain           string
+	HTTPClient       *http.Client
+	NetDialContext   func(ctx context.Context, network, addr string) (net.Conn, error)
+	PingInterval     time.Duration
+	PingGrace        time.Duration
+	WriteTimeout     time.Duration
+	BootstrapTimeout time.Duration
+	HandshakeTimeout time.Duration
+	BackoffMin       time.Duration
+	BackoffMax       time.Duration
+	StableReset      time.Duration
+	LogOutput        io.Writer
+	EventHandler     *dispatcher.EventDispatcher
+	OnConnected      func()
+	OnSessionEnd     func(wsSessionResult)
+}
+
+// runApp 串行维护单个 app 的唯一一条长连接，在断线或建连失败后按指数退避重连。
 func runApp(app appCfg, sk *sink) {
+	runAppLoop(context.Background(), app, sk, appRunOptions{})
+}
+
+func runAppLoop(ctx context.Context, app appCfg, sk *sink, opts appRunOptions) {
 	appID := app.AppID
-	backoff := reconnectBackoffMin
-	for {
-		// disconnected 容量 1:SDK 的 onDisconnected 在连接关闭时回调一次(autoReconnect=false
-		// 时 SDK 不会自行重连),我们据此结束本轮、退避后重连。buffered 防回调阻塞在 SDK goroutine。
-		disconnected := make(chan struct{}, 1)
-		handler := buildEventDispatcher(app, sk)
-		opts := []larkws.ClientOption{
-			larkws.WithEventHandler(handler),
-			// SDK 的 Info 连接日志会打印带临时 access_key/ticket 的完整 WS URL；业务错误已
-			// 由 OnError 结构化上报，生产日志只保留 Error，绝不把连接凭据写入 daemon.log。
-			larkws.WithLogLevel(larkcore.LogLevelError),
-			// 治本开关:关掉 SDK 内部自动重连。否则 1006 后多 goroutine 并发重连建多条真连接、
-			// c.conn 互相覆盖、Close 关不掉,累积互踢。关掉后永远单连接,重连由本循环串行驱动。
-			larkws.WithAutoReconnect(false),
-			// 连接关闭:发一次信号让本轮退避后重连(非阻塞,容量 1 去重)。
-			larkws.WithOnDisconnected(func() {
-				select {
-				case disconnected <- struct{}{}:
-				default:
-				}
-			}),
-			larkws.WithOnError(func(err error) {
-				if writeErr := sk.write(outEvent{Type: "error", AppID: appID, Detail: err.Error()}); writeErr != nil {
-					fmt.Fprintf(os.Stderr, "deliver websocket error for %s: %v\n", appID, writeErr)
-				}
-			}),
-		}
-		if app.Domain == "larksuite.com" || app.Domain == "open.larksuite.com" {
-			opts = append(opts, larkws.WithDomain("https://open.larksuite.com"))
-		}
-		cli := larkws.NewClient(app.AppID, app.AppSecret, opts...)
+	backoffMin := opts.BackoffMin
+	if backoffMin <= 0 {
+		backoffMin = reconnectBackoffMin
+	}
+	backoffMax := opts.BackoffMax
+	if backoffMax <= 0 {
+		backoffMax = reconnectBackoffMax
+	}
+	if backoffMax < backoffMin {
+		backoffMax = backoffMin
+	}
+	stableReset := opts.StableReset
+	if stableReset <= 0 {
+		stableReset = reconnectStableReset
+	}
+	logOut := opts.LogOutput
+	if logOut == nil {
+		logOut = os.Stderr
+	}
+	domain := opts.Domain
+	if domain == "" {
+		domain = wsDomainForApp(app.Domain)
+	}
 
-		// Start 首连成功后内部是 select{} 永久阻塞(连接活着就一直 park);放 goroutine 里跑。
-		// 它"自己返回"只发生在首连失败 / 凭据致命(autoReconnect=false 时不再内部重连)。
-		started := time.Now()
-		done := make(chan struct{})
-		go func() {
-			if err := cli.Start(context.Background()); err != nil {
-				if writeErr := sk.write(outEvent{Type: "error", AppID: appID, Detail: err.Error()}); writeErr != nil {
-					fmt.Fprintf(os.Stderr, "deliver startup error for %s: %v\n", appID, writeErr)
+	backoff := backoffMin
+	hasConnectedOnce := false
+	var disconnectedAt time.Time
+
+	for ctx.Err() == nil {
+		handler := opts.EventHandler
+		if handler == nil {
+			handler = buildEventDispatcher(app, sk)
+		}
+		cli := newWSClient(wsClientConfig{
+			AppID:            app.AppID,
+			AppSecret:        app.AppSecret,
+			Domain:           domain,
+			EventHandler:     handler,
+			HTTPClient:       opts.HTTPClient,
+			NetDialContext:   opts.NetDialContext,
+			PingInterval:     opts.PingInterval,
+			PingGrace:        opts.PingGrace,
+			WriteTimeout:     opts.WriteTimeout,
+			BootstrapTimeout: opts.BootstrapTimeout,
+			HandshakeTimeout: opts.HandshakeTimeout,
+			LogOutput:        logOut,
+			OnConnected: func() {
+				now := time.Now()
+				if hasConnectedOnce && !disconnectedAt.IsZero() {
+					recoverMs := now.Sub(disconnectedAt).Milliseconds()
+					if recoverMs < 0 {
+						recoverMs = 0
+					}
+					fmt.Fprintf(logOut, localized("r9c4b2e81a7"),
+						now.Format("2006/01/02 15:04:05.000000"),
+						appID,
+						strconv.FormatInt(recoverMs, 10),
+					)
+					disconnectedAt = time.Time{}
 				}
+				hasConnectedOnce = true
+				if opts.OnConnected != nil {
+					opts.OnConnected()
+				}
+			},
+			OnError: func(err error) {
+				if sk == nil {
+					return
+				}
+				if writeErr := sk.write(outEvent{Type: "error", AppID: appID, Detail: err.Error()}); writeErr != nil {
+					fmt.Fprintf(logOut, "deliver websocket error for %s: %v\n", appID, writeErr)
+				}
+			},
+		})
+
+		res := cli.Run(ctx)
+		if opts.OnSessionEnd != nil {
+			opts.OnSessionEnd(res)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+
+		now := time.Now()
+		if res.Connected && disconnectedAt.IsZero() {
+			disconnectedAt = now
+		}
+
+		reason := res.Reason
+		if reason == "" {
+			if res.Connected {
+				reason = wsReasonReadError
+			} else {
+				reason = wsReasonConnectFailed
 			}
-			close(done)
-		}()
-
-		// 等"连接断开"或"Start 自己返回"任一发生。Start 首连成功后永久阻塞,故它返回即从没连上。
-		connected := true
-		select {
-		case <-disconnected:
-		case <-done:
-			connected = false
 		}
-		// 收尾:Close 幂等地断开并置 autoReconnect=false(已是 false)。注意 Start 首连成功后的
-		// select{} 不会因 Close 返回,那个 goroutine 在连接断开后会因 receiveMessageLoop 退出而
-		// 不再持有连接,但 select{} 仍 park(SDK 设计如此,不可达地泄漏一个空 goroutine;每 app
-		// 一条连接、仅在断开时新建一轮,频率极低、可接受)。
-		cli.Close()
-
-		connectedFor := time.Since(started)
-		// 断开时刻是「消息没送达」的排查锚点:这段窗口内飞书推送失败,之后按退避重投。
-		// stderr 原样落进 sidecar.log、没有外层时间戳,时间得自己带上。
-		now := time.Now().Format("2006/01/02 15:04:05.000000")
-		if connected {
-			fmt.Fprintf(os.Stderr, localized("re7e6dbe4b0"),
-				now, appID, connectedFor.Round(time.Second), backoff)
+		lastPongAge := "none"
+		if res.HasPong {
+			lastPongAge = formatWSDuration(res.LastPongAge)
+		}
+		nowStr := now.Format("2006/01/02 15:04:05.000000")
+		if res.Connected {
+			fmt.Fprintf(logOut, localized("re7e6dbe4b0"),
+				nowStr, appID, reason, formatWSDuration(res.ConnectedFor), lastPongAge, backoff)
 		} else {
-			fmt.Fprintf(os.Stderr, localized("r8adecc4682"),
-				now, appID, connectedFor.Round(time.Second), backoff)
+			fmt.Fprintf(logOut, localized("r8adecc4682"),
+				nowStr, appID, reason, formatWSDuration(0), lastPongAge, backoff)
 		}
-		time.Sleep(backoff)
-		backoff = nextReconnectBackoff(backoff, connectedFor)
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff = nextReconnectBackoffWithBounds(backoff, res.ConnectedFor, backoffMin, backoffMax, stableReset)
 	}
 }
