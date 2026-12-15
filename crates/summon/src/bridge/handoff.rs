@@ -1483,6 +1483,14 @@ where
     }
     // 安全边界也在原语内做最后一次现测。recall 用 `claude agents` 查 exact SID/PID 仍活跃；
     // coordinator 用 durable lifecycle + locator identity。闭包返回后再做一次 exact 复验再 kill。
+    signal_exact_interactive_source(expected, verify_safe_boundary)
+}
+
+/// 仅供外部交互进程使用。调用方先验证各自的会话文件，再在此处复验唯一归属和进程指纹。
+pub(super) fn signal_exact_interactive_source(
+    expected: &ProcessFingerprint,
+    verify_safe_boundary: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     verify_safe_boundary().context(summon_i18n::text!("r43e196a8f5"))?;
     if check_source_process(expected) != ProcessCheck::AliveExact {
         bail!(summon_i18n::format!("r9938651d3d"));

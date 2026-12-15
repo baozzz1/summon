@@ -47,7 +47,7 @@ export const BUILTIN: Record<string, unknown> = {
   "claude.status_line_in_managed_sessions": true,
   "macos.agent_privacy_identity": true,
   "messaging.default_model_by_cli": {},
-  "messaging.efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+  "messaging.efforts": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
   "sentinel.enabled": false,
   "sentinel.dry_run": false,
   "sentinel.fast_interval_secs": 15,

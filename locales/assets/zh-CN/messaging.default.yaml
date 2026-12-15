@@ -706,9 +706,7 @@ codex_platform_tools: false
 # 与 models_by_cli 同样是 per-key 合并:只钉自己在乎的那个 CLI,其余跟随升级。
 default_model_by_cli: {}
 
-# 会话控制面板/onboard 上可选的逻辑 effort 档位(规范全集 none<minimal<low<medium<high<xhigh<max
-# <ultra 的子集);最终再与各 CLI 合法集求交 —— ultra 只有 codex 收,claude 桶会自动滤掉它,
-# 不必也不该在这里按 CLI 分列。只服务 claude/codex/agy(cursor 档位烤在 model 名里)。
+# 会话控制面板和 onboard 的候选档位。各 CLI 按自身支持的档位过滤这份列表。
 efforts:
   - low
   - medium
@@ -716,6 +714,7 @@ efforts:
   - xhigh
   - max
   - ultra
+  - persistent
 
 # slash 准入黑名单(owner 2026-08-14:准入从白名单/采样池**反转**为可配置黑名单)。
 # 默认放行 —— 不在这张名单里、也不在采样池里的命令走通用执行器(注入前仍要正向证明输入态,

@@ -1696,34 +1696,38 @@ mod tests {
         pool.evict(&agent.name, TAG);
     }
 
-    /// 非法 effort:丢掉 effort 降级跑完本轮,**不 panic、不阻断**(同 launch 路的 fail-closed 分层)。
+    /// 逐轮校验档位，合法的 persistent 原样发送，非法值省略且不阻断本轮。
     #[test]
-    fn illegal_effort_is_dropped_instead_of_failing_the_turn() {
+    fn persistent_effort_reaches_turn_start_and_illegal_effort_is_dropped() {
         let _guard = process_test_guard();
         let (agent, tmp) = agent_with_fake_server(PONG_TURN);
         let pool = RpcPool::new(InFlight::new());
-        let ctx = TurnCtx {
-            effort: Some("telepathy"),
-            ..Default::default()
-        };
-        let out = run_turn(
-            &pool,
-            &spec(&agent),
-            "ping",
-            None,
-            &ctx,
-            &mut |_b| {},
-            &mut |_s| {},
-            &mut |_t| {},
-            &mut |_e| {},
-            &mut |_k| {},
-            &mut |_s| {},
-        )
-        .unwrap();
-        assert_eq!(out.reply.as_deref(), Some("pong"));
+        for effort in ["persistent", "telepathy"] {
+            let ctx = TurnCtx {
+                effort: Some(effort),
+                ..Default::default()
+            };
+            let out = run_turn(
+                &pool,
+                &spec(&agent),
+                "ping",
+                None,
+                &ctx,
+                &mut |_b| {},
+                &mut |_s| {},
+                &mut |_t| {},
+                &mut |_e| {},
+                &mut |_k| {},
+                &mut |_s| {},
+            )
+            .unwrap();
+            assert_eq!(out.reply.as_deref(), Some("pong"));
+        }
         let starts = sent(tmp.path(), "turn/start");
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[0]["params"]["effort"], "persistent");
         assert!(
-            starts[0]["params"].get("effort").is_none(),
+            starts[1]["params"].get("effort").is_none(),
             "非法档位不该被原样发出去"
         );
     }

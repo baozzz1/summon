@@ -398,7 +398,7 @@ fn cursor_cli_args(command: &str) -> Option<&str> {
     Some(wrapper_args)
 }
 
-fn lsof_names(pids: &[u32], cwd_only: bool) -> HashMap<u32, Vec<PathBuf>> {
+pub(crate) fn lsof_names(pids: &[u32], cwd_only: bool) -> HashMap<u32, Vec<PathBuf>> {
     if pids.is_empty() {
         return HashMap::new();
     }
@@ -761,6 +761,7 @@ pub(crate) struct ParsedCodexSession {
     pub(crate) cwd: Option<String>,
     pub(crate) title: String,
     pub(crate) phase: CodexPhase,
+    pub(crate) turn_id: Option<String>,
     pub(crate) last_event_at: Option<SystemTime>,
 }
 
@@ -789,7 +790,7 @@ fn parse_codex_cli_rollout(path: &Path) -> std::io::Result<Option<ParsedCodexSes
     parse_codex_rollout_with(path, parse_codex_cli_session_meta)
 }
 
-/// Bridge 召回只需 identity + 首条用户任务，不读 rollout 尾部。它接受 Codex CLI/exec 与
+/// Bridge 扫描时只读首行，首条用户任务留到分页后再读。它接受 Codex CLI/exec 与
 /// Codex Desktop 的顶层用户线程；subagent/automation 永远排除。三者共用 Codex 原生 UUID，
 /// 当前 `codex exec resume <UUID>` 都能消费。
 pub(crate) fn parse_codex_recall_metadata(
@@ -802,33 +803,28 @@ pub(crate) fn parse_codex_recall_metadata(
     let Some((id, cwd)) = parse_codex_recall_session_meta(&line) else {
         return Ok(None);
     };
-    let mut title = None;
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            break;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        if value.get("type").and_then(Value::as_str) == Some("event_msg")
-            && value.pointer("/payload/type").and_then(Value::as_str) == Some("user_message")
-        {
-            title = value
-                .pointer("/payload/message")
-                .and_then(Value::as_str)
-                .map(display_title)
-                .filter(|value| !value.is_empty());
-            break;
-        }
-    }
+    let directory = fallback_title(cwd.as_deref().unwrap_or(""), "codex");
+    let title = format!("{directory} · {}", display_title(&id));
     Ok(Some(ParsedCodexSession {
         id,
-        cwd: cwd.clone(),
-        title: title.unwrap_or_else(|| fallback_title(cwd.as_deref().unwrap_or(""), "codex")),
+        cwd,
+        title,
         phase: CodexPhase::Unknown,
+        turn_id: None,
         last_event_at: None,
     }))
+}
+
+/// 只认明确的用户事件。原始 response_item 中的 user 角色也可能是客户端注入的工作区说明。
+pub(crate) fn codex_recall_prompt(path: &Path, sid: &str) -> Option<String> {
+    let mut prefix = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(ROLLOUT_PREFIX_BYTES)
+        .read_to_end(&mut prefix)
+        .ok()?;
+    let (id, _, title) = parse_codex_identity_with(&prefix, parse_codex_recall_session_meta)?;
+    (id == sid).then_some(title).flatten()
 }
 
 pub(crate) fn parse_codex_recall_session(
@@ -872,12 +868,13 @@ fn parse_codex_rollout_with(
             tail.clear();
         }
     }
-    let (phase, last_event_at) = parse_codex_phase(&tail);
+    let (phase, last_event_at, turn_id) = parse_codex_phase(&tail);
     Ok(Some(ParsedCodexSession {
         id,
         cwd: cwd.clone(),
         title: title.unwrap_or_else(|| fallback_title(cwd.as_deref().unwrap_or(""), "codex")),
         phase,
+        turn_id,
         last_event_at,
     }))
 }
@@ -900,22 +897,25 @@ fn parse_codex_identity_with(
 ) -> Option<(String, Option<String>, Option<String>)> {
     let mut lines = bytes.split(|byte| *byte == b'\n');
     let identity = parse_meta(lines.next()?)?;
-    let mut title = None;
-    for line in lines {
-        let Ok(value) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        if title.is_none()
-            && value.get("type").and_then(Value::as_str) == Some("event_msg")
-            && value.pointer("/payload/type").and_then(Value::as_str) == Some("user_message")
-        {
-            title = value
-                .pointer("/payload/message")
-                .and_then(Value::as_str)
-                .map(display_title)
-                .filter(|value| !value.is_empty());
+    let title = lines.find_map(|line| {
+        let value = serde_json::from_slice::<Value>(line).ok()?;
+        if value["type"] != "event_msg" {
+            return None;
         }
-    }
+        let payload = &value["payload"];
+        let text = match payload["type"].as_str()? {
+            "user_message" => payload["message"].as_str()?,
+            "item_completed" if payload["item"]["type"] == "UserMessage" => payload["item"]
+                ["content"]
+                .as_array()?
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .find(|text| !text.trim().is_empty())?,
+            _ => return None,
+        };
+        non_empty(display_title(text))
+    });
     Some((identity.0, identity.1, title))
 }
 
@@ -934,17 +934,34 @@ fn parse_codex_cli_session_meta(line: &[u8]) -> Option<(String, Option<String>)>
     })
 }
 
+/// 只有本机交互式 CLI 可以从召回卡请求交接。桌面、exec 和其它 IDE 只列历史。
+pub(crate) fn parse_codex_tui_session(path: &Path) -> std::io::Result<Option<ParsedCodexSession>> {
+    parse_codex_rollout_with(path, |line| {
+        parse_codex_session_meta_with(line, |payload| {
+            codex_user_thread(payload) && codex_interactive_cli(payload)
+        })
+    })
+}
+
+fn codex_user_thread(payload: &Value) -> bool {
+    !matches!(
+        payload.get("thread_source").and_then(Value::as_str),
+        Some("subagent" | "automation")
+    )
+}
+
+fn codex_interactive_cli(payload: &Value) -> bool {
+    // 通过 app-server 运行的 TUI 和桌面端都可能写入 vscode，按 originator 区分其它 IDE。
+    payload["source"] == "cli"
+        || (payload["source"] == "vscode" && payload["originator"] == "codex-tui")
+}
+
 fn parse_codex_recall_session_meta(line: &[u8]) -> Option<(String, Option<String>)> {
     parse_codex_session_meta_with(line, |payload| {
-        let source = payload.get("source").and_then(Value::as_str);
-        let top_level = !matches!(
-            payload.get("thread_source").and_then(Value::as_str),
-            Some("subagent" | "automation")
-        );
-        let cli = matches!(source, Some("cli" | "exec"));
-        let desktop = source == Some("vscode")
-            && payload.get("originator").and_then(Value::as_str) == Some("Codex Desktop");
-        top_level && (cli || desktop)
+        codex_user_thread(payload)
+            && (codex_interactive_cli(payload)
+                || payload["source"] == "exec"
+                || (payload["source"] == "vscode" && payload["originator"] == "Codex Desktop"))
     })
 }
 
@@ -974,7 +991,8 @@ fn parse_codex_session_meta_with(
     ))
 }
 
-fn parse_codex_phase(bytes: &[u8]) -> (CodexPhase, Option<SystemTime>) {
+fn parse_codex_phase(bytes: &[u8]) -> (CodexPhase, Option<SystemTime>, Option<String>) {
+    let mut turn_id = None;
     let mut phase = CodexPhase::Unknown;
     let mut last_event_at = None;
     for line in bytes.split(|byte| *byte == b'\n') {
@@ -994,6 +1012,20 @@ fn parse_codex_phase(bytes: &[u8]) -> (CodexPhase, Option<SystemTime>) {
         if at.is_some() {
             last_event_at = at;
         }
+        if matches!(
+            kind,
+            "task_started"
+                | "turn_started"
+                | "task_complete"
+                | "turn_completed"
+                | "turn_aborted"
+                | "task_aborted"
+        ) {
+            turn_id = value
+                .pointer("/payload/turn_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
         phase = match kind {
             "task_started" | "turn_started" => CodexPhase::Running,
             "task_complete" | "turn_completed" => {
@@ -1004,7 +1036,7 @@ fn parse_codex_phase(bytes: &[u8]) -> (CodexPhase, Option<SystemTime>) {
             _ => phase,
         };
     }
-    (phase, last_event_at)
+    (phase, last_event_at, turn_id)
 }
 
 fn is_turn_progress(kind: &str) -> bool {
@@ -1039,7 +1071,7 @@ fn non_empty(value: String) -> Option<String> {
     (!value.trim().is_empty()).then_some(value)
 }
 
-fn display_title(value: &str) -> String {
+pub(crate) fn display_title(value: &str) -> String {
     let one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = one_line.chars();
     let clipped = chars.by_ref().take(TITLE_CHARS).collect::<String>();

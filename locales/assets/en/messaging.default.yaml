@@ -497,6 +497,7 @@ efforts:
 - xhigh
 - max
 - ultra
+- persistent
 slash_blacklist:
   default:
   - /login
