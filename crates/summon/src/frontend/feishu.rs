@@ -1793,6 +1793,14 @@ impl Frontend for FeishuFrontend<'_> {
         if self.is_cot(id) {
             return self.settle_cot(id, CotTerminal::Finished("done"));
         }
+        // 独立正文已登记为 Reply，过程卡收尾不能用空卡覆盖它。
+        if content.is_empty() {
+            let card =
+                summon_core::feishu::card_markdown_v2(summon_i18n::text!("reply_receipt.done"));
+            self.fc.update_card(&mid, &card)?;
+            self.stream_map.borrow_mut().remove(&id.0);
+            return Ok(());
+        }
         // 出站 @mention 替换(终态对账的文本是权威全文,必须渲染),文件按钮也在这时挂上。
         let (rendered, buttons) = self.render_reply(&chat_tag_str, content);
         let card = summon_core::feishu::card_markdown_v2_rendered(&rendered);
@@ -3494,8 +3502,16 @@ mod tests {
         frontend.settle_last_sent_as_reply();
         assert!(slot.lock().unwrap().is_none(), "没发过消息就不登记");
 
+        let id = install_pending_cot(&frontend, Vec::new());
+        frontend
+            .stream_map
+            .borrow_mut()
+            .get_mut(&id.0)
+            .unwrap()
+            .transport = StreamTransport::Text;
         frontend.send_message(&chat, "这轮的结论").unwrap();
         frontend.settle_last_sent_as_reply();
+        frontend.stream_finish(id, "").unwrap();
         server.unblock();
         server_thread.join().unwrap();
 

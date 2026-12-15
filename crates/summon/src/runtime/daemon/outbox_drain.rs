@@ -39,7 +39,7 @@ fn ensure_bridge_epoch_current(
     Ok(())
 }
 
-fn ensure_local_delivery_bridge_clear(
+pub(super) fn ensure_local_delivery_bridge_clear(
     epoch: &FeishuEpochIdentity,
     chat_type: &str,
     chat_id: &str,
@@ -384,7 +384,7 @@ fn deliver_outbox_event_with_wal(
             chat_id,
             chat_type,
             text,
-            parent_message_id: _,
+            parent_message_id,
         } => {
             ensure_local_delivery_bridge_clear(
                 &drain_agent.epoch,
@@ -397,7 +397,7 @@ fn deliver_outbox_event_with_wal(
             // frontend 的转义/mention 预算分段，不能把全文再塞回一张超限卡。
             let frontend = record_frontend(agent, fc.as_ref());
             let chat = ChatRef {
-                thread_anchor: None,
+                thread_anchor: parent_message_id.as_deref(),
                 chat_id,
                 chat_type,
                 agent_dir: &agent.state_dir(),
@@ -2312,7 +2312,26 @@ pub(super) fn spawn_outbox_drain(
         // 启动清一次 7 天前归档(best-effort);dead/ 不清。
         store.cleanup_archive(now_unix_ms());
         let deliver = move |ev: &Ev| {
-            with_drain_snapshot(&drain_agents, |agents| deliver_outbox_event(agents, ev))
+            let result =
+                with_drain_snapshot(&drain_agents, |agents| deliver_outbox_event(agents, ev));
+            if let summon_core::outbox::OutboxKind::TurnReply {
+                chat_id, chat_type, ..
+            } = &ev.kind
+            {
+                super::reply_receipt::record(
+                    &ev.agent,
+                    chat_type,
+                    chat_id,
+                    if result.is_ok() {
+                        "retry_ok"
+                    } else {
+                        "retry_error"
+                    },
+                    ev.attempts.saturating_add(1),
+                    result.as_ref().err(),
+                );
+            }
+            result
         };
         let ack_store = bridge_store.clone();
         let on_acked = move |ev: &Ev| bridge_outbox_acked_with_store(ev, &ack_store);

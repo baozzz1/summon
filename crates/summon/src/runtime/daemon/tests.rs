@@ -206,7 +206,13 @@ fn silent_reset_prefixes_are_released_when_the_result_does_not_match() {
             .0
             .unwrap();
             assert_eq!(
-                frontend.payloads.borrow().last().map(String::as_str),
+                frontend
+                    .payloads
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(|s| !s.is_empty())
+                    .map(String::as_str),
                 Some(body)
             );
             assert!(outbox.pending_events().is_empty());
@@ -824,11 +830,28 @@ fn repeated_results_keep_one_terminal_delivery_and_one_failure_reconciliation() 
             assert_eq!(calls.iter().filter(|call| **call == "begin").count(), 1);
             assert_eq!(
                 calls.iter().filter(|call| **call == "card").count(),
-                usize::from(summary)
+                usize::from(summary) + usize::from(failed)
             );
             assert_eq!(
                 calls.iter().filter(|call| **call == "send").count(),
-                usize::from(!summary)
+                usize::from(!summary || failed) + usize::from(failed)
+            );
+            assert_eq!(
+                calls.iter().filter(|call| **call == "fail").count(),
+                usize::from(failed)
+            );
+            assert_eq!(
+                calls.iter().filter(|call| **call == "finish_text").count(),
+                usize::from(!failed)
+            );
+            assert_eq!(
+                frontend
+                    .payloads
+                    .borrow()
+                    .iter()
+                    .filter(|p| p.contains("retry_delivery"))
+                    .count(),
+                usize::from(failed)
             );
             assert_eq!(frontend.settled_replies.get(), usize::from(!failed));
             assert_eq!(outbox.pending_events().len(), usize::from(failed));
@@ -1196,6 +1219,145 @@ fn a_failed_cot_append_keeps_the_same_process_carrier() {
 }
 
 #[test]
+fn reply_receipt_summary_failure_never_marks_process_done() {
+    use summon_core::segment::TurnSegment::{Reply, Thinking};
+    let frontend = EmitterFrontend::new();
+    frontend.fail_card.set(true);
+    frontend.fail_send.set(true);
+    let dir = tempfile::tempdir().unwrap();
+    let chat = badge_chat(dir.path(), "oc_delivery");
+    let text = "答".repeat(2777);
+    let segments = [Thinking("准备".into()), Reply(text.clone())];
+    let mut stream = Some(StreamId(1));
+    let report = finalize_turn_summary(
+        &frontend,
+        &chat,
+        "tester",
+        &mut stream,
+        &segments,
+        &segments,
+        Some(&text),
+        None,
+        true,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(!report.complete);
+    assert_eq!(&*frontend.calls.borrow(), &["card", "send", "fail"]);
+    assert!(stream.is_none());
+}
+
+#[test]
+fn reply_receipt_summary_fallback_confirms_before_completion() {
+    use summon_core::segment::TurnSegment::{Reply, Thinking};
+    let frontend = EmitterFrontend::new();
+    frontend.fail_card.set(true);
+    let dir = tempfile::tempdir().unwrap();
+    let chat = badge_chat(dir.path(), "oc_split");
+    let segments = [Thinking("work".into()), Reply("abcdef".into())];
+    frontend.split_reply_at.set(Some(3));
+    let mut stream = Some(StreamId(2));
+    let report = finalize_turn_summary(
+        &frontend,
+        &chat,
+        "tester",
+        &mut stream,
+        &segments,
+        &segments,
+        Some("abcdef"),
+        None,
+        true,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(report.complete);
+    assert_eq!(
+        &*frontend.calls.borrow(),
+        &["card", "send", "send", "finish_text"]
+    );
+    assert_eq!(&frontend.payloads.borrow()[1..3], &["abc", "def"]);
+}
+
+#[test]
+fn reply_receipt_failed_tail_stays_failed_through_backstop_and_queues_full_text() {
+    let frontend = EmitterFrontend::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut chat = badge_chat(dir.path(), "oc_thread");
+    chat.thread_anchor = Some("om_thread");
+    let outbox = test_outbox(dir.path());
+    frontend.split_reply_at.set(Some(3));
+    frontend.fail_send_after.set(Some(1));
+    frontend.fail_finish.set(true);
+    let mut stream = Some(StreamId(3));
+    let mut emitted = false;
+    let body = "abcPRIVATE-CANARY";
+    let report = deliver_final_reply(
+        &frontend,
+        &chat,
+        "tester",
+        &mut stream,
+        &mut emitted,
+        body,
+        None,
+        false,
+    );
+    assert!(!report.complete && report.any_sent);
+    assert_eq!(stream, Some(StreamId(3)));
+    frontend.fail_finish.set(false);
+    let mut proj = TurnProjector::new(
+        CotEmitter::new(stream),
+        summon_core::progress::TurnProgress::new(),
+        None,
+    );
+    finish_leftover_live_card(
+        &frontend,
+        "tester",
+        &mut proj,
+        LeftoverCardOutcome::Completed.with_delivery(Some(report)),
+    );
+    reconcile_turn_delivery(
+        &outbox,
+        &frontend,
+        &chat,
+        "tester",
+        &mut emitted,
+        None,
+        Some(report),
+        Some(body),
+    );
+    assert_eq!(
+        &*frontend.calls.borrow(),
+        &["send", "send", "fail", "fail", "card"]
+    );
+    let events = outbox.list_due(u64::MAX);
+    assert_eq!(events.len(), 1);
+    let ev = &events[0];
+    let summon_core::outbox::OutboxKind::TurnReply {
+        text,
+        parent_message_id,
+        ..
+    } = &ev.kind
+    else {
+        panic!()
+    };
+    assert_eq!(text, body);
+    assert_eq!(parent_message_id.as_deref(), Some("om_thread"));
+    let payloads = frontend.payloads.borrow();
+    let card = &payloads[4];
+    assert!(!card.contains("PRIVATE-CANARY"));
+    let value: serde_json::Value = serde_json::from_str(card).unwrap();
+    let action =
+        &value["body"]["elements"][1]["columns"][0]["elements"][0]["behaviors"][0]["value"];
+    assert_eq!(action["action"], "retry_delivery");
+    assert_eq!(action["created_ms"], ev.created_ms);
+    assert!(ev.id.ends_with(action["nonce"].as_str().unwrap()));
+}
+
+#[test]
 fn oversized_final_reply_all_failures_remain_eligible_for_outbox() {
     let frontend = EmitterFrontend::new();
     frontend.fail_begin.set(true);
@@ -1422,7 +1584,7 @@ fn recovered_final_reply_falls_back_when_patch_fails() {
         }
     );
     assert!(emitted);
-    assert_eq!(&*frontend.calls.borrow(), &["finish_text", "send"]);
+    assert_eq!(&*frontend.calls.borrow(), &["send", "finish_text"]);
 }
 
 #[test]
@@ -1450,7 +1612,7 @@ fn process_only_stream_is_not_split_by_the_legacy_card_budget() {
 }
 
 #[test]
-fn process_only_stream_is_closed_then_final_reply_is_sent_as_a_new_message() {
+fn process_only_stream_closes_after_the_final_reply_is_sent() {
     let frontend = EmitterFrontend::new();
     frontend.process_only.set(true);
     let dir = tempfile::tempdir().unwrap();
@@ -1475,7 +1637,7 @@ fn process_only_stream_is_closed_then_final_reply_is_sent_as_a_new_message() {
         false,
     );
 
-    assert_eq!(&*frontend.calls.borrow(), &["finish_text", "send"]);
+    assert_eq!(&*frontend.calls.borrow(), &["send", "finish_text"]);
     assert_eq!(stream_id, None);
     assert_eq!(
         report,
@@ -1690,10 +1852,10 @@ fn single_card_final_reply_carries_the_badge_when_there_is_no_thinking() {
     assert!(report.any_sent && report.complete);
     assert_eq!(
         &*frontend.calls.borrow(),
-        &["finish_text", "card"],
-        "过程收口后发送带角标的终态卡"
+        &["card", "finish_text"],
+        "带角标的终态卡发送后收口"
     );
-    let card = frontend.payloads.borrow().last().cloned().unwrap();
+    let card = frontend.payloads.borrow().first().cloned().unwrap();
     assert!(card.contains("无思考过程的回复"), "正文必须原样在卡里");
     assert!(
         card.contains("claude · Opus 5 · xhigh · 120k/1.0M ██░░░░░░░░ 12% · 5h 64% 7d 79%"),
@@ -1723,9 +1885,9 @@ fn single_card_final_reply_without_a_badge_stays_on_the_plain_text_path() {
         false,
     );
 
-    assert_eq!(&*frontend.calls.borrow(), &["finish_text", "send"]);
+    assert_eq!(&*frontend.calls.borrow(), &["send", "finish_text"]);
     assert_eq!(
-        frontend.payloads.borrow().last().map(String::as_str),
+        frontend.payloads.borrow().first().map(String::as_str),
         Some("老路径回复"),
         "无角标时刷的仍是裸正文,不该被包成卡片 JSON"
     );
@@ -1735,7 +1897,7 @@ fn single_card_final_reply_without_a_badge_stays_on_the_plain_text_path() {
 #[test]
 fn badge_card_failure_falls_back_to_the_plain_text_finish() {
     let frontend = EmitterFrontend::new();
-    frontend.fail_card.set(true); // finish_card 与 finish_text 一起失败 → 一路退到 send
+    frontend.fail_card.set(true);
     let dir = tempfile::tempdir().unwrap();
     let chat = badge_chat(dir.path(), "oc_badge_fail");
     let mut stream_id = Some(StreamId(13));
@@ -1754,8 +1916,8 @@ fn badge_card_failure_falls_back_to_the_plain_text_finish() {
 
     assert_eq!(
         &*frontend.calls.borrow(),
-        &["finish_text", "card", "send"],
-        "过程收口，终态卡发送失败后发送普通消息"
+        &["card", "send", "finish_text"],
+        "终态卡发送失败后发送普通消息再收口"
     );
     assert!(report.any_sent, "最终仍要把回复送出去");
     assert!(emitted);
@@ -2087,10 +2249,10 @@ fn process_only_summary_keeps_the_context_budget_out_of_the_cot() {
     )
     .unwrap();
 
-    assert_eq!(&*frontend.calls.borrow(), &["finish_text", "card"]);
-    // 上下文预算只出现在总结卡的角标行:它不是思考内容,而 CoT 收口后紧跟着的这张卡本来就渲它。
+    assert_eq!(&*frontend.calls.borrow(), &["card", "finish_text"]);
+    // 上下文预算只出现在总结卡的角标行:它不是思考内容,而 总结卡本来就渲它。
     let payloads = frontend.payloads.borrow().clone();
-    let (card, rest) = payloads.split_last().expect("至少有总结卡");
+    let (card, rest) = payloads.split_first().expect("至少有总结卡");
     assert!(
         rest.iter().all(|payload| !payload.contains("50%")),
         "CoT 过程里不得出现上下文预算:{rest:?}"
@@ -5119,7 +5281,7 @@ fn reply_turn_collect_points_clear_stream_id_so_backstop_is_noop() {
     assert!(out.is_ok());
     assert_eq!(
         &*frontend.calls.borrow(),
-        &["begin", "finish_text", "send"],
+        &["begin", "send", "finish_text"],
         "终态对账已收卡,兜底不得再定格"
     );
 
@@ -5166,7 +5328,7 @@ fn reply_turn_collect_points_clear_stream_id_so_backstop_is_noop() {
     assert!(out.is_ok());
     assert_eq!(
         &*frontend.calls.borrow(),
-        &["begin", "finish_text", "card"],
+        &["begin", "card", "finish_text"],
         "折叠定格已收卡(finish 恰一次)+ 总结卡,兜底不得再定格"
     );
 }

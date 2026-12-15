@@ -859,9 +859,7 @@ pub struct Messaging {
     /// 判定,改了即生效。
     #[serde(default = "default_true")]
     pub mask_email: bool,
-    /// turn 完成「双卡」开关(**默认开**):每轮跑完把过程卡(流式卡)定格成「✅ 已完成 + 折叠完整
-    /// 回复」,并另发一张「📋 总结」卡作为完成信号(新气泡)。`messaging:` 下设
-    /// `completion_summary_card: false` 关掉(回退单卡:流式卡末态即最终回复)。
+    /// 有执行过程时用总结卡发送最终回复（默认开）。关闭后仍单独发送回复。
     #[serde(default = "default_true")]
     pub completion_summary_card: bool,
     /// live 卡工具轨迹保留的最大步数(**默认 3**)。只对「思考内容不可见」那一档(claude 自家模型)
