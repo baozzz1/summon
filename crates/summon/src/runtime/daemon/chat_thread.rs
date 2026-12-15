@@ -3462,6 +3462,23 @@ pub(super) fn chat_thread_run(
                     }
                 }
             }
+            ThreadMsg::GroupWorkdir(path) => {
+                // 排队期间单独 /cd 可能已经覆盖本次选择。
+                if read_chat_cwd(&agent, &sess.tmux.session).as_deref() == Some(path.as_str()) {
+                    // 只提交一次。之后出现的菜单可能来自后台任务，交由使用者确认。
+                    if CliDriver::from_kind(agent.cli_kind()) == CliDriver::Claude
+                        && !agent.capture_mode().is_headless()
+                        && frozen_epoch.matches_current(&agent)
+                        && sess.tmux.has_session()
+                        && sess
+                            .send_command_once(&format!("/cd {path}"), InjectGate::IdleOnly)
+                            .is_err()
+                    {
+                        log(summon_i18n::text!("group_cd.reload_failed"));
+                    }
+                    return ChatThreadOutcome::Reload;
+                }
+            }
             ThreadMsg::SwitchApply {
                 slash,
                 receipt,
