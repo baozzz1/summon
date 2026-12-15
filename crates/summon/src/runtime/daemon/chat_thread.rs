@@ -7581,17 +7581,39 @@ pub(super) enum LeftoverCardOutcome {
     /// 回执报原因,两者互补不矛盾(文案同口径,见 `card_turn_aborted_interleaved`)。
     Failed(AbortReason),
     DeliveryFailed,
+    NoReply,
     /// 停机接管(FinishDisposition::ShutdownClaimed)。可恢复卡保留给下一代续刷；不具备
     /// checkpoint 的原生 CoT 必须在停机前收口，避免遗留永久进行中的气泡。
     PreserveForRecovery,
 }
 
 impl LeftoverCardOutcome {
-    pub(super) fn with_delivery(self, report: Option<DeliveryReport>) -> Self {
-        if self == Self::Completed && report.is_some_and(|r| !r.complete) {
-            Self::DeliveryFailed
-        } else {
-            self
+    pub(super) fn with_delivery(
+        self,
+        report: Option<DeliveryReport>,
+        out: &anyhow::Result<TurnOutcome>,
+        last_reply: Option<&str>,
+        result_only: bool,
+    ) -> Self {
+        match self {
+            Self::Completed | Self::Failed(AbortReason::ApiError | AbortReason::ProviderError)
+                if report.is_some_and(|r| !r.complete) =>
+            {
+                Self::DeliveryFailed
+            }
+            Self::Completed
+                if report.is_none()
+                    && !result_only
+                    && last_reply.is_none_or(|s| s.trim().is_empty())
+                    && out.as_ref().is_ok_and(|o| {
+                        o.reply.as_deref().is_none_or(|s| s.trim().is_empty())
+                            && o.interim_replies == 0
+                            && !o.yielded_to_queue
+                    }) =>
+            {
+                Self::NoReply
+            }
+            _ => self,
         }
     }
 }
@@ -7620,6 +7642,7 @@ pub(super) fn finish_leftover_live_card(
     let settled = match outcome {
         LeftoverCardOutcome::PreserveForRecovery => frontend.stream_freeze(id, "daemon restarting"),
         LeftoverCardOutcome::Completed => frontend.stream_finish(id, ""),
+        LeftoverCardOutcome::NoReply => frontend.stream_fail(id, summon_i18n::text!("rcae94ee0f6")),
         LeftoverCardOutcome::DeliveryFailed => {
             frontend.stream_fail(id, summon_i18n::text!("reply_receipt.incomplete"))
         }
@@ -9610,7 +9633,7 @@ pub(crate) fn card_stream_consume_with_cot(
         append_reply_transcript(chat.agent_dir, chat.chat_type, chat.chat_id, &name, body);
         *last_reply.borrow_mut() = Some(body.to_string());
         frontend.stage_result_body(body);
-        if is_silent_reset_result(body) {
+        if body.trim().is_empty() || is_silent_reset_result(body) {
             return;
         }
         let mut proj = projector.borrow_mut();
@@ -9898,11 +9921,22 @@ pub(crate) fn card_stream_consume_with_cot(
     } else {
         LeftoverCardOutcome::Completed
     };
-    let leftover = leftover.with_delivery(summary_delivery.or(*final_delivery.borrow()));
+    let report = summary_delivery.or(*final_delivery.borrow());
+    let leftover = leftover.with_delivery(
+        report,
+        &out,
+        last_reply.borrow().as_deref(),
+        frontend.result_only(),
+    );
     let mut out = out;
-    if let Some(followers) =
-        cot_followers.filter(|_| leftover != LeftoverCardOutcome::DeliveryFailed)
-    {
+    // 跟随线程会以完成状态收尾。未生成正文或已有投递失败时，过程卡留在本轮收尾。
+    if let Some(followers) = cot_followers.filter(|_| {
+        report.is_none_or(|r| r.complete)
+            && !matches!(
+                leftover,
+                LeftoverCardOutcome::PreserveForRecovery | LeftoverCardOutcome::NoReply
+            )
+    }) {
         let tail = out.as_mut().ok().and_then(|o| o.subagent_tail.take());
         projector.borrow_mut().settle_held_cot(
             frontend,
@@ -12450,7 +12484,7 @@ pub(super) fn run_headless_interruptible(
                         append_reply_transcript(chat_ref.agent_dir, &chat_type, &chat_id, name, &b);
                         last_reply = Some(b.clone());
                         frontend.stage_result_body(&b);
-                        if is_silent_reset_result(&b) {
+                        if b.trim().is_empty() || is_silent_reset_result(&b) {
                             continue;
                         }
                         proj.deliver_process_supplement(frontend, chat_ref, name, outbox, Some(&b));
@@ -12897,7 +12931,12 @@ pub(super) fn run_headless_interruptible(
     // 终态语义按本轮事实裁决([`headless_leftover_outcome`],内部走唯一判据
     // [`turn_finished_cleanly`]),兜底不猜。
     let leftover = headless_leftover_outcome(finish, &out, interrupted, continuation.is_rerun())
-        .with_delivery(summary_delivery.or(final_delivery));
+        .with_delivery(
+            summary_delivery.or(final_delivery),
+            &out,
+            last_reply.as_deref(),
+            frontend.result_only(),
+        );
     finish_leftover_live_card(frontend, name, &mut proj, leftover);
     // detach 掉的 worker 再也不会走到 on_finish,摘除 InFlight 登记的唯一常规路径就此断掉;
     // 本函数够不到注册表,故只上报事实,由 stream_turn_headless 拿本轮 killer 身份兜底摘除。

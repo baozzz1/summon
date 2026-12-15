@@ -1317,7 +1317,12 @@ fn reply_receipt_failed_tail_stays_failed_through_backstop_and_queues_full_text(
         &frontend,
         "tester",
         &mut proj,
-        LeftoverCardOutcome::Completed.with_delivery(Some(report)),
+        LeftoverCardOutcome::Completed.with_delivery(
+            Some(report),
+            &Ok(crate::capture::TurnOutcome::default()),
+            Some(body),
+            false,
+        ),
     );
     reconcile_turn_delivery(
         &outbox,
@@ -4742,6 +4747,78 @@ fn a_clean_turn_with_running_subagents_hands_its_cot_to_a_follower() {
     }
 }
 
+#[test]
+fn reply_receipt_active_subagent_cannot_complete_failed_delivery_on_api_error() {
+    let frontend = EmitterFrontend::new();
+    frontend.process_only.set(true);
+    frontend.detachable.set(true);
+    frontend.fail_send.set(true);
+    let dir = tempfile::tempdir().unwrap();
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let followers = super::cot_follower::test_support::followers(Default::default(), rx);
+    let mut turn = FollowTurn::clean();
+    turn.outcome.as_mut().unwrap().api_error = Some("stalled".into());
+    let calls = run_follow_turn(&frontend, dir.path(), Some(&followers), turn);
+    assert_eq!(test_outbox(dir.path()).pending_events().len(), 1);
+    assert!(calls.contains(&"fail"), "{calls:?}");
+    assert!(
+        !calls.contains(&"finish_text") && !calls.contains(&"detach"),
+        "{calls:?}"
+    );
+    assert_eq!(followers.spawned(), 0);
+}
+
+#[test]
+fn reply_receipt_headless_missing_reply_respects_intentional_silence_and_ownership() {
+    use crate::capture::TurnOutcome;
+    use crate::runtime::inflight::FinishDisposition;
+    use LeftoverCardOutcome::{Completed, NoReply, PreserveForRecovery};
+    let settle = |o: TurnOutcome, reply: Option<&str>, result_only: bool| {
+        let out = Ok(o);
+        headless_leftover_outcome(Some(FinishDisposition::Completed), &out, false, false)
+            .with_delivery(None, &out, reply, result_only)
+    };
+    assert_eq!(settle(TurnOutcome::default(), None, false), NoReply);
+    assert_eq!(
+        settle(
+            TurnOutcome::default(),
+            Some(summon_core::messaging::result_control::SILENT_RESET_KEYWORD),
+            false
+        ),
+        Completed
+    );
+    assert_eq!(settle(TurnOutcome::default(), None, true), Completed);
+    assert_eq!(
+        settle(
+            TurnOutcome {
+                interim_replies: 1,
+                ..Default::default()
+            },
+            None,
+            false
+        ),
+        Completed
+    );
+    assert_eq!(
+        settle(
+            TurnOutcome {
+                yielded_to_queue: true,
+                ..Default::default()
+            },
+            None,
+            false
+        ),
+        Completed
+    );
+    let out = Ok(TurnOutcome::default());
+    let shutdown =
+        headless_leftover_outcome(Some(FinishDisposition::ShutdownClaimed), &out, false, false);
+    assert_eq!(
+        shutdown.with_delivery(Some(DeliveryReport::default()), &out, None, false),
+        PreserveForRecovery
+    );
+}
+
 /// 其余情形轮末收口,不跟随:子 agent 已结束、没干净收场(失败 / 超时 / 打断)、不允许跟随
 /// (codex)、摘不出来、载体不是 CoT。回复时为子 agent 留着的 CoT 在没干净收场时按 `done` 收口;
 /// 没交出回复的非干净收场什么也没留,按失败收口。
@@ -5190,50 +5267,59 @@ fn process_only_timeout_closes_as_timeout_before_sending_partial_reply() {
 /// 暂停定格三类收卡点全走不到,此前这张卡永远停在「进行中」,「⏸ 打断」按钮不消失。
 /// 轮末兜底必须把它定格成无按钮终态,且恰好一次。
 #[test]
-fn silent_turn_backstop_finishes_the_leftover_live_card_exactly_once() {
-    let frontend = EmitterFrontend::new();
-    let dir = tempfile::tempdir().unwrap();
-    let chat = ChatRef {
-        thread_anchor: None,
-        chat_id: "oc_silent_turn",
-        chat_type: "p2p",
-        agent_dir: dir.path(),
-        agent_name: "tester",
-        delivery_scope: "test-scope",
-    };
+fn reply_receipt_silent_turn_backstop_finishes_the_leftover_live_card_exactly_once() {
+    for empty in [None, Some("   ")] {
+        let frontend = EmitterFrontend::new();
+        let dir = tempfile::tempdir().unwrap();
+        let chat = ChatRef {
+            thread_anchor: None,
+            chat_id: "oc_silent_turn",
+            chat_type: "p2p",
+            agent_dir: dir.path(),
+            agent_name: "tester",
+            delivery_scope: "test-scope",
+        };
 
-    let (out, emitted) = card_stream_consume(
-        &frontend,
-        &chat,
-        true,
-        summon_core::progress::DEFAULT_MAX_STEPS,
-        false,
-        false, // tool_trail: 关(测试默认)
-        None,
-        None,
-        None, // badge_seed:测试不校验角标
-        &test_outbox(dir.path()),
-        &|| None,
-        None, // 测试:无 subagent 状态源
-        &mut |_: &[String]| {},
-        |_on_msg, _on_stream, _on_tool, on_event, _on_interactive, _on_tick, _on_steer| {
-            // 只有 reasoning summary(Thinking 段)开卡,没有任何终态回复回调 → 静默轮。
-            let mut ev = summon_core::agent_msg::AgentMessage::of(
-                summon_core::agent_msg::AgentKind::Thinking,
-            );
-            ev.text = Some("推理摘要:先看看仓库结构".into());
-            on_event(&ev);
-            Ok(crate::capture::TurnOutcome::default())
-        },
-    );
+        let (out, emitted) = card_stream_consume(
+            &frontend,
+            &chat,
+            true,
+            summon_core::progress::DEFAULT_MAX_STEPS,
+            false,
+            false, // tool_trail: 关(测试默认)
+            None,
+            None,
+            None, // badge_seed:测试不校验角标
+            &test_outbox(dir.path()),
+            &|| None,
+            None, // 测试:无 subagent 状态源
+            &mut |_: &[String]| {},
+            |on_msg, _on_stream, _on_tool, on_event, _on_interactive, _on_tick, _on_steer| {
+                // 只有 reasoning summary(Thinking 段)开卡,没有任何终态回复回调 → 静默轮。
+                let mut ev = summon_core::agent_msg::AgentMessage::of(
+                    summon_core::agent_msg::AgentKind::Thinking,
+                );
+                ev.text = Some("推理摘要:先看看仓库结构".into());
+                on_event(&ev);
+                if let Some(text) = empty {
+                    on_msg(text);
+                }
+                Ok(crate::capture::TurnOutcome::default())
+            },
+        );
 
-    assert!(out.is_ok());
-    assert!(emitted, "卡已发出,不能误判为空轮未发内容");
-    assert_eq!(
-        &*frontend.calls.borrow(),
-        &["begin", "finish_text"],
-        "兜底必须收卡且只收一次"
-    );
+        assert!(out.is_ok());
+        assert!(emitted, "卡已发出,不能误判为空轮未发内容");
+        assert_eq!(
+            &*frontend.calls.borrow(),
+            &["begin", "fail"],
+            "未生成回复时必须明确提示且只收卡一次"
+        );
+        assert_eq!(
+            frontend.payloads.borrow().last().map(String::as_str),
+            Some(summon_i18n::text!("rcae94ee0f6"))
+        );
+    }
 }
 
 /// 正常有回复的轮:收卡点(终态对账 / 双卡折叠定格)成功后已清 stream_id,轮末兜底必须是
