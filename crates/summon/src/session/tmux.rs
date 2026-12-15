@@ -2937,6 +2937,53 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要隔离的 tmux 服务"]
+    fn group_workdir_command_sends_no_followup_keys_on_prompt_or_silence() {
+        use crate::session::session::Session;
+        use summon_core::pane_input::InjectGate;
+        crate::test_support::require_isolated_tmux_server();
+        let (agent, tmp) = crate::test_support::agent_dir("claude", "");
+        for (case, screen) in [
+            ("prompt", "Bash command · from the general-purpose agent\n\
+                Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, allow reading from /tmp\n   3. No\n Esc to cancel"),
+            ("silent", ""),
+        ] {
+            let name = format!("summon-test-group-cd-{}-{case}", std::process::id());
+            let sess = Session::with_name(&agent, name, 50, 50);
+            // 用行模式读取首条命令，随后逐字节记录输入。模拟授权框或没有任何响应的终端。
+            let cmd = format!(
+                r#"stty -echo
+printf '──── summon:fixture ──\n❯ \n────────────────────────────────────────\n'
+IFS= read -r line
+printf '%s\n' "$line" > {case}.cmd
+stty -icanon min 1
+printf '%s' '{screen}'
+exec cat > {case}.keys"#
+            );
+            sess.tmux.new_session(tmp.path().to_str().unwrap(), &cmd).unwrap();
+            let wait = |ready: &dyn Fn() -> bool| {
+                let start = std::time::Instant::now();
+                while !ready() && start.elapsed() < Duration::from_secs(4) {
+                    sleep(Duration::from_millis(30));
+                }
+                assert!(ready());
+            };
+            wait(&|| sess.tmux.capture().unwrap().contains('❯'));
+            sess.send_command_once("/cd /example dir", InjectGate::IdleOnly).unwrap();
+            let keys = tmp.path().join(format!("{case}.keys"));
+            wait(&|| keys.exists());
+            if !screen.is_empty() {
+                assert!(sess.tmux.capture().unwrap().contains("Do you want to proceed?"));
+            }
+            sleep(Duration::from_millis(200));
+            sess.tmux.kill_session().unwrap();
+            let recorded = std::fs::read_to_string(tmp.path().join(format!("{case}.cmd"))).unwrap();
+            assert_eq!(recorded, "/cd /example dir\n");
+            assert!(std::fs::read(keys).unwrap().is_empty(),"{case}");
+        }
+    }
+
+    #[test]
     #[ignore]
     fn roundtrip_with_cat() {
         let t = Tmux::new("summon-test-cat");
