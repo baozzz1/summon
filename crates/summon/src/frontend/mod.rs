@@ -1022,14 +1022,16 @@ mod tests {
                 assert_eq!(chat_id, "oc_test");
                 assert_eq!(*id, 1);
                 // live 卡在录制层记空 —— 它的内容由 cot_begin / cot_update 单独录,不重复进
-                // 这条记录。正文能不能送达看下面终态那条 patch。
+                // 这条记录。正文由独立消息承载。
                 assert!(card_json.is_empty(), "live 卡的录制不带正文:{card_json}");
             }
             other => panic!("首条应为 StreamBeginCard,实为 {other:?}"),
         }
-        // 终态对账:最后一条必为 StreamPatch(绕节流、无条件 patch 全文)。
+        assert!(
+            matches!(recs.last(),Some(OutboundRecord::StreamPatch{id:1,content}) if content.is_empty())
+        );
         assert_eq!(
-            recs.last(),
+            recs.iter().rev().nth(1),
             Some(&OutboundRecord::SendMessage {
                 chat_id: "oc_test".into(),
                 body: "你好,世界".to_string(),
@@ -1038,8 +1040,7 @@ mod tests {
         );
     }
 
-    /// U1 终态对账:流式已发过卡后,on_message 的权威全文必须无条件再 patch 一次(stream_finish,
-    /// 绕节流)——否则最后几次 stream_patch 失败/被节流时,卡片永久冻结在中途内容、回复丢尾。
+    /// 流式更新被节流时，独立发送的权威全文仍须完整保留尾部。
     #[test]
     fn card_stream_consume_reconciles_final_text_after_stream() {
         let fe = RecordingFrontend::new(NullFrontend::new(), RecordSink::buffer());
@@ -1075,8 +1076,11 @@ mod tests {
         );
         assert!(out.0.is_ok());
         let recs = fe.recorded();
+        assert!(
+            matches!(recs.last(),Some(OutboundRecord::StreamPatch{id:1,content}) if content.is_empty())
+        );
         assert_eq!(
-            recs.last(),
+            recs.iter().rev().nth(1),
             Some(&OutboundRecord::SendMessage {
                 chat_id: "oc_reconcile".into(),
                 body: "前半,以及只在终态全文里的尾巴".to_string(),
@@ -1085,7 +1089,7 @@ mod tests {
         );
     }
 
-    /// U2:超长终态回复分段——首段对账 patch 到流式卡,其余按序补发独立卡片,逐字节不丢。
+    /// 超长终态回复逐段发送，最后关闭过程卡。
     #[test]
     fn card_stream_consume_segments_oversized_final_reply() {
         let fe = RecordingFrontend::new(NullFrontend::new(), RecordSink::buffer());
@@ -1130,8 +1134,9 @@ mod tests {
             Some(OutboundRecord::StreamBeginCard { .. })
         ));
         assert!(
-            matches!(recs.get(1), Some(OutboundRecord::StreamPatch { content, .. }) if content.is_empty())
+            matches!(recs.last(), Some(OutboundRecord::StreamPatch { id:1,content }) if content.is_empty())
         );
+        assert_eq!(recs.len(), expected.len() + 2);
         let delivered: Vec<_> = recs
             .iter()
             .filter_map(|record| match record {

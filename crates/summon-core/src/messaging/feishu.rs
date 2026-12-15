@@ -2280,6 +2280,20 @@ pub fn card_stream_stalled(partial: &str, reason: &str) -> String {
     json!({"schema": "2.0", "body": {"elements": elements}}).to_string()
 }
 
+pub fn card_reply_retry(created_ms: u64, nonce: &str) -> String {
+    use serde_json::json;
+    let retry = cb_btn(
+        summon_i18n::text!("reply_receipt.retry"),
+        "primary",
+        json!({"action":"retry_delivery","created_ms":created_ms,"nonce":nonce}),
+    );
+    json!({"schema":"2.0","body":{"elements":[
+        {"tag":"markdown","content":summon_i18n::text!("reply_receipt.queued")},
+        button_row(vec![retry])
+    ]}})
+    .to_string()
+}
+
 /// 流中断卡「继续」按钮 value 里的标记。live 卡的「立即重试」只在 claude 停在「等 API 重试」
 /// 态时有效;流中断卡发出时 claude 已经结束这一轮、停在输入框,按钮要能在这一态下续跑。
 pub const STREAM_ERROR_RETRY_FLAG: &str = "after_stream_error";
@@ -5397,6 +5411,8 @@ pub enum CardAction {
     /// `retry_now`:live 卡在「等 API 重试」态时多出的按钮 —— 往 pane 注入「继续」+ Esc,不等
     /// 退避倒计时。**破坏性**(注入正文 + 打断在跑的请求),与 `TuiText`/`Interrupt` 同档。
     RetryNow,
+    /// Expedite a pending outbox event without resuming the model.
+    RetryDelivery,
     KeepAlive,
     Compact,
     /// `ctx_compact`:上下文提醒卡的 Compact。效果与面板 compact 相同,另外定格这张卡。
@@ -5490,6 +5506,7 @@ impl CardAction {
             "session_refresh" => Self::SessionRefresh,
             "session_close" | "card_close" => Self::SessionClose,
             "retry_now" => Self::RetryNow,
+            "retry_delivery" => Self::RetryDelivery,
             "keepalive" => Self::KeepAlive,
             "compact" => Self::Compact,
             "ctx_compact" => Self::ContextCompact,
@@ -5577,6 +5594,7 @@ impl CardAction {
             | Self::ContextIgnore
             // 立即重试 = 注入正文 + 打断当前请求,破坏性与 TuiText/Interrupt 同源。
             | Self::RetryNow
+            | Self::RetryDelivery
             | Self::BridgeFamily
             // sentinel 建群会把真人拉进新群,不可逆对外动作,必须 operate 档。
             | Self::SentinelFamily
@@ -5684,6 +5702,7 @@ impl CardAction {
             | Self::SessionRefresh
             | Self::SessionClose
             | Self::RetryNow
+            | Self::RetryDelivery
             | Self::KeepAlive
             | Self::Compact
             | Self::ContextCompact
@@ -8680,6 +8699,7 @@ mod tests {
             "schedule_timer_reset_toggle",
             "interrupt",
             "retry_now",
+            "retry_delivery",
             "bridge_mirror",
             "bridge_handoff",
             "bridge_context",
@@ -8764,6 +8784,7 @@ mod tests {
             "badge_ctx",
             "session_cot",
             "retry_now",
+            "retry_delivery",
             "term_open",
             "term_regen",
             "term_auth",

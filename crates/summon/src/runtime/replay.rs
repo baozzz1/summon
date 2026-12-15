@@ -360,9 +360,7 @@ mod tests {
         assert!(out.is_ok(), "回放一轮应成功");
         assert!(emitted, "应向用户发出内容");
 
-        // ③ 断言出站序列:on_event 的 assistant 块开出 live 卡(id=1,录制层记空 card_json ——
-        // 回放前端不支持原生 CoT,开的是空壳卡)→ on_message 终态对账 stream_finish
-        // (记 StreamPatch 文本 "pong")。正文能不能送达由后面那条 patch 断言。
+        // 过程卡建立后，先独立投递正文，最后关闭同一张过程卡。
         let recs = fe.recorded();
         match recs.first() {
             Some(OutboundRecord::StreamBeginCard {
@@ -377,12 +375,15 @@ mod tests {
             other => panic!("首条出站应为 StreamBeginCard,实为 {other:?}"),
         }
         assert_eq!(
-            recs.last(),
+            recs.iter().rev().nth(1),
             Some(&OutboundRecord::SendMessage {
                 chat_id: "oc_e2e".into(),
                 body: "pong".into(),
             }),
-            "终态对账 patch 应为 pong"
+            "终态消息应为 pong"
+        );
+        assert!(
+            matches!(recs.last(), Some(OutboundRecord::StreamPatch { id: 1, content }) if content.is_empty())
         );
     }
 

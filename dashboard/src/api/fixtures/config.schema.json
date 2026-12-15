@@ -175,7 +175,7 @@
         "write": "form"
       },
       {
-        "description": "每轮结束时将执行过程卡片定格为「已完成」，并另发一张总结卡片提示本轮已结束；关闭后，执行过程卡片的最终状态即为回复内容。",
+        "description": "有执行过程时，用总结卡发送最终回复。关闭后仍会单独发送回复。",
         "effect": "next_turn",
         "group": "cot",
         "key": "messaging.completion_summary_card",

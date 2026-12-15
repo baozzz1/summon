@@ -55,6 +55,7 @@ const fn hiding(text: &'static str, hide: &'static [usize]) -> Template {
 
 /// daemon.log 的白名单。新增前先确认每个占位符装的是什么;装错误原文的列进 `hide`。
 pub const DAEMON_TEMPLATES: &[Template] = &[
+    t("reply_receipt.log"),
     t("rdb7ecd6719"),
     t("r2ab0fbbbe2"),
     t("ra43e582263"),
@@ -199,6 +200,36 @@ fn rebuild(template: &Template, line: &str, people: &mut People, home: &str) -> 
         .into_iter()
         .map(str::to_string)
         .collect();
+    if template.text == crate::i18n::label("reply_receipt.log") {
+        let [_, tag, stage, attempt, http, code] = values.as_slice() else {
+            return None;
+        };
+        if tag.len() != 17
+            || !tag.starts_with(['p', 'g'])
+            || !tag[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            || !matches!(
+                stage.as_str(),
+                "complete"
+                    | "partial"
+                    | "unconfirmed"
+                    | "buffered"
+                    | "fallback"
+                    | "segment_error"
+                    | "notice_error"
+                    | "notice_fallback_error"
+                    | "queued"
+                    | "queue_error"
+                    | "expedited"
+                    | "retry_ok"
+                    | "retry_error"
+            )
+            || attempt.parse::<u32>().is_err()
+            || http.parse::<u16>().is_err()
+            || code.parse::<i64>().is_err()
+        {
+            return None;
+        }
+    }
     let segs = segments(template.text);
     // 行首 `[{}]` 是 agent 别名:不许跨过 `] ` 吞进别的文字,否则一条恰好含模板字样的命令行
     // 也能对上,把命令原文带进来。
@@ -489,6 +520,16 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn reply_receipt_export_accepts_only_delivery_metadata() {
+        let line="[test] reply delivery chat=g0123456789abcdef stage=retry_error attempt=2 http=400 code=230099";
+        let filter = |s: &str| diag_line(DAEMON_TEMPLATES, s, &mut People::default(), "/home/test");
+        assert_eq!(filter(line).as_deref(), Some(line));
+        assert!(filter(&format!("{line} PRIVATE-CANARY")).is_none());
+        assert!(filter(&line.replace("retry_error", "PRIVATE-CANARY")).is_none());
+        assert!(filter(&line.replace("g0123456789abcdef", "oc_PRIVATE-CANARY")).is_none());
     }
 
     #[test]

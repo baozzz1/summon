@@ -4225,6 +4225,7 @@ pub(super) fn send_turn_failure_notice(
             complete,
         },
         &body,
+        false,
     )
 }
 
@@ -4305,6 +4306,7 @@ pub(super) fn notify_scheduled_interrupted(
             complete: delivered,
         },
         &notice,
+        false,
     );
 }
 
@@ -7033,13 +7035,15 @@ fn enqueue_incomplete_turn_reply(
     name: &str,
     report: DeliveryReport,
     body: &str,
+    offer_retry: bool,
 ) -> bool {
     if !summon_core::outbox::should_enqueue_incomplete_turn_reply(report.complete, body) {
         return true;
     }
     let now = now_unix_ms();
+    let nonce = rand_hex8();
     let event = summon_core::outbox::OutboxEvent {
-        id: summon_core::outbox::format_id(now, name, &rand_hex8()),
+        id: summon_core::outbox::format_id(now, name, &nonce),
         agent: name.to_string(),
         delivery_scope: chat.delivery_scope.to_string(),
         created_ms: now,
@@ -7050,18 +7054,52 @@ fn enqueue_incomplete_turn_reply(
             chat_id: chat.chat_id.to_string(),
             chat_type: chat.chat_type.to_string(),
             text: body.to_string(),
-            parent_message_id: None,
+            parent_message_id: chat.thread_anchor.map(str::to_owned),
         },
     };
     match outbox.enqueue(&event) {
         Ok(()) => {
             log(&summon_i18n::format!("re2696482cf"));
+            super::reply_receipt::record(name, chat.chat_type, chat.chat_id, "queued", 0, None);
+            if offer_retry {
+                let card = summon_core::feishu::card_reply_retry(now, &nonce);
+                if let Err(e) = frontend.send_card(chat, &card) {
+                    super::reply_receipt::record(
+                        name,
+                        chat.chat_type,
+                        chat.chat_id,
+                        "notice_error",
+                        0,
+                        Some(&e),
+                    );
+                    if let Err(e) =
+                        frontend.send_message(chat, summon_i18n::text!("reply_receipt.queued"))
+                    {
+                        super::reply_receipt::record(
+                            name,
+                            chat.chat_type,
+                            chat.chat_id,
+                            "notice_fallback_error",
+                            0,
+                            Some(&e),
+                        );
+                    }
+                }
+            }
             true
         }
         // enqueue 失败 = outbox 本身不可写(磁盘满/权限),durable retry 这条路断了。直接走
         // frontend 发一条短降级通知(不经 outbox),让用户知道回复丢了、该重发;frontend 也失败
         // 则 log-ignore——已经没有更可靠的通道了。不能静默丢。
         Err(e) => {
+            super::reply_receipt::record(
+                name,
+                chat.chat_type,
+                chat.chat_id,
+                "queue_error",
+                0,
+                Some(&e),
+            );
             log(&summon_i18n::format!("r3e192bca69"));
             if let Err(send_err) = frontend.send_message(chat, summon_i18n::text!("r1fe6e5192b")) {
                 log(&summon_i18n::format!("r424ec1f2c7"));
@@ -7088,7 +7126,7 @@ fn enqueue_incomplete_turn_reply(
 /// 恒 None,对账自然 no-op,不会与下一代的续跑重复投递。
 // 8 个参数都是轮末对账的独立输入;收成 struct 要连带改两个调用点的借用结构,收益不抵改动面。
 #[allow(clippy::too_many_arguments)]
-fn reconcile_turn_delivery(
+pub(super) fn reconcile_turn_delivery(
     outbox: &crate::runtime::outbox_store::OutboxStore,
     frontend: &dyn Frontend,
     chat: &ChatRef,
@@ -7103,9 +7141,33 @@ fn reconcile_turn_delivery(
     let Some(report) = summary_delivery.or(final_delivery) else {
         return;
     };
+    super::reply_receipt::record(
+        name,
+        chat.chat_type,
+        chat.chat_id,
+        if frontend.result_only() {
+            "buffered"
+        } else if report.complete {
+            "complete"
+        } else if report.any_sent {
+            "partial"
+        } else {
+            "unconfirmed"
+        },
+        0,
+        None,
+    );
     *emitted |= report.any_sent;
     if let Some(body) = last_reply {
-        enqueue_incomplete_turn_reply(outbox, frontend, chat, name, report, body);
+        enqueue_incomplete_turn_reply(
+            outbox,
+            frontend,
+            chat,
+            name,
+            report,
+            body,
+            !frontend.result_only(),
+        );
     }
 }
 
@@ -7138,16 +7200,64 @@ fn notify_main_claimed_no_reply(
     }
 }
 
-/// U1+U2:终态回复落卡的唯一收口(card_stream_consume 的 on_message 与
-/// run_headless_interruptible 的 Message 臂共用)。语义:
-/// - 已发流式卡 → 用权威全文**首段**无条件对账 patch 一次(绕节流;幂等,内容相同无害)——
-///   中途 patch 失败/被节流丢掉的尾部由它兜底,否则卡片永久冻结在中途内容(U1)。
-/// - 没发过卡 → 首段 send_message 作为终态卡发送。
-/// - 超过单卡上限(U2)→ `split_for_card` 分段,其余段按序 `send_message` 补独立卡片,
-///   逐字节不丢;此前超限会被飞书 API 整体拒绝,用户只见 DONE 表情不见正文。
-///
-/// 过程 CoT 收口后单独发送终态正文。正文按最终编码预算分段；角标附在首段回复卡，
-/// 回复卡发送失败时发送普通消息。投递报告由调用方合并到 outbox 对账。
+fn send_reply_card(
+    frontend: &dyn Frontend,
+    chat: &ChatRef,
+    name: &str,
+    card: &str,
+    first: &str,
+    feed: Option<&str>,
+) -> anyhow::Result<()> {
+    frontend.send_card(chat, card).or_else(|error| {
+        // 响应丢失时首卡可能已写入，交给持久队列，避免再立即发一遍。
+        if is_content_rejected(&error)
+            || error.is::<reqwest::Error>()
+            || crate::frontend::client::delivery_error_codes(&error).0 >= 500
+        {
+            return Err(error);
+        }
+        super::reply_receipt::record(
+            name,
+            chat.chat_type,
+            chat.chat_id,
+            "fallback",
+            0,
+            Some(&error),
+        );
+        log(&summon_i18n::format!("re762f03392"));
+        send_reply_segment(frontend, chat, first, feed)
+    })
+}
+
+fn settle_reply_stream(
+    name: &str,
+    frontend: &dyn Frontend,
+    stream_id: &mut Option<StreamId>,
+    report: DeliveryReport,
+    keep_cot_open: bool,
+) {
+    if keep_cot_open {
+        return;
+    }
+    // 仅结果模式的虚拟流没有远端卡片。空白终态会覆盖已缓冲的正文。
+    if frontend.result_only() {
+        *stream_id = None;
+        return;
+    }
+    if let Some(id) = *stream_id {
+        let result = if report.complete {
+            frontend.stream_finish(id, "")
+        } else {
+            frontend.stream_fail(id, summon_i18n::text!("reply_receipt.incomplete"))
+        };
+        match result {
+            Ok(()) => *stream_id = None,
+            Err(error) => log(&summon_i18n::format!("rc5d2184ca7")),
+        }
+    }
+}
+
+/// 正文按最终编码预算分段。所有段确认后才能将过程卡标为完成。
 #[allow(clippy::too_many_arguments)] // 终态投递的依赖集合,各自独立,收成 struct 只是换个地方列
 pub(super) fn deliver_final_reply(
     frontend: &dyn Frontend,
@@ -7172,14 +7282,6 @@ pub(super) fn deliver_final_reply(
     let (first, rest) = segs.split_first().expect(summon_i18n::text!("rad56a9946b"));
     let badge_line = badge.and_then(summon_core::feishu::TurnBadge::render);
     let timestamp = build_summary_timestamp();
-    if !keep_cot_open {
-        if let Some(id) = *stream_id {
-            match frontend.stream_finish(id, "") {
-                Ok(()) => *stream_id = None,
-                Err(error) => log(&summon_i18n::format!("rc5d2184ca7")),
-            }
-        }
-    }
     let feed = tagged.summary.as_deref();
     // 首段若也是末段,普通消息形态同样要带上预览;否则预览留给末段。
     let first_feed = feed.filter(|_| rest.is_empty());
@@ -7194,14 +7296,7 @@ pub(super) fn deliver_final_reply(
                     preview_buttons: &[],
                 })
                 .card_json;
-                frontend.send_card(chat, &card).or_else(|error| {
-                    // 审核拦下的同一正文换成普通消息结果也一样,直接交给外层改发说明。
-                    if is_content_rejected(&error) {
-                        return Err(error);
-                    }
-                    log(&summon_i18n::format!("re762f03392"));
-                    send_reply_segment(frontend, chat, first, first_feed)
-                })
+                send_reply_card(frontend, chat, name, &card, first, first_feed)
             }
             None => send_reply_segment(frontend, chat, first, first_feed),
         })
@@ -7223,6 +7318,7 @@ pub(super) fn deliver_final_reply(
     if report.any_sent {
         frontend.settle_last_sent_as_reply();
     }
+    settle_reply_stream(name, frontend, stream_id, report, keep_cot_open);
     *emitted |= report.any_sent;
     report
 }
@@ -7238,6 +7334,14 @@ pub(super) fn send_reply_or_explain_rejection(
     let Err(error) = send() else {
         return Ok(());
     };
+    super::reply_receipt::record(
+        name,
+        chat.chat_type,
+        chat.chat_id,
+        "segment_error",
+        0,
+        Some(&error),
+    );
     let Some(rejected) = error.downcast_ref::<crate::frontend::client::ContentRejected>() else {
         return Err(error);
     };
@@ -7285,7 +7389,7 @@ pub(super) fn should_split_summary_cards(
             ))
 }
 
-/// 正常完成时关闭过程 CoT，并发送带正文、时间与角标的总结卡。
+/// 总结卡及后续分段确认投递后，关闭过程 CoT。
 /// 存活子 agent 的过程载体由跟随线程接管。result-only 前端由缓冲层统一投递终态。
 #[allow(clippy::too_many_arguments)]
 // 双卡收尾参数集:frontend+chat+name+id+segments+start+reply+开关,各自独立、收成 struct 反而绕
@@ -7318,14 +7422,6 @@ pub(super) fn finalize_turn_summary(
     let reply = reply?;
     if reply.trim().is_empty() {
         return None;
-    }
-    if !keep_cot_open {
-        if let Some(id) = *stream_id {
-            match frontend.stream_finish(id, "") {
-                Ok(()) => *stream_id = None,
-                Err(error) => log(&summon_i18n::format!("rd92f677429")),
-            }
-        }
     }
     // 新总结卡 = 完成信号(新气泡),只承载**最后一条** reply(从全量 segments 找,不限于本卡);
     // 段里无 reply 段则回退 reply 参数。CoT 里有过程回复的轮只承载还没交给 CoT 的那部分。
@@ -7365,7 +7461,14 @@ pub(super) fn finalize_turn_summary(
     })
     .card_json;
     let first_sent = match send_reply_or_explain_rejection(frontend, chat, name, || {
-        frontend.send_card(chat, &summary)
+        send_reply_card(
+            frontend,
+            chat,
+            name,
+            &summary,
+            first,
+            tagged.summary.as_deref().filter(|_| rest.is_empty()),
+        )
     }) {
         Ok(()) => true,
         Err(e) => {
@@ -7397,6 +7500,7 @@ pub(super) fn finalize_turn_summary(
     if report.any_sent {
         frontend.settle_last_sent_as_reply();
     }
+    settle_reply_stream(name, frontend, stream_id, report, keep_cot_open);
     Some(report)
 }
 
@@ -7476,9 +7580,42 @@ pub(super) enum LeftoverCardOutcome {
     /// 复用暂停终态的样式语义,**绝不渲「已完成」**。上层失败回执照发——定格过程卡收过程、
     /// 回执报原因,两者互补不矛盾(文案同口径,见 `card_turn_aborted_interleaved`)。
     Failed(AbortReason),
+    DeliveryFailed,
+    NoReply,
     /// 停机接管(FinishDisposition::ShutdownClaimed)。可恢复卡保留给下一代续刷；不具备
     /// checkpoint 的原生 CoT 必须在停机前收口，避免遗留永久进行中的气泡。
     PreserveForRecovery,
+}
+
+impl LeftoverCardOutcome {
+    pub(super) fn with_delivery(
+        self,
+        report: Option<DeliveryReport>,
+        out: &anyhow::Result<TurnOutcome>,
+        last_reply: Option<&str>,
+        result_only: bool,
+    ) -> Self {
+        match self {
+            Self::Completed | Self::Failed(AbortReason::ApiError | AbortReason::ProviderError)
+                if report.is_some_and(|r| !r.complete) =>
+            {
+                Self::DeliveryFailed
+            }
+            Self::Completed
+                if report.is_none()
+                    && !result_only
+                    && last_reply.is_none_or(|s| s.trim().is_empty())
+                    && out.as_ref().is_ok_and(|o| {
+                        o.reply.as_deref().is_none_or(|s| s.trim().is_empty())
+                            && o.interim_replies == 0
+                            && !o.yielded_to_queue
+                    }) =>
+            {
+                Self::NoReply
+            }
+            _ => self,
+        }
+    }
 }
 
 /// 轮末兜底收卡:各收卡路(终态对账 [`deliver_final_reply`] / 双卡收尾 [`finalize_turn_summary`] /
@@ -7505,6 +7642,10 @@ pub(super) fn finish_leftover_live_card(
     let settled = match outcome {
         LeftoverCardOutcome::PreserveForRecovery => frontend.stream_freeze(id, "daemon restarting"),
         LeftoverCardOutcome::Completed => frontend.stream_finish(id, ""),
+        LeftoverCardOutcome::NoReply => frontend.stream_fail(id, summon_i18n::text!("rcae94ee0f6")),
+        LeftoverCardOutcome::DeliveryFailed => {
+            frontend.stream_fail(id, summon_i18n::text!("reply_receipt.incomplete"))
+        }
         LeftoverCardOutcome::Failed(AbortReason::ProviderError | AbortReason::ApiError) => {
             frontend.stream_fail(id, summon_i18n::text!("r49888b244d"))
         }
@@ -9492,7 +9633,7 @@ pub(crate) fn card_stream_consume_with_cot(
         append_reply_transcript(chat.agent_dir, chat.chat_type, chat.chat_id, &name, body);
         *last_reply.borrow_mut() = Some(body.to_string());
         frontend.stage_result_body(body);
-        if is_silent_reset_result(body) {
+        if body.trim().is_empty() || is_silent_reset_result(body) {
             return;
         }
         let mut proj = projector.borrow_mut();
@@ -9593,7 +9734,7 @@ pub(crate) fn card_stream_consume_with_cot(
             return false;
         };
         append_reply_transcript(chat.agent_dir, chat.chat_type, chat.chat_id, &name, body);
-        enqueue_incomplete_turn_reply(outbox, frontend, chat, &name, report, body);
+        enqueue_incomplete_turn_reply(outbox, frontend, chat, &name, report, body, false);
         true
     };
     let out = run_source(
@@ -9780,8 +9921,22 @@ pub(crate) fn card_stream_consume_with_cot(
     } else {
         LeftoverCardOutcome::Completed
     };
+    let report = summary_delivery.or(*final_delivery.borrow());
+    let leftover = leftover.with_delivery(
+        report,
+        &out,
+        last_reply.borrow().as_deref(),
+        frontend.result_only(),
+    );
     let mut out = out;
-    if let Some(followers) = cot_followers {
+    // 跟随线程会以完成状态收尾。未生成正文或已有投递失败时，过程卡留在本轮收尾。
+    if let Some(followers) = cot_followers.filter(|_| {
+        report.is_none_or(|r| r.complete)
+            && !matches!(
+                leftover,
+                LeftoverCardOutcome::PreserveForRecovery | LeftoverCardOutcome::NoReply
+            )
+    }) {
         let tail = out.as_mut().ok().and_then(|o| o.subagent_tail.take());
         projector.borrow_mut().settle_held_cot(
             frontend,
@@ -12329,7 +12484,7 @@ pub(super) fn run_headless_interruptible(
                         append_reply_transcript(chat_ref.agent_dir, &chat_type, &chat_id, name, &b);
                         last_reply = Some(b.clone());
                         frontend.stage_result_body(&b);
-                        if is_silent_reset_result(&b) {
+                        if b.trim().is_empty() || is_silent_reset_result(&b) {
                             continue;
                         }
                         proj.deliver_process_supplement(frontend, chat_ref, name, outbox, Some(&b));
@@ -12775,7 +12930,13 @@ pub(super) fn run_headless_interruptible(
     // (判据见 [`finish_leftover_live_card`]);打断/重跑轮的定格若失败也在此补收。
     // 终态语义按本轮事实裁决([`headless_leftover_outcome`],内部走唯一判据
     // [`turn_finished_cleanly`]),兜底不猜。
-    let leftover = headless_leftover_outcome(finish, &out, interrupted, continuation.is_rerun());
+    let leftover = headless_leftover_outcome(finish, &out, interrupted, continuation.is_rerun())
+        .with_delivery(
+            summary_delivery.or(final_delivery),
+            &out,
+            last_reply.as_deref(),
+            frontend.result_only(),
+        );
     finish_leftover_live_card(frontend, name, &mut proj, leftover);
     // detach 掉的 worker 再也不会走到 on_finish,摘除 InFlight 登记的唯一常规路径就此断掉;
     // 本函数够不到注册表,故只上报事实,由 stream_turn_headless 拿本轮 killer 身份兜底摘除。
@@ -24544,7 +24705,15 @@ runtime:
             any_sent: false,
             complete: false,
         };
-        enqueue_incomplete_turn_reply(&outbox, &fe, &chat, "tester", report, "some reply body");
+        enqueue_incomplete_turn_reply(
+            &outbox,
+            &fe,
+            &chat,
+            "tester",
+            report,
+            "some reply body",
+            false,
+        );
         let sent = fe.sent.borrow();
         assert_eq!(
             sent.len(),
@@ -24572,7 +24741,15 @@ runtime:
             any_sent: false,
             complete: false,
         };
-        enqueue_incomplete_turn_reply(&outbox, &fe, &chat, "tester", report, "some reply body");
+        enqueue_incomplete_turn_reply(
+            &outbox,
+            &fe,
+            &chat,
+            "tester",
+            report,
+            "some reply body",
+            false,
+        );
         assert!(
             fe.sent.borrow().is_empty(),
             "enqueue 成功不应发降级通知,实测 {:?}",
@@ -24691,7 +24868,15 @@ runtime:
             any_sent: false,
             complete: false,
         };
-        enqueue_incomplete_turn_reply(&outbox, &fe, &chat, "tester", report, "some reply body");
+        enqueue_incomplete_turn_reply(
+            &outbox,
+            &fe,
+            &chat,
+            "tester",
+            report,
+            "some reply body",
+            false,
+        );
         assert!(fe.sent.borrow().is_empty());
     }
 

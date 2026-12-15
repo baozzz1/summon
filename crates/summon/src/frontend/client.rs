@@ -222,6 +222,7 @@ fn is_invalid_tenant_access_token(body: &[u8]) -> bool {
 /// 结果都一样,调用方据它改发说明。
 #[derive(Debug)]
 pub struct ContentRejected {
+    http: u16,
     /// 飞书给的拦截原因,取 msg 里 `ext=` 之后那段(如 `contain sensitive data: EMAIL_ADDRESS`)。
     pub reason: String,
     detail: String,
@@ -239,6 +240,7 @@ impl std::error::Error for ContentRejected {}
 impl ContentRejected {
     pub(crate) fn for_test(reason: &str) -> Self {
         Self {
+            http: 400,
             reason: reason.to_string(),
             detail: format!("send_card 失败 400 Bad Request: {reason}"),
         }
@@ -246,6 +248,37 @@ impl ContentRejected {
 }
 
 const CONTENT_AUDIT_REJECTED_CODE: i64 = 230_028;
+
+#[derive(Debug)]
+struct SendFailure {
+    http: u16,
+    code: i64,
+    detail: String,
+}
+
+impl std::fmt::Display for SendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for SendFailure {}
+
+pub(crate) fn delivery_error_codes(error: &anyhow::Error) -> (u16, i64) {
+    if let Some(e) = error.downcast_ref::<SendFailure>() {
+        return (e.http, e.code);
+    }
+    if let Some(e) = error.downcast_ref::<ContentRejected>() {
+        return (e.http, CONTENT_AUDIT_REJECTED_CODE);
+    }
+    (
+        error
+            .downcast_ref::<reqwest::Error>()
+            .and_then(|e| e.status())
+            .map_or(0, |s| s.as_u16()),
+        0,
+    )
+}
 
 /// 发消息失败的错误:审核拦截成 [`ContentRejected`],其余是带原始响应的文本错误。
 fn send_failure(operation: &str, status: reqwest::StatusCode, body: &str) -> anyhow::Error {
@@ -262,9 +295,20 @@ fn send_failure(operation: &str, status: reqwest::StatusCode, body: &str) -> any
                 .map_or(msg, |(_, reason)| reason)
                 .trim()
                 .to_string();
-            anyhow::Error::new(ContentRejected { reason, detail })
+            anyhow::Error::new(ContentRejected {
+                http: status.as_u16(),
+                reason,
+                detail,
+            })
         }
-        None => anyhow::anyhow!(detail),
+        None => anyhow::Error::new(SendFailure {
+            http: status.as_u16(),
+            code: response
+                .as_ref()
+                .and_then(|v| v["code"].as_i64())
+                .unwrap_or_default(),
+            detail,
+        }),
     }
 }
 
@@ -1308,6 +1352,9 @@ impl FeishuClient {
         }
         let v: serde_json::Value = serde_json::from_str(&body)
             .map_err(|e| anyhow::anyhow!(summon_i18n::format!("r2c3169d522")))?;
+        if v.get("code").is_some_and(|code| code.as_i64() != Some(0)) {
+            return Err(send_failure("reply_card", status, &body));
+        }
         v["data"]["message_id"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -1485,6 +1532,9 @@ impl FeishuClient {
         }
         let v: serde_json::Value = serde_json::from_str(&body)
             .map_err(|e| anyhow::anyhow!(summon_i18n::format!("r78e32c09be")))?;
+        if v.get("code").is_some_and(|code| code.as_i64() != Some(0)) {
+            return Err(send_failure("send_card", status, &body));
+        }
         v["data"]["message_id"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -3878,6 +3928,40 @@ mod tests {
             idle.as_str(),
             "冻结的线上字节原样投递"
         );
+    }
+
+    #[test]
+    fn reply_receipt_rejects_business_errors_even_with_http_success_and_id() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let client = FeishuClient::with_test_base(format!(
+            "http://{}",
+            server.server_addr().to_ip().unwrap()
+        ));
+        let worker = std::thread::spawn(move || {
+            for body in [
+                r#"{"tenant_access_token":"token","expire":7200}"#,
+                r#"{"code":230099,"msg":"PRIVATE-CANARY","data":{"message_id":"om_false"}}"#,
+                r#"{"code":230028,"msg":"audit","data":{"message_id":"om_false"}}"#,
+            ] {
+                server
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap()
+                    .respond(tiny_http::Response::from_string(body))
+                    .unwrap();
+            }
+        });
+        let card = summon_core::feishu::card_reply_retry(123, "abcdef01");
+        let error = client
+            .send_card_id_replying("oc_a", None, &card)
+            .unwrap_err();
+        assert_eq!(delivery_error_codes(&error), (200, 230099));
+        let error = client
+            .send_card_id_replying("oc_a", Some(("om_thread", true)), &card)
+            .unwrap_err();
+        assert!(error.is::<ContentRejected>());
+        assert_eq!(delivery_error_codes(&error), (200, 230028));
+        worker.join().unwrap();
     }
 
     /// 卡片被交互改写走的是 PATCH,预览要跟着新内容走 —— 这条出口同样补。

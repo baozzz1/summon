@@ -5195,6 +5195,18 @@ pub(super) fn agent_dispatcher_with_stores(
                     continue;
                 }
                 match card_action {
+                    CardAction::RetryDelivery => {
+                        super::reply_receipt::retry(
+                            &agent,
+                            &fc,
+                            &epoch_identity,
+                            &outbox,
+                            &inbox_wal,
+                            &bridge_store,
+                            &card,
+                            &card_chat_type(&chats, &card.chat_id),
+                        );
+                    }
                     CardAction::Fork => {
                         let result = super::fork_entry::callback(
                             &super::fork_entry::Environment {

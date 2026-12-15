@@ -252,7 +252,7 @@ pub enum OutboxKind {
         chat_type: String,
         /// 回复正文(markdown)。入队时快照。
         text: String,
-        /// 可选:触发这轮回复的入站消息 message_id。
+        /// 仅话题回复使用原话题的消息锚点，普通消息留空。
         #[serde(default)]
         parent_message_id: Option<String>,
     },

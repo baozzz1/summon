@@ -196,6 +196,7 @@ mod outbox_drain;
 /// 换代后接管上一代那一轮的失败分类与去处(锚点本体在 `summon_core::TurnAnchor`)。
 mod reattach;
 mod record;
+mod reply_receipt;
 mod scheduler;
 mod sentinel;
 /// 主线程的停机等待器:自管道坏了退回轮询停机 flag,不让 daemon 随之退出。
