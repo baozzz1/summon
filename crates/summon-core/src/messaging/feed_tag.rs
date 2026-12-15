@@ -44,9 +44,10 @@ pub fn split_feed_tag(reply: &str) -> FeedTagged<'_> {
         return untouched();
     };
     let summary = normalize_summary(inner);
-    let body = without_handoff_tag(reply[..open].trim_end());
+    let body = without_handoff_tag(trim_end_with_invisible(&reply[..open]));
     let body = if body.is_empty() {
-        let spoken = collapse_whitespace(inner);
+        let cleaned = strip_invisible_format_chars(inner);
+        let spoken = collapse_whitespace(&cleaned);
         if spoken.is_empty() {
             return untouched();
         }
@@ -60,32 +61,123 @@ pub fn split_feed_tag(reply: &str) -> FeedTagged<'_> {
     }
 }
 
-/// `/handoff` 那一轮回复末尾写下的交接文件路径(去掉首尾空白与反引号)。交接标签可以在总结标签
-/// 前后任一侧;没有、为空或跨行时为 None。
+/// `/handoff` 那一轮回复末尾写下的交接文件路径(去掉首尾空白、反引号与零宽格式字符)。
+/// 交接标签可以在总结标签前后任一侧;没有、为空或跨行时为 None。
 pub fn handoff_path(reply: &str) -> Option<String> {
     let (_, inner) = trailing_tag(reply, HANDOFF_TAG_OPEN, HANDOFF_TAG_CLOSE).or_else(|| {
         let (feed_open, _) = trailing_tag(reply, FEED_TAG_OPEN, FEED_TAG_CLOSE)?;
         trailing_tag(&reply[..feed_open], HANDOFF_TAG_OPEN, HANDOFF_TAG_CLOSE)
     })?;
-    let path = inner.trim().trim_matches('`').trim();
+    let cleaned = strip_invisible_format_chars(inner);
+    let path = cleaned.trim().trim_matches('`').trim();
     (!path.is_empty() && !path.contains('\n')).then(|| path.to_string())
 }
 
 /// 去掉末尾交接标签后的正文(可能为空);末尾没有交接标签时原样返回。
 fn without_handoff_tag(text: &str) -> &str {
     match trailing_tag(text, HANDOFF_TAG_OPEN, HANDOFF_TAG_CLOSE) {
-        Some((open, _)) => text[..open].trim_end(),
+        Some((open, _)) => trim_end_with_invisible(&text[..open]),
         None => text,
     }
 }
 
+/// 模型偶发在尖括号标签内部插入的不可见格式字符(如零宽空格 U+200B、软连字符 U+00AD)。
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
+    )
+}
+
+fn trim_end_with_invisible(text: &str) -> &str {
+    text.trim_end_matches(|ch: char| ch.is_whitespace() || is_invisible_format_char(ch))
+}
+
+fn strip_invisible_format_chars(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_invisible_format_char) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .filter(|&ch| !is_invisible_format_char(ch))
+            .collect(),
+    )
+}
+
+/// 从 `text` 开头按字面匹配 `tag`,允许标签字符之间夹杂不可见格式字符;首字符必须紧贴起点。
+/// 成功时返回消费的字节数。
+fn match_tag_prefix(text: &str, tag: &str) -> Option<usize> {
+    let mut want = tag.chars();
+    let first = want.next()?;
+    let mut iter = text.char_indices();
+    let (_, ch) = iter.next()?;
+    if ch != first {
+        return None;
+    }
+    let mut end = ch.len_utf8();
+    for expected in want {
+        loop {
+            let (idx, ch) = iter.next()?;
+            if is_invisible_format_char(ch) {
+                continue;
+            }
+            if ch != expected {
+                return None;
+            }
+            end = idx + ch.len_utf8();
+            break;
+        }
+    }
+    Some(end)
+}
+
+/// 从 `text` 末尾向前匹配 `tag`,允许标签字符之间夹杂不可见格式字符;成功时返回标签前切片。
+fn strip_tag_suffix<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let mut want = tag.chars().rev();
+    let last = want.next()?;
+    let mut iter = text.char_indices().rev();
+    let (mut start, ch) = iter.next()?;
+    if ch != last {
+        return None;
+    }
+    for expected in want {
+        loop {
+            let (idx, ch) = iter.next()?;
+            if is_invisible_format_char(ch) {
+                continue;
+            }
+            if ch != expected {
+                return None;
+            }
+            start = idx;
+            break;
+        }
+    }
+    Some(&text[..start])
+}
+
+/// 在 `text` 中从右向左找最后一个 `tag`,容忍标签字符间的不可见格式字符;
+/// 返回 `(start, end)` 字节偏移。
+fn rfind_tag(text: &str, tag: &str) -> Option<(usize, usize)> {
+    let first = tag.chars().next()?;
+    for (pos, _) in text.rmatch_indices(first) {
+        if let Some(len) = match_tag_prefix(&text[pos..], tag) {
+            return Some((pos, pos + len));
+        }
+    }
+    None
+}
+
 /// 回复末尾那个标签:开标签的字节位置与标签内容。规则见 [`split_feed_tag`]。
 fn trailing_tag<'a>(reply: &'a str, open_tag: &str, close_tag: &str) -> Option<(usize, &'a str)> {
-    let before_close = reply.trim_end().strip_suffix(close_tag)?;
-    let open = before_close.rfind(open_tag)?;
+    let trimmed = trim_end_with_invisible(reply);
+    let before_close = strip_tag_suffix(trimmed, close_tag)?;
+    let (open, open_end) = rfind_tag(before_close, open_tag)?;
     let line_start = before_close[..open].rfind('\n').map_or(0, |i| i + 1);
-    let inner = &before_close[open + open_tag.len()..];
-    let opens_its_line = before_close[line_start..open].trim().is_empty();
+    let inner = &before_close[open_end..];
+    let opens_its_line = before_close[line_start..open]
+        .chars()
+        .all(|ch| ch.is_whitespace() || is_invisible_format_char(ch));
     if (inner.contains('\n') && !opens_its_line) || inside_code_fence(&reply[..line_start]) {
         return None;
     }
@@ -124,7 +216,8 @@ fn collapse_whitespace(text: &str) -> String {
 /// 合格的总结:去首尾空白、连续空白并成一个后 1 到 [`FEED_TAG_MAX_CHARS`] 个字符(按写下的字计),
 /// 不含换行与尖括号(那是没闭合好的标签或误写的 HTML);再把全角标点换成英文标点。
 fn normalize_summary(raw: &str) -> Option<String> {
-    let raw = raw.trim();
+    let cleaned = strip_invisible_format_chars(raw);
+    let raw = cleaned.trim();
     if raw.is_empty() || raw.contains(['\n', '<', '>']) {
         return None;
     }
@@ -318,5 +411,68 @@ mod tests {
             "正文"
         );
         assert!(matches!(strip_feed_tag("正文"), Cow::Borrowed("正文")));
+    }
+
+    #[test]
+    fn tags_with_invisible_format_chars_are_still_consumed() {
+        for reply in [
+            "查询完成。\n\n<\u{200B}summon-feed>示例网关实查11个模型</\u{200B}summon-feed>",
+            "查询完成。\n\n<\u{00AD}summon-feed>示例网关实查11个模型</\u{00AD}summon-feed>",
+            "查询完成。\n\n<\u{200B}summon-feed>示例网关\u{200B}实查11个模型<\u{200B}/\u{200C}summon-feed\u{FEFF}>\u{200B}\n",
+            "查询完成。\n\u{200B}<\u{200D}summon-feed>\n示例网关实查11个模型\n</\u{2060}summon-feed>",
+        ] {
+            let tagged = split_feed_tag(reply);
+            assert_eq!(tagged.body, "查询完成。", "{reply:?}");
+            assert_eq!(
+                tagged.summary.as_deref(),
+                Some("示例网关实查11个模型"),
+                "{reply:?}"
+            );
+        }
+
+        // 正文为空、仅剩带不可见字符的空标签时仍原样保留,不发空卡
+        let empty_only = "<\u{200B}summon-feed>\u{200B}\u{00AD}</\u{200B}summon-feed>";
+        let tagged = split_feed_tag(empty_only);
+        assert_eq!(tagged.body, empty_only);
+        assert_eq!(tagged.summary, None);
+
+        // 代码块与非末尾的带零宽字符标签仍原样保留
+        for kept in [
+            "```\n<\u{200B}summon-feed>举例</\u{200B}summon-feed>",
+            "<\u{200B}summon-feed>举例</\u{200B}summon-feed>\n后面还有正文",
+            "说明 <\u{200B}summon-feed> 写法\n第二段\n</\u{200B}summon-feed>",
+        ] {
+            let tagged = split_feed_tag(kept);
+            assert_eq!(tagged.body, kept, "{kept:?}");
+            assert_eq!(tagged.summary, None, "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn handoff_tag_with_invisible_format_chars_is_parsed_and_stripped() {
+        let path = "/w/tasks/20261215-x/HANDOFF.md";
+        for reply in [
+            "写好了。\n<\u{200B}summon-handoff> `/w/tasks/\u{200B}20261215-x/HANDOFF.md` </\u{200B}summon-handoff>\n<\u{00AD}summon-feed>交接已写好</\u{00AD}summon-feed>",
+            "写好了。\n<\u{00AD}summon-feed>交接已写好</\u{00AD}summon-feed>\n<\u{200B}summon-handoff>/w/tasks/\u{200B}20261215-x/HANDOFF.md</\u{200B}summon-handoff>",
+        ] {
+            assert_eq!(handoff_path(reply).as_deref(), Some(path), "{reply:?}");
+            let tagged = split_feed_tag(reply);
+            assert_eq!(tagged.body, "写好了。", "{reply:?}");
+            assert_eq!(tagged.summary.as_deref(), Some("交接已写好"), "{reply:?}");
+        }
+
+        // 14 字上限按可见字符计,零宽字符不占名额也不进预览
+        let exact =
+            "正文\n<\u{200B}summon-feed>一二三\u{200B}四五六七八九十一二三四</\u{200B}summon-feed>";
+        assert_eq!(
+            split_feed_tag(exact).summary.as_deref(),
+            Some("一二三四五六七八九十一二三四")
+        );
+
+        // 回复只有带零宽字符的标签时,正文回退也清掉不可见字符
+        let only = "<\u{200B}summon-feed>已\u{200B}完成</\u{200B}summon-feed>";
+        let tagged = split_feed_tag(only);
+        assert_eq!(tagged.body, "已完成");
+        assert_eq!(tagged.summary.as_deref(), Some("已完成"));
     }
 }
