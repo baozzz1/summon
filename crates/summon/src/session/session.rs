@@ -534,6 +534,9 @@ impl<'a> Session<'a> {
         for arg in driver.interactive_permission_args() {
             cmd = format!("{cmd} \"{arg}\"");
         }
+        for arg in driver.non_login_shell_args() {
+            cmd = format!("{cmd} \"{arg}\"");
+        }
         // Claude session 命名:让 summon 起的会话在 ~/.claude/sessions/ 里可精确识别,
         // 方便 subagent watcher 等组件按名关联。格式 `summon:<tmux_session>` 天然唯一。
         if matches!(driver, CliDriver::Claude) {
@@ -2252,6 +2255,29 @@ mod tests {
         let b = launch("g-b");
         assert!(b.contains("\"--model\" \"claude-opus-5-5\""), "{b}");
         assert!(b.contains("\"--effort\" \"high\""), "{b}");
+    }
+
+    /// tmux 里的 codex 也要关掉登录 shell:否则 macOS 的 path_helper 把 lark-cli 包装脚本挤到
+    /// PATH 后面,命令里的 lark-cli 用上全局默认 profile。claude 不受影响,不带这一项。
+    #[test]
+    fn augment_launch_disables_login_shell_for_codex_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let launch = |cli: &str, driver: CliDriver, cmd: &str| {
+            let mut agent: Agent =
+                serde_yaml::from_str(&format!("name: {cli}bot\nruntime:\n  cli: {cli}\n")).unwrap();
+            agent.dir = tmp.path().join("agents").join(&agent.name);
+            std::fs::create_dir_all(&agent.dir).unwrap();
+            Session::for_agent(&agent, 200, 800)
+                .augment_launch(driver, cmd.to_string())
+                .unwrap()
+        };
+        let codex = launch("codex", CliDriver::Codex, "codex resume tid-1");
+        assert!(
+            codex.contains("exec codex resume tid-1 \"-c\" \"allow_login_shell=false\""),
+            "{codex}"
+        );
+        let claude = launch("claude", CliDriver::Claude, "claude");
+        assert!(!claude.contains("allow_login_shell"), "{claude}");
     }
 
     /// 飞书身份隔离(tmux 路径回归,owner 报的 bug):两个 agent 同处一个 registry,self 起 tmux 会话

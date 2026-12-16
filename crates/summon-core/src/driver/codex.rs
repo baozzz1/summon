@@ -184,6 +184,13 @@ pub fn parse_context_window(toml_text: &str) -> Option<u64> {
     })
 }
 
+/// 让 Codex 用非登录 shell 执行命令的 config 覆盖。
+///
+/// agent 的飞书身份靠 PATH 最前面的 lark-cli 包装脚本固定。Codex 默认用登录 shell(`zsh -lc`)
+/// 执行命令,macOS 的 `/etc/zprofile` 会调用 `path_helper`,把 `/usr/local/bin` 等系统目录重新
+/// 排到 PATH 前面;包装脚本被挤到后面,`lark-cli` 就用上了全局默认 profile,即别的应用和用户身份。
+pub const NON_LOGIN_SHELL_ARGS: &[&str] = &["-c", "allow_login_shell=false"];
+
 pub fn default_cmd() -> &'static str {
     "codex"
 }
