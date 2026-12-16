@@ -56,6 +56,10 @@ fn new_groups_share_only_within_the_same_group_and_home() {
     assert_eq!(first, expected);
     assert_eq!(first, second);
     assert!(first.is_dir());
+    use std::os::unix::fs::PermissionsExt;
+    for dir in [first.as_path(), first.parent().unwrap()] {
+        assert_eq!(fs::metadata(dir).unwrap().permissions().mode() & 0o077, 0);
+    }
     assert_ne!(first, launch(&a, "oc_other"));
     write_chat_meta_checked(&a, &name, id, "group", None, "test", None).unwrap();
     migrate(&a).unwrap();
