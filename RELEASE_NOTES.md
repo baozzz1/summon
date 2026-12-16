@@ -10,9 +10,16 @@
 发版时把条目移到新的版本节，写明版本号和日期，再保留空的「未发布」节；发版步骤见 CLAUDE.md。
 每条说明用户能做什么或哪个问题得到修复；有配置开关、默认值变化、兼容限制时一并写明。 -->
 
+## 0.7.21 · 2026-12-17
+
 ### 修复
 
-- 修复 Codex 和 Traex Bot 执行 `lark-cli` 时没有使用自己的飞书身份，而是用了本机 lark-cli 的默认配置，导致读不到群历史和引用消息（报 230002 或返回 0 条），`--as user` 还会以默认配置里登录的用户身份操作。原因是 Codex 默认用登录 shell 执行命令，登录 shell 的初始化脚本可能重排 `PATH`（macOS 的 `path_helper` 就会这样），把 Bot 专属的 lark-cli 入口挤到后面。现在 summon 启动 Codex 和 Traex 时都会传入 `allow_login_shell=false`，命令改在非登录 shell 中执行，不再读取 `~/.zprofile`、`~/.zlogin` 等只在登录时加载的配置。
+- 修复登录 shell 重排 `PATH` 导致 Codex 和 Traex Bot 误用本机默认 `lark-cli` 身份的问题。此前读取群历史可能报 230002，读取引用消息可能返回空结果，`--as user` 也可能使用默认配置中的用户身份。
+
+### 升级注意
+
+- 新启动的 Codex 和 Traex 进程使用非登录 shell 执行命令。已有的 tmux 会话需要重启其中的 CLI 才能生效，仅重启 daemon 会保留原进程。
+- 命令不再加载 `~/.zprofile`、`~/.zlogin` 等登录配置。依赖这些配置的工具可通过 `runtime.env` 设置路径。若 `~/.zshenv` 也会重排 `PATH`，请确认 Bot 的 `lark-cli` 仍排在全局命令之前。
 
 ## 0.7.20 · 2026-12-16
 
