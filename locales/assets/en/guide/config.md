@@ -183,10 +183,9 @@ or the private directory picker. Files stay in place. Direct chats, remote tools
 and custom `runtime.working_dir` paths keep their existing behavior.
 Use `runtime.chat_working_dirs` for per-group projects.
 
-Codex, Traex and agy use headless sessions by default. With `runtime.headless: false`,
-interactive rollout lookup depends on the working directory. Each bot uses its
-own `workspaces/<group-tag>` in this mode. Keep these directories separate to
-prevent different bots from resuming the same session.
+With `runtime.headless: false`, Codex and Traex need `lsof` to identify the
+unique session file held by the tmux pane process. If ownership cannot be
+verified, the next cold start may begin a new conversation.
 
 /pwd is a read-only comparison: .cwd (/cd) → chat_working_dirs → group or agent default determines
 next startup. Running sessions also read the real Claude pane or RPC pool cwd. Drift

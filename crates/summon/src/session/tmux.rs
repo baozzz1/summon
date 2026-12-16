@@ -878,6 +878,29 @@ impl Tmux {
             .unwrap_or(false)
     }
 
+    /// 冷启动只认唯一窗格。session/pane 标识用于在进程探测后复核归属。
+    pub(super) fn single_pane_process(&self) -> Option<(String, u32)> {
+        let out = Command::new(tmux_bin())
+            .args([
+                "list-panes",
+                "-s",
+                "-t",
+                &exact_session_target(&self.session),
+                "-F",
+                "#{session_id}:#{pane_id} #{pane_pid}",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = std::str::from_utf8(&out.stdout).ok()?;
+        let mut lines = text.lines();
+        let (key, pid) = lines.next()?.split_once(' ')?;
+        let pid: u32 = pid.parse().ok()?;
+        (lines.next().is_none() && pid > 0 && !key.is_empty()).then(|| (key.to_owned(), pid))
+    }
+
     /// 读取活动 pane 的真实工作目录。只查询 tmux，不向 pane 注入 `pwd`，因此不会唤醒或污染
     /// provider 会话。调用前可先用 [`Self::has_session`] 区分“未运行”和“读取失败”。
     pub fn pane_current_path(&self) -> io::Result<String> {

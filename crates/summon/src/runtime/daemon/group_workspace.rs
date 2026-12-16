@@ -14,13 +14,6 @@ fn workspace_root(agent: &Agent) -> Option<PathBuf> {
     {
         return None;
     }
-    // 交互式 rollout 只能按 cwd 和时间回捞 SID，同群不同 Bot 不能共用查找目录。
-    use summon_core::driver::{CliDriver, IdAcquire};
-    if !agent.capture_mode().is_headless()
-        && CliDriver::from_kind(agent.cli_kind()).id_acquisition() == IdAcquire::CaptureRollout
-    {
-        return Some(agent.dir.join("workspaces"));
-    }
     Some(agent.dir.parent()?.parent()?.join("workspaces"))
 }
 

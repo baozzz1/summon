@@ -219,6 +219,12 @@ pub(super) fn observe(
 
 /// 卡片发现时的 FD 上限只能用于筛选。向整个进程发信号前，单独检查其全部 FD。
 fn ensure_exclusive(pid: u32, path: &Path) -> Result<()> {
+    ensure!(unique_process_rollout(pid)? == path, stale());
+    Ok(())
+}
+
+/// 只接受这个进程完整描述符列表中的唯一 rollout。
+pub(crate) fn unique_process_rollout(pid: u32) -> Result<PathBuf> {
     let mut output = tempfile::tempfile()?;
     let errors = tempfile::tempfile()?;
     let mut command = Command::new("lsof");
@@ -238,52 +244,45 @@ fn ensure_exclusive(pid: u32, path: &Path) -> Result<()> {
     output.rewind()?;
     let mut bytes = Vec::new();
     output.read_to_end(&mut bytes)?;
-    ensure!(only_rollout(&bytes, pid, path), stale());
-    Ok(())
+    only_rollout(&bytes, pid)
+        .map(Path::to_owned)
+        .context(stale())
 }
 
-fn only_rollout(output: &[u8], pid: u32, path: &Path) -> bool {
+fn only_rollout(output: &[u8], pid: u32) -> Option<&Path> {
     use std::os::unix::ffi::OsStrExt as _;
-    let Some(files) = output.strip_prefix(format!("p{pid}\0\n").as_bytes()) else {
-        return false;
-    };
+    let files = output.strip_prefix(format!("p{pid}\0\n").as_bytes())?;
     // -F0 的字段以 NUL 结尾。截断、类型未知、常规文件无路径时都无法证明独占。
-    let mut found = false;
-    let Some(records) = files.strip_suffix(b"\n") else {
-        return false;
-    };
+    let mut found = None;
+    let records = files.strip_suffix(b"\n")?;
     for record in records.split(|b| *b == b'\n') {
-        let Some(record) = record.strip_suffix(b"\0") else {
-            return false;
-        };
+        let record = record.strip_suffix(b"\0")?;
         let mut fields = record.split(|b| *b == 0);
         if !fields
             .next()
             .is_some_and(|fd| fd.starts_with(b"f") && fd.len() > 1)
         {
-            return false;
+            return None;
         }
-        let Some(kind) = fields.next().and_then(|f| f.strip_prefix(b"t")) else {
-            return false;
-        };
+        let kind = fields.next().and_then(|f| f.strip_prefix(b"t"))?;
         if kind.is_empty() || kind.eq_ignore_ascii_case(b"unknown") || kind == b"UNKN" {
-            return false;
+            return None;
         }
         let Some(name) = fields.next().and_then(|f| f.strip_prefix(b"n")) else {
             if kind == b"REG" {
-                return false;
+                return None;
             }
             continue;
         };
         let file = Path::new(std::ffi::OsStr::from_bytes(name));
         if fields.next().is_some() || (kind == b"REG" && !file.is_absolute()) {
-            return false;
+            return None;
         }
         if is_rollout(file) {
-            if found || file != path || kind != b"REG" {
-                return false;
+            if found.is_some() || kind != b"REG" {
+                return None;
             }
-            found = true;
+            found = Some(file);
         }
     }
     found
@@ -831,7 +830,8 @@ mod tests {
     fn codex_recall_incomplete_descriptors_cannot_prove_exclusivity() {
         let path = Path::new("/tmp/rollout-first.jsonl");
         let first = "p42\0\nf4\0tREG\0n/tmp/rollout-first.jsonl\0\n";
-        assert!(only_rollout(first.as_bytes(), 42, path));
+        assert_eq!(only_rollout(first.as_bytes(), 42), Some(path));
+        assert_eq!(only_rollout(first.as_bytes(), 43), None);
         for extra in [
             "f1100\0tREG\0n/tmp/rollout-second.jsonl\0\n",
             "f1100\0tunknown\0nreadlink: Permission denied\0\n",
@@ -839,11 +839,7 @@ mod tests {
             "f1100\0\n",
             "f1100\0tREG\0n/tmp/partial",
         ] {
-            assert!(!only_rollout(
-                format!("{first}{extra}").as_bytes(),
-                42,
-                path
-            ));
+            assert_eq!(only_rollout(format!("{first}{extra}").as_bytes(), 42), None);
         }
     }
 

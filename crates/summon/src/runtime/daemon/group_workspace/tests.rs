@@ -219,7 +219,7 @@ fn switching_from_custom_to_generated_directory_uses_the_admission_snapshot() {
 }
 
 #[test]
-fn interactive_rollout_lookup_has_a_unique_directory_per_bot_and_group() {
+fn interactive_and_headless_bots_share_the_same_group_directory() {
     for cli in ["codex", "traex", "agy"] {
         let home = tempfile::tempdir().unwrap();
         let mut a = agent(home.path(), "alpha");
@@ -236,7 +236,7 @@ fn interactive_rollout_lookup_has_a_unique_directory_per_bot_and_group() {
             let other = scope.spawn(|| launch(&b, "project"));
             (launch(&a, "project"), other.join().unwrap())
         });
-        assert_ne!(
+        assert_eq!(
             left.canonicalize().unwrap(),
             right.canonicalize().unwrap(),
             "{cli}"
