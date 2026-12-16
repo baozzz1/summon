@@ -1061,6 +1061,8 @@ pub fn run() -> anyhow::Result<()> {
     // current-turn 不是恢复数据；上一代 daemon 崩溃留下的租约若继续可读，会让持久 tmux
     // 把上一条消息误升格为当前 Task。ready 前逐 agent 清代际残留，失败则拒绝启动。
     for agent in &reg.agents {
+        group_workspace::migrate(agent)
+            .with_context(|| summon_i18n::format!("group_workspace.migrate", agent.name))?;
         crate::runtime::current_turn_store::CurrentTurnStore::for_agent(&agent.state_dir())
             .clear_on_daemon_boot()
             .with_context(|| summon_i18n::format!("rd2f77b2c79", agent.name))?;

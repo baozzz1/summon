@@ -183,6 +183,13 @@ impl AgentAdmitter {
         {
             log(&summon_i18n::format!("r286417619b", agent.name));
         }
+        if let Err(error) = super::group_workspace::migrate(agent) {
+            log(&format!(
+                "{}: {error}",
+                summon_i18n::format!("group_workspace.migrate", agent.name)
+            ));
+            return false;
+        }
         let (app_id, app_secret) = crate::runtime::daemon::resolve_creds(agent);
         let epoch = crate::runtime::daemon::FeishuEpochIdentity::from_resolved(
             agent,

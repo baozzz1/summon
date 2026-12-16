@@ -171,10 +171,19 @@ the catalog use local `summon agents model <agent> <id>`.
 
 ## Working directory
 
-Agent runtime.working_dir is default; runtime.chat_working_dirs binds directories per
-chat. Suggest the latter when an agent repeatedly works in the wrong directory for one group.
+Local bots using the generated `~/.summon/agents/<alias>/workspace` default share
+`~/.summon/workspaces/<group-tag>` within one installation. The directory is created
+when the new group first starts. Sessions and identities stay separate. A directory
+is not an access boundary. Use separate worktrees for concurrent code changes.
 
-/pwd is a read-only comparison: .cwd (/cd) → chat_working_dirs → working_dir determines
+The first upgrade records existing groups per bot. They retain their directories
+across restarts, resume and `/reset`. A bot with no history in the group uses the
+group workspace. To align bots, use `/cd --all <existing-directory>` in the group
+or the private directory picker. Files stay in place. Direct chats, remote tools
+and custom `runtime.working_dir` paths keep their existing behavior.
+Use `runtime.chat_working_dirs` for per-group projects.
+
+/pwd is a read-only comparison: .cwd (/cd) → chat_working_dirs → group or agent default determines
 next startup. Running sessions also read the real Claude pane or RPC pool cwd. Drift
 is reported without substituting configuration or starting/restarting a session.
 Next cold start/reconnect converges. Group queries need operate permission; full

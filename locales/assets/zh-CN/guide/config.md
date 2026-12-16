@@ -136,11 +136,13 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 
 ## 工作目录
 
-- agent.yaml 的 `runtime.working_dir` —— 该 agent 的默认干活目录
+- 使用安装时生成的 `~/.summon/agents/<alias>/workspace` 时，新群首次启动会创建 `~/.summon/workspaces/<群标签>`。同一套安装中采用默认路径的本地 Bot 在这个群共享文件。会话和身份仍各自独立。共享目录不提供文件访问隔离，同群并行修改代码建议用独立 worktree。
+- 首次升级按 Bot 记录已有群，老群续聊、重启或 `/reset` 后沿用原目录。历史文件留在原处。同群新加入的 Bot 没有该群的历史记录时会使用群目录。要统一到已有项目，可在目标群用 `/cd --all <已有目录>`，或在私信目录选择器点「本群统一」。切换目录不会搬运文件。
+- 私聊、远程工具和自定义 `runtime.working_dir` 保持原有行为。
 - agent.yaml 的 `runtime.chat_working_dirs` —— 按群绑定目录(进对应群自动切)
 - **用户说「在某个群里你老在错的目录干活」时建议配 chat_working_dirs**
 - `/pwd` 是只读对账入口:session 未运行时显示按 `.cwd` → `chat_working_dirs` →
-  `working_dir` 解析出的下次启动目录；运行时再读取 Claude tmux pane 或 RPC 会话池钉死的 cwd。
+  群或 agent 默认目录解析出的下次启动目录；运行时再读取 Claude tmux pane 或 RPC 会话池钉死的 cwd。
   两者不一致时不会伪装一致，也不会为查询而启动/重启 session；下一次冷启或 RPC 重连会按配置收敛。
   群聊查询须有 operate 权限，完整路径只私信操作者；群内只确认私信结果，不回显宿主机路径。
 

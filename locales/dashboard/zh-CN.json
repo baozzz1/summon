@@ -359,6 +359,7 @@
   "dfdcc82": "在本机运行 summon onboard 创建第一个 agent 后，它将显示在此处。",
   "d16973c": "本群覆盖（通过群聊中的 /cd 设置）",
   "dacbb8c": "按群绑定（runtime.chat_working_dirs）",
+  "groupWorkspace": "群共享工作目录",
   "d968ebe": "agent 默认（runtime.working_dir）",
   "dbc3dde": "{0} 在本群的开关",
   "d2a59d4": "{0} 的本群操作名单",

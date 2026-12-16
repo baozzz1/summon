@@ -813,7 +813,7 @@ pub(super) fn migrate_chat_settings(agent: &Agent, session: &str) -> anyhow::Res
 /// 本会话实际生效的工作目录。三级优先级(高→低):
 /// 1. per-chat `.cwd` 文件(`/cd` 设的,运行时可变)
 /// 2. `chat_working_dirs` 配置映射(按 chat_id 绑定,持久但可被 /cd 覆盖)
-/// 3. agent 级 `runtime.working_dir`(默认)
+/// 3. 默认目录（新群的群工作区，或 agent 级 `runtime.working_dir`）
 ///
 /// `chat_id` 用于查第 2 级映射;传 None 则跳过第 2 级。
 ///
@@ -845,13 +845,16 @@ pub(crate) fn effective_work_dir_with_source(
             return Some((wd, WorkDirSource::ChatMapping));
         }
     }
+    if let Some(group) = group_workspace::candidate(agent, session, chat_id) {
+        return Some((group.path, group.source));
+    }
     // 3. agent 级 working_dir(默认)
     agent
         .working_dir()
         .map(|wd| (wd, WorkDirSource::AgentDefault))
 }
 
-/// 工作目录候选链(显式 → per-chat 覆盖 → chat 映射 → agent 默认),逐候选探存在性后交
+/// 工作目录候选链(显式 → per-chat 覆盖 → chat 映射 → 群或 agent 默认),逐候选探存在性后交
 /// `plan_work_dir` 判定。**起进程与转录定位共用这一条链** —— 两处对「claude 到底在哪个目录
 /// 跑」的理解必须一致:2026-08-18 首次唤起必超时事故,就是起进程侧校验存在性、转录定位侧
 /// 不校验,陈旧 `.cwd` 下两边算出不同目录,watcher 死盯永不出现的路径。
@@ -876,7 +879,12 @@ pub(crate) fn work_dir_plan(
         WorkDirSource::ChatMapping,
         chat_id.and_then(|cid| agent.chat_working_dir(cid)),
     );
-    push(WorkDirSource::AgentDefault, agent.working_dir());
+    if let Some(group) = group_workspace::candidate(agent, session, chat_id) {
+        // /pwd 和转录定位只预测，实际创建由启动入口负责。
+        candidates.push(group);
+    } else {
+        push(WorkDirSource::AgentDefault, agent.working_dir());
+    }
 
     plan_work_dir(candidates)
 }
@@ -906,6 +914,9 @@ pub(crate) fn start_work_dir(
             source,
             stale,
         } => {
+            if source == summon_core::work_dir::WorkDirSource::GroupWorkspace {
+                group_workspace::prepare(std::path::Path::new(&path))?;
+            }
             for skipped in &stale {
                 log(&summon_i18n::format!(
                     "r7530b65603",

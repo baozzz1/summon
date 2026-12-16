@@ -24,6 +24,7 @@ type ChatRoute = Extract<Route, { page: 'chat' }>;
 const WD_SOURCE: Record<string, string> = {
   get chat_override() { return translate('d16973c'); },
   get chat_mapping() { return translate('dacbb8c'); },
+  get group_workspace() { return translate('groupWorkspace'); },
   get agent_default() { return translate('d968ebe'); },
 };
 

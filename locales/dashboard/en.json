@@ -359,6 +359,7 @@
   "dfdcc82": "Run summon onboard locally to create your first agent. It will then appear here.",
   "d16973c": "Chat override (set with /cd in the chat)",
   "dacbb8c": "Chat binding (runtime.chat_working_dirs)",
+  "groupWorkspace": "Shared group workspace",
   "d968ebe": "Agent default (runtime.working_dir)",
   "dbc3dde": "{0}'s settings in this chat",
   "d2a59d4": "{0}'s operator list for this chat",

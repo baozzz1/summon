@@ -188,6 +188,7 @@ mod fork;
 mod fork_entry;
 pub(crate) mod group_target;
 mod group_workdir;
+mod group_workspace;
 mod headless_activity;
 mod headless_completion;
 mod mentionless;

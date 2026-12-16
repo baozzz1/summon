@@ -1237,9 +1237,7 @@ impl<'a> Session<'a> {
         let bin = base.split_whitespace().next().unwrap_or(base);
         let mut cmd = Command::new(bin);
         cmd.arg("create-chat");
-        if let Some(wd) = self.agent.working_dir() {
-            cmd.current_dir(wd);
-        }
+        cmd.current_dir(self.effective_start_work_dir().ok()?);
         let out = cmd.output().ok()?;
         if !out.status.success() {
             return None;
