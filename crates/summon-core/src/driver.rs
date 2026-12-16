@@ -253,6 +253,16 @@ impl CliDriver {
         }
     }
 
+    /// 让命令改用非登录 shell 执行的启动 flag,原因见 `codex::NON_LOGIN_SHELL_ARGS`。
+    /// app-server、`exec` 无头和 tmux 交互三条启动路径都要带上。traex 是 codex fork,
+    /// 认同一个配置项。其余 CLI 不需要。
+    pub fn non_login_shell_args(self) -> &'static [&'static str] {
+        match self {
+            CliDriver::Codex | CliDriver::Traex => codex::NON_LOGIN_SHELL_ARGS,
+            _ => &[],
+        }
+    }
+
     pub fn captures(self) -> bool {
         match self {
             CliDriver::Claude => claude::captures(),
@@ -570,6 +580,11 @@ impl CliDriver {
                 if let Some(tier) = opts.codex_service_tier {
                     model_args.extend(tier.exec_args().iter().map(|arg| (*arg).to_string()));
                 }
+                model_args.extend(
+                    self.non_login_shell_args()
+                        .iter()
+                        .map(|arg| (*arg).to_string()),
+                );
                 Some((
                     self.default_cmd().to_string(),
                     codex::headless_command_args(prompt, opts.resume, &model_args),
@@ -1319,7 +1334,17 @@ mod tests {
             .headless_command("say pong", &LaunchOpts::default())
             .unwrap();
         assert_eq!(prog, "codex");
-        assert_eq!(args, vec!["exec", "--json", "--", "say pong"]);
+        assert_eq!(
+            args,
+            vec![
+                "exec",
+                "--json",
+                "-c",
+                "allow_login_shell=false",
+                "--",
+                "say pong"
+            ]
+        );
         // resume:--json 在 resume 子命令之前,prompt 仍在参数终止符之后
         let (_p, args) = CliDriver::Codex
             .headless_command(
@@ -1332,7 +1357,16 @@ mod tests {
             .unwrap();
         assert_eq!(
             args,
-            vec!["exec", "--json", "resume", "tid-9", "--", "follow up"]
+            vec![
+                "exec",
+                "--json",
+                "-c",
+                "allow_login_shell=false",
+                "resume",
+                "tid-9",
+                "--",
+                "follow up"
+            ]
         );
     }
 
@@ -1376,6 +1410,8 @@ mod tests {
                 "--json",
                 "-c",
                 "service_tier=default",
+                "-c",
+                "allow_login_shell=false",
                 "resume",
                 "tid-9",
                 "--",
@@ -1402,6 +1438,8 @@ mod tests {
                 "features.fast_mode=true",
                 "-c",
                 "service_tier=fast",
+                "-c",
+                "allow_login_shell=false",
                 "resume",
                 "tid-9",
                 "--",
@@ -1531,6 +1569,8 @@ mod tests {
                 "gpt-5.5",
                 "-c",
                 "model_reasoning_effort=high",
+                "-c",
+                "allow_login_shell=false",
                 "resume",
                 "tid-9",
                 "--",
@@ -1614,6 +1654,8 @@ mod tests {
                 "gpt-5.5-codex",
                 "-c",
                 "model_reasoning_effort=high",
+                "-c",
+                "allow_login_shell=false",
                 "resume",
                 "tid-9",
                 "--",

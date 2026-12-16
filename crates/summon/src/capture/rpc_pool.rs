@@ -3500,6 +3500,13 @@ fn codex_app_server_args(
     if let Some(cw) = model_context_window {
         args.extend(["-c".into(), format!("model_context_window={cw}")]);
     }
+    // traex 也走这里,与 codex 认同一个配置项。
+    args.extend(
+        CliDriver::Codex
+            .non_login_shell_args()
+            .iter()
+            .map(|arg| (*arg).into()),
+    );
     // 用 --listen stdio:// 而非 --stdio:codex 两者都支持,但 traex(codex fork)只认 --listen,
     // 传 --stdio 会报 "unexpected argument" 导致 app-server 起不来。
     args.extend(["--listen".into(), "stdio://".into()]);
@@ -4169,6 +4176,8 @@ mod tests {
                 "app-server",
                 "--enable",
                 "default_mode_request_user_input",
+                "-c",
+                "allow_login_shell=false",
                 "--listen",
                 "stdio://"
             ]
@@ -4179,6 +4188,8 @@ mod tests {
                 "app-server",
                 "--enable",
                 "default_mode_request_user_input",
+                "-c",
+                "allow_login_shell=false",
                 "--listen",
                 "stdio://"
             ]
@@ -4191,6 +4202,8 @@ mod tests {
                 "default_mode_request_user_input",
                 "--enable",
                 "fast_mode",
+                "-c",
+                "allow_login_shell=false",
                 "--listen",
                 "stdio://"
             ]
@@ -4207,9 +4220,9 @@ mod tests {
                 .any(|w| w[0] == "-c" && w[1] == "model_context_window=1000000"),
             "expected -c model_context_window=1000000 in {args:?}"
         );
-        // 没配 → 不传 -c,尊重 CLI 自己的全局配置。
+        // 没配 → 不传这一项,尊重 CLI 自己的全局配置。
         let args = codex_app_server_args(None, None);
-        assert!(!args.contains(&"-c".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("model_context_window=")));
     }
 
     /// 起一个假 app-server + 指向它的 codex agent。返回 `(agent, tempdir)`,tempdir 同时是假 server
