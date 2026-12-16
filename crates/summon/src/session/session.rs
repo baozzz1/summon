@@ -1441,14 +1441,14 @@ impl<'a> Session<'a> {
     }
 }
 
-/// 同一目录可同时有多个 Bot 工作。只有本次窗格进程持有的唯一转录能证明会话归属。
+/// 同一目录可同时有多个 Bot 工作。按窗格进程核对唯一转录及写入权限。
 fn process_rollout_id(
     pid: u32,
     sessions_dir: &Path,
     working_dir: &str,
     since: std::time::SystemTime,
 ) -> Option<String> {
-    let path = crate::bridge::recall_codex::unique_process_rollout(pid)
+    let path = crate::bridge::recall_codex::writable_process_rollout(pid)
         .ok()?
         .canonicalize()
         .ok()?;
@@ -1509,6 +1509,36 @@ mod tests {
             let other = scope.spawn(|| start("beta"));
             (start("alpha"), other.join().unwrap())
         });
+        // 第三个进程只读打开 beta 的转录。先确认证据存在，避免在重定向之前误判通过。
+        let reader = Pane(Tmux::new(format!(
+            "group-ws-{}",
+            uuid::Uuid::new_v4().simple()
+        )));
+        reader
+            .0
+            .new_session(
+                cwd.to_str().unwrap(),
+                "exec sleep 30 3<sessions/rollout-beta.jsonl",
+            )
+            .unwrap();
+        let reader_pid = reader.0.single_pane_process().unwrap().1;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !crate::observe::external_sessions::lsof_names(&[reader_pid], false)
+            .get(&reader_pid)
+            .is_some_and(|paths| paths.contains(&sessions.join("rollout-beta.jsonl")))
+        {
+            assert!(Instant::now() < deadline);
+            sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            process_rollout_id(
+                reader_pid,
+                &sessions,
+                cwd.to_str().unwrap(),
+                SystemTime::UNIX_EPOCH
+            ),
+            None
+        );
         for (pane, expected) in [(alpha, "alpha"), (beta, "beta")] {
             let identity = pane.0.single_pane_process().unwrap();
             let read = |root: &Path, since| {

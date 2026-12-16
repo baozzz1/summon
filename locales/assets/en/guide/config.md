@@ -180,12 +180,14 @@ The first upgrade records existing groups per bot. They retain their directories
 across restarts, resume and `/reset`. A bot with no history in the group uses the
 group workspace. To align bots, use `/cd --all <existing-directory>` in the group
 or the private directory picker. Files stay in place. Direct chats, remote tools
-and custom `runtime.working_dir` paths keep their existing behavior.
+and custom `runtime.working_dir` paths keep their existing directory selection rules.
 Use `runtime.chat_working_dirs` for per-group projects.
 
-With `runtime.headless: false`, Codex and Traex need `lsof` to identify the
-unique session file held by the tmux pane process. If ownership cannot be
-verified, the next cold start may begin a new conversation.
+With `runtime.headless: false`, Codex and Traex use `lsof` in both direct and
+group chats. Summon records an ID only when the tmux pane process has exactly
+one session file open for writing. If `lsof` is missing, only a child process
+holds the file, or ownership cannot be verified, the next cold start may begin
+a new conversation.
 
 /pwd is a read-only comparison: .cwd (/cd) → chat_working_dirs → group or agent default determines
 next startup. Running sessions also read the real Claude pane or RPC pool cwd. Drift

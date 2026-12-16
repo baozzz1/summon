@@ -138,8 +138,8 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 
 - 使用安装时生成的 `~/.summon/agents/<alias>/workspace` 时，新群首次启动会创建 `~/.summon/workspaces/<群标签>`。同一套安装中采用默认路径的本地 Bot 在这个群共享文件。会话和身份仍各自独立。共享目录不提供文件访问隔离，同群并行修改代码建议用独立 worktree。
 - 首次升级按 Bot 记录已有群，老群续聊、重启或 `/reset` 后沿用原目录。历史文件留在原处。同群新加入的 Bot 没有该群的历史记录时会使用群目录。要统一到已有项目，可在目标群用 `/cd --all <已有目录>`，或在私信目录选择器点「本群统一」。切换目录不会搬运文件。
-- 私聊、远程工具和自定义 `runtime.working_dir` 保持原有行为。
-- Codex、Traex 显式设置 `runtime.headless: false` 时，使用 `lsof` 核对 tmux 窗格进程唯一持有的会话文件。无法确认归属时跳过记录，下次冷启动可能开启新会话。
+- 私聊、远程工具和自定义 `runtime.working_dir` 沿用原有的目录选择规则。
+- Codex、Traex 显式设置 `runtime.headless: false` 时，群聊和私聊都通过 `lsof` 核对续聊记录。只有 tmux 窗格进程打开了唯一的会话文件且可写，才记录会话 ID。如果缺少 `lsof`、只有子进程持有文件或无法确认归属，下次冷启动可能开启新会话。
 - agent.yaml 的 `runtime.chat_working_dirs` —— 按群绑定目录(进对应群自动切)
 - **用户说「在某个群里你老在错的目录干活」时建议配 chat_working_dirs**
 - `/pwd` 是只读对账入口:session 未运行时显示按 `.cwd` → `chat_working_dirs` →

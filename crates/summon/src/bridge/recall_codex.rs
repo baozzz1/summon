@@ -219,12 +219,24 @@ pub(super) fn observe(
 
 /// 卡片发现时的 FD 上限只能用于筛选。向整个进程发信号前，单独检查其全部 FD。
 fn ensure_exclusive(pid: u32, path: &Path) -> Result<()> {
-    ensure!(unique_process_rollout(pid)? == path, stale());
+    ensure!(unique_process_rollout(pid)?.path == path, stale());
     Ok(())
 }
 
-/// 只接受这个进程完整描述符列表中的唯一 rollout。
-pub(crate) fn unique_process_rollout(pid: u32) -> Result<PathBuf> {
+#[derive(Debug, PartialEq)]
+struct OpenRollout {
+    path: PathBuf,
+    writable: bool,
+}
+
+/// 续聊只认写入者。召回检查全部描述符时，额外打开的只读转录也会破坏独占性。
+pub(crate) fn writable_process_rollout(pid: u32) -> Result<PathBuf> {
+    let rollout = unique_process_rollout(pid)?;
+    ensure!(rollout.writable, stale());
+    Ok(rollout.path)
+}
+
+fn unique_process_rollout(pid: u32) -> Result<OpenRollout> {
     let mut output = tempfile::tempfile()?;
     let errors = tempfile::tempfile()?;
     let mut command = Command::new("lsof");
@@ -233,7 +245,7 @@ pub(crate) fn unique_process_rollout(pid: u32) -> Result<PathBuf> {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         // -w 关掉其他挂载点的 can't stat 警告，否则这些机器上 stderr 永远非空。
         // 本进程的描述符信息不全时，由 only_rollout 按缺字段拒绝。
-        .args(["-w", "-nP", "-a", "-p", &pid.to_string(), "-F0pftn"])
+        .args(["-w", "-nP", "-a", "-p", &pid.to_string(), "-F0pfatn"])
         .stdout(output.try_clone()?)
         .stderr(errors.try_clone()?);
     run_checked(&mut command, Duration::from_secs(3))?;
@@ -244,12 +256,10 @@ pub(crate) fn unique_process_rollout(pid: u32) -> Result<PathBuf> {
     output.rewind()?;
     let mut bytes = Vec::new();
     output.read_to_end(&mut bytes)?;
-    only_rollout(&bytes, pid)
-        .map(Path::to_owned)
-        .context(stale())
+    only_rollout(&bytes, pid).context(stale())
 }
 
-fn only_rollout(output: &[u8], pid: u32) -> Option<&Path> {
+fn only_rollout(output: &[u8], pid: u32) -> Option<OpenRollout> {
     use std::os::unix::ffi::OsStrExt as _;
     let files = output.strip_prefix(format!("p{pid}\0\n").as_bytes())?;
     // -F0 的字段以 NUL 结尾。截断、类型未知、常规文件无路径时都无法证明独占。
@@ -257,14 +267,13 @@ fn only_rollout(output: &[u8], pid: u32) -> Option<&Path> {
     let records = files.strip_suffix(b"\n")?;
     for record in records.split(|b| *b == b'\n') {
         let record = record.strip_suffix(b"\0")?;
-        let mut fields = record.split(|b| *b == 0);
-        if !fields
-            .next()
-            .is_some_and(|fd| fd.starts_with(b"f") && fd.len() > 1)
-        {
+        let mut fields = record.split(|b| *b == 0).peekable();
+        let fd = fields.next()?.strip_prefix(b"f")?;
+        if fd.is_empty() {
             return None;
         }
-        let kind = fields.next().and_then(|f| f.strip_prefix(b"t"))?;
+        let access = fields.next_if(|field| field.starts_with(b"a"));
+        let kind = fields.next()?.strip_prefix(b"t")?;
         if kind.is_empty() || kind.eq_ignore_ascii_case(b"unknown") || kind == b"UNKN" {
             return None;
         }
@@ -282,7 +291,11 @@ fn only_rollout(output: &[u8], pid: u32) -> Option<&Path> {
             if found.is_some() || kind != b"REG" {
                 return None;
             }
-            found = Some(file);
+            found = Some(OpenRollout {
+                path: file.to_owned(),
+                writable: fd.iter().all(u8::is_ascii_digit)
+                    && matches!(access, Some(b"aw" | b"au")),
+            });
         }
     }
     found
@@ -830,7 +843,13 @@ mod tests {
     fn codex_recall_incomplete_descriptors_cannot_prove_exclusivity() {
         let path = Path::new("/tmp/rollout-first.jsonl");
         let first = "p42\0\nf4\0tREG\0n/tmp/rollout-first.jsonl\0\n";
-        assert_eq!(only_rollout(first.as_bytes(), 42), Some(path));
+        assert_eq!(
+            only_rollout(first.as_bytes(), 42),
+            Some(OpenRollout {
+                path: path.to_owned(),
+                writable: false
+            })
+        );
         assert_eq!(only_rollout(first.as_bytes(), 43), None);
         for extra in [
             "f1100\0tREG\0n/tmp/rollout-second.jsonl\0\n",
@@ -841,6 +860,31 @@ mod tests {
         ] {
             assert_eq!(only_rollout(format!("{first}{extra}").as_bytes(), 42), None);
         }
+    }
+
+    #[test]
+    fn codex_recall_preserves_readers_but_only_writers_can_resume() {
+        let path = Path::new("/tmp/rollout-first.jsonl");
+        for (mode, writable) in [
+            ("aw", true),
+            ("au", true),
+            ("ar", false),
+            ("a ", false),
+            ("a?", false),
+            ("a", false),
+        ] {
+            let text = format!("p42\0\nf4\0{mode}\0tREG\0n/tmp/rollout-first.jsonl\0\n");
+            assert_eq!(
+                only_rollout(text.as_bytes(), 42),
+                Some(OpenRollout {
+                    path: path.to_owned(),
+                    writable
+                })
+            );
+        }
+        let mut data = b"p42\0\nf4\0aw\0tREG\0n/tmp/rollout-first.jsonl\0\n".to_vec();
+        data.extend_from_slice(b"f1100\0ar\0tREG\0n/tmp/rollout-second.jsonl\0\n");
+        assert_eq!(only_rollout(&data, 42), None);
     }
 
     #[test]
