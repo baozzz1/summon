@@ -242,7 +242,7 @@ const chatAgentView = obj({
     { live: bool, editable: bool },
     {
       effective: str,
-      source: lit('chat_override', 'chat_mapping', 'agent_default'),
+      source: lit('chat_override', 'chat_mapping', 'group_workspace', 'agent_default'),
       mapping: str,
       override: str,
       reason: str,

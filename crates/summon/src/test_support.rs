@@ -745,6 +745,7 @@ mod tests {
             ("summon/src/bridge/install.rs", 1), // 收紧 settings 目录
             ("summon/src/bridge/store.rs", 1),   // 收紧状态目录
             ("summon/src/capture/cursor_config.rs", 2), // 收紧配置目录
+            ("summon/src/runtime/daemon/group_workspace.rs", 1), // 创建仅属主可访问的群目录
             ("summon/src/runtime/document_comments.rs", 1), // 收紧评论与审批存根目录
             ("summon/src/remote_tools/process.rs", 1), // 临时状态目录
             ("summon/src/remote_tools/registry.rs", 1), // 收紧注册目录

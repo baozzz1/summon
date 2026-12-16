@@ -40,6 +40,8 @@ pub enum WorkDirSource {
     ChatMapping,
     /// agent 级 `runtime.working_dir`。
     AgentDefault,
+    /// 同机 Bot 共享的群目录，首次启动按需创建。
+    GroupWorkspace,
 }
 
 impl WorkDirSource {
@@ -49,6 +51,7 @@ impl WorkDirSource {
             WorkDirSource::Explicit => summon_i18n::text!("rdc0f91358d"),
             WorkDirSource::ChatOverride => summon_i18n::text!("rdfb0c98347"),
             WorkDirSource::ChatMapping => summon_i18n::text!("r3ac7cc7174"),
+            WorkDirSource::GroupWorkspace => summon_i18n::text!("group_workspace.source"),
             WorkDirSource::AgentDefault => "agent.yaml runtime.working_dir",
         }
     }
@@ -63,7 +66,7 @@ pub struct WorkDirCandidate {
 }
 
 impl WorkDirCandidate {
-    /// `path` 在此归一:四个来源都是人写的字符串(`/cd` 参数、agent.yaml、chat 映射),
+    /// `path` 在此归一:配置路径与自动生成的路径统一处理(`/cd` 参数、agent.yaml、chat 映射),
     /// 带不带尾斜杠全凭手感,而下游要拿它推导 Claude 转录目录 —— 归一收在唯一入口,
     /// 判定链上就不会再出现同一目录的两种写法。
     pub fn new(source: WorkDirSource, path: impl Into<String>, exists: bool) -> Self {
@@ -337,13 +340,14 @@ mod tests {
         assert_eq!(normalize_work_dir("/a/b/../c"), "/a/b/../c");
     }
 
-    /// 归一收在候选构造的唯一入口:四个来源都是人写的字符串,写法差异不该漏进判定链。
+    /// 归一收在候选构造的唯一入口:配置路径与自动生成的路径统一处理,写法差异不该漏进判定链。
     #[test]
     fn candidate_normalizes_path_from_every_source() {
         for source in [
             WorkDirSource::Explicit,
             WorkDirSource::ChatOverride,
             WorkDirSource::ChatMapping,
+            WorkDirSource::GroupWorkspace,
             WorkDirSource::AgentDefault,
         ] {
             assert_eq!(cand(source, "/proj/a/", true).path, "/proj/a");

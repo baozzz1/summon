@@ -254,6 +254,7 @@ pub(crate) enum WorkDirSource {
     ChatOverride,
     ChatMapping,
     AgentDefault,
+    GroupWorkspace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

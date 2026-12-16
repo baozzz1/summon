@@ -1036,6 +1036,11 @@ impl<'a> Session<'a> {
         // 记在 new_session 之前:codex 的 rollout 回捞按「本次启动后新建」过滤,避免误抓历史会话。
         let launched = std::time::SystemTime::now();
         self.start_tmux(wd, &launch_cmd)?;
+        let owner = if resume_enabled && driver.id_acquisition() == IdAcquire::CaptureRollout {
+            self.tmux.single_pane_process()
+        } else {
+            None
+        };
         if driver.captures() {
             let scd = self.tmux_driver();
             self.accept_trust_prompt(driver)?;
@@ -1078,7 +1083,7 @@ impl<'a> Session<'a> {
             None if resume_enabled
                 && matches!(driver.id_acquisition(), IdAcquire::CaptureRollout) =>
             {
-                self.capture_codex_id(driver, wd, launched)
+                owner.and_then(|owner| self.capture_codex_id(driver, wd, launched, owner))
             }
             _ => None,
         };
@@ -1237,9 +1242,7 @@ impl<'a> Session<'a> {
         let bin = base.split_whitespace().next().unwrap_or(base);
         let mut cmd = Command::new(bin);
         cmd.arg("create-chat");
-        if let Some(wd) = self.agent.working_dir() {
-            cmd.current_dir(wd);
-        }
+        cmd.current_dir(self.effective_start_work_dir().ok()?);
         let out = cmd.output().ok()?;
         if !out.status.success() {
             return None;
@@ -1251,8 +1254,7 @@ impl<'a> Session<'a> {
         (!id.is_empty()).then_some(id)
     }
 
-    /// codex/traex:启动后轮询回捞本次会话的 rollout id。CLI 起来后(过 MCP 初始化/首轮)才落
-    /// rollout,故需轮询;只认 `since` 之后新建且 cwd 匹配的转录,超时仍无 → None(下次再冷启)。
+    /// Codex/Traex 可能在首轮才打开转录。每次采样后复验原窗格身份，无法确认时留空。
     /// 家目录与子目录按 driver 解析:codex = `~/.codex/sessions`,traex = `~/.trae/cli/sessions`
     /// (traex 不认 CODEX_HOME,实测;子目录多一层 `cli/`)。
     fn capture_codex_id(
@@ -1260,14 +1262,19 @@ impl<'a> Session<'a> {
         driver: summon_core::driver::CliDriver,
         working_dir: &str,
         since: std::time::SystemTime,
+        owner: (String, u32),
     ) -> Option<String> {
         let home = driver.private_home()?;
         let subdir = driver.sessions_subdir()?;
         let dir = home.join(subdir);
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Some(id) = newest_codex_rollout_id(&dir, working_dir, since) {
-                return Some(id);
+            let id = process_rollout_id(owner.1, &dir, working_dir, since);
+            if self.tmux.single_pane_process().as_ref() != Some(&owner) {
+                return None;
+            }
+            if id.is_some() {
+                return id;
             }
             if Instant::now() >= deadline {
                 return None;
@@ -1434,69 +1441,34 @@ impl<'a> Session<'a> {
     }
 }
 
-/// 在 codex sessions 目录里找**本次启动后新建**(mtime ≥ since)且 cwd 匹配 working_dir 的
-/// 最新 rollout 的 session id。recency 过滤掉历史会话(否则误抓全局最新的无关会话,resume 串台);
-/// 只读最近一批文件的首行(避免读上千历史转录);无匹配则 None(宁可下次再冷启,也不记错 id)。
-fn newest_codex_rollout_id(
+/// 同一目录可同时有多个 Bot 工作。按窗格进程核对唯一转录及写入权限。
+fn process_rollout_id(
+    pid: u32,
     sessions_dir: &Path,
     working_dir: &str,
     since: std::time::SystemTime,
 ) -> Option<String> {
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    collect_rollouts(sessions_dir, &mut files, 0);
-    files.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime)); // mtime 新→旧
-    let want = std::fs::canonicalize(working_dir).ok()?;
-    for (mtime, path) in files.iter().take(24) {
-        if *mtime < since {
-            break; // 已按新→旧排序,再往后只会更旧 → 没有本次新建的了
-        }
-        let Some(meta) = first_line(path).as_deref().and_then(codex_session_meta) else {
-            continue;
-        };
-        let matched = meta
-            .cwd
-            .as_deref()
-            .and_then(|c| std::fs::canonicalize(c).ok())
-            .is_some_and(|c| c == want);
-        if !matched {
-            continue;
-        }
-        let id = if meta.id.is_empty() {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .and_then(parse_codex_rollout_uuid)
-        } else {
-            Some(meta.id)
-        };
-        if id.is_some() {
-            return id;
-        }
+    let path = crate::bridge::recall_codex::writable_process_rollout(pid)
+        .ok()?
+        .canonicalize()
+        .ok()?;
+    if !path.starts_with(sessions_dir.canonicalize().ok()?)
+        || path.metadata().ok()?.modified().ok()? < since
+    {
+        return None;
     }
-    None
-}
-
-/// 递归收集 rollout 转录(带 mtime),限制递归深度兜底异常目录结构。
-fn collect_rollouts(dir: &Path, out: &mut Vec<(std::time::SystemTime, PathBuf)>, depth: usize) {
-    if depth > 6 {
-        return;
+    let meta = codex_session_meta(&first_line(&path)?)?;
+    if std::fs::canonicalize(meta.cwd?).ok()? != std::fs::canonicalize(working_dir).ok()? {
+        return None;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let path = e.path();
-        if path.is_dir() {
-            collect_rollouts(&path, out, depth + 1);
-        } else if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-        {
-            if let Ok(mtime) = e.metadata().and_then(|m| m.modified()) {
-                out.push((mtime, path));
-            }
-        }
+    let filename_id = parse_codex_rollout_uuid(path.file_name()?.to_str()?);
+    if meta.id.is_empty() {
+        return filename_id;
     }
+    if filename_id.is_some_and(|id| id != meta.id) {
+        return None;
+    }
+    Some(meta.id)
 }
 
 /// 读文件首行(codex rollout 的 session_meta 恒在第一行)。
@@ -1510,6 +1482,82 @@ fn first_line(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use summon_core::registry::Agent;
+
+    #[test]
+    fn group_workspace_concurrent_panes_capture_their_own_rollouts() {
+        use std::time::SystemTime;
+        struct Pane(Tmux);
+        impl Drop for Pane {
+            fn drop(&mut self) {
+                let _ = self.0.kill_session();
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().canonicalize().unwrap();
+        let sessions = cwd.join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let start = |id: &str| {
+            let path = format!("sessions/rollout-{id}.jsonl");
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
+            std::fs::write(cwd.join(&path), meta.to_string()).unwrap();
+            let pane = Tmux::new(format!("group-ws-{}", uuid::Uuid::new_v4().simple()));
+            pane.new_session(cwd.to_str().unwrap(), &format!("exec sleep 30 3>>{path}"))
+                .unwrap();
+            Pane(pane)
+        };
+        let (alpha, beta) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| start("beta"));
+            (start("alpha"), other.join().unwrap())
+        });
+        // 第三个进程只读打开 beta 的转录。先确认证据存在，避免在重定向之前误判通过。
+        let reader = Pane(Tmux::new(format!(
+            "group-ws-{}",
+            uuid::Uuid::new_v4().simple()
+        )));
+        reader
+            .0
+            .new_session(
+                cwd.to_str().unwrap(),
+                "exec sleep 30 3<sessions/rollout-beta.jsonl",
+            )
+            .unwrap();
+        let reader_pid = reader.0.single_pane_process().unwrap().1;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !crate::observe::external_sessions::lsof_names(&[reader_pid], false)
+            .get(&reader_pid)
+            .is_some_and(|paths| paths.contains(&sessions.join("rollout-beta.jsonl")))
+        {
+            assert!(Instant::now() < deadline);
+            sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            process_rollout_id(
+                reader_pid,
+                &sessions,
+                cwd.to_str().unwrap(),
+                SystemTime::UNIX_EPOCH
+            ),
+            None
+        );
+        for (pane, expected) in [(alpha, "alpha"), (beta, "beta")] {
+            let identity = pane.0.single_pane_process().unwrap();
+            let read = |root: &Path, since| {
+                process_rollout_id(identity.1, root, cwd.to_str().unwrap(), since)
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let id = loop {
+                if let Some(id) = read(&sessions, SystemTime::UNIX_EPOCH) {
+                    break id;
+                }
+                assert!(Instant::now() < deadline, "{expected}");
+                sleep(Duration::from_millis(50));
+            };
+            assert_eq!(id, expected);
+            assert_eq!(pane.0.single_pane_process().as_ref(), Some(&identity));
+            assert!(read(&sessions, SystemTime::now() + Duration::from_secs(60)).is_none());
+            assert!(read(&cwd.join("unrelated"), SystemTime::UNIX_EPOCH).is_none());
+        }
+    }
 
     #[test]
     fn remote_agent_assembles_cold_resume_primer_and_rejects_live_binding_drift() {

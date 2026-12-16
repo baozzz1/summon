@@ -136,11 +136,14 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 
 ## 工作目录
 
-- agent.yaml 的 `runtime.working_dir` —— 该 agent 的默认干活目录
+- 使用安装时生成的 `~/.summon/agents/<alias>/workspace` 时，新群首次启动会创建 `~/.summon/workspaces/<群标签>`。同一套安装中采用默认路径的本地 Bot 在这个群共享文件。会话和身份仍各自独立。共享目录不提供文件访问隔离，同群并行修改代码建议用独立 worktree。
+- 首次升级按 Bot 记录已有群，老群续聊、重启或 `/reset` 后沿用原目录。历史文件留在原处。同群新加入的 Bot 没有该群的历史记录时会使用群目录。要统一到已有项目，可在目标群用 `/cd --all <已有目录>`，或在私信目录选择器点「本群统一」。切换目录不会搬运文件。
+- 私聊、远程工具和自定义 `runtime.working_dir` 沿用原有的目录选择规则。
+- Codex、Traex 显式设置 `runtime.headless: false` 时，群聊和私聊都通过 `lsof` 核对续聊记录。只有 tmux 窗格进程打开了唯一的会话文件且可写，才记录会话 ID。如果缺少 `lsof`、只有子进程持有文件或无法确认归属，下次冷启动可能开启新会话。
 - agent.yaml 的 `runtime.chat_working_dirs` —— 按群绑定目录(进对应群自动切)
 - **用户说「在某个群里你老在错的目录干活」时建议配 chat_working_dirs**
 - `/pwd` 是只读对账入口:session 未运行时显示按 `.cwd` → `chat_working_dirs` →
-  `working_dir` 解析出的下次启动目录；运行时再读取 Claude tmux pane 或 RPC 会话池钉死的 cwd。
+  群或 agent 默认目录解析出的下次启动目录；运行时再读取 Claude tmux pane 或 RPC 会话池钉死的 cwd。
   两者不一致时不会伪装一致，也不会为查询而启动/重启 session；下一次冷启或 RPC 重连会按配置收敛。
   群聊查询须有 operate 权限，完整路径只私信操作者；群内只确认私信结果，不回显宿主机路径。
 
@@ -252,7 +255,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 | `execution.target` / `execution.working_dir` | 远程工具执行目标 / 目标机器上的绝对工作目录 |
 | `tmux_name` / `seed` | 自定义 tmux 会话名 / CLI 初始输入，通常留空 |
 | `rpc_model` | Cursor ACP 参数迁移字段，使用会话模型控制入口维护当前参数 |
-| `headless` | 兼容字段；Claude 固定 Transcript，Codex/Traex 固定 RPC，agy 固定无头 CLI Session（默认 `--dangerously-skip-permissions`，按 `--conversation` 续接），不用它选择捕获通道 |
+| `headless` | 默认通道为 Claude Transcript、Codex/Traex RPC、agy 无头 CLI Session（默认 `--dangerously-skip-permissions`，按 `--conversation` 续接）。显式设为 `false` 时使用 Transcript |
 
 全局 `codex.sandbox` 默认 `danger-full-access`，可选 `read-only`、`workspace-write`；
 `codex.approval_policy` 默认 `never`，可选 `untrusted`、`on-request`。交互策略下 provider 发出的

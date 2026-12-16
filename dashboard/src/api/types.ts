@@ -250,7 +250,7 @@ export interface ChatSummary {
   last_active?: string;
 }
 
-export type WorkDirSource = 'chat_override' | 'chat_mapping' | 'agent_default';
+export type WorkDirSource = 'chat_override' | 'chat_mapping' | 'group_workspace' | 'agent_default';
 
 export interface ChatAgentView {
   agent: string;

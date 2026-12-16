@@ -1376,6 +1376,8 @@
   "rded0d93392": "{}m ago",
   "r82fbde068e": "{}h ago",
   "r741577c09f": "{}d ago",
+  "group_workspace.migrate": "Could not initialize group workspaces for {}",
+  "group_workspace.source": "Group workspace",
   "rdc0f91358d": "Caller-specified directory",
   "rdfb0c98347": "This session's .cwd override (set by /cd)",
   "r3ac7cc7174": "chat_working_dirs mapping",

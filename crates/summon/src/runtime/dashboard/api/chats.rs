@@ -331,6 +331,9 @@ pub(crate) fn agent_view(
             summon_core::work_dir::WorkDirSource::ChatOverride => Some(WorkDirSource::ChatOverride),
             summon_core::work_dir::WorkDirSource::ChatMapping => Some(WorkDirSource::ChatMapping),
             summon_core::work_dir::WorkDirSource::AgentDefault => Some(WorkDirSource::AgentDefault),
+            summon_core::work_dir::WorkDirSource::GroupWorkspace => {
+                Some(WorkDirSource::GroupWorkspace)
+            }
             summon_core::work_dir::WorkDirSource::Explicit => None,
         }),
         mapping: mapping_of(agent, chat_id),
