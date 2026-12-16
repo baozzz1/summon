@@ -1377,7 +1377,7 @@
   "r82fbde068e": "{}h前",
   "r741577c09f": "{}d前",
   "group_workspace.migrate": "无法为 {} 初始化群工作目录",
-  "group_workspace.source": "群共享工作目录",
+  "group_workspace.source": "群工作目录",
   "rdc0f91358d": "调用方指定目录",
   "rdfb0c98347": "本会话 .cwd 覆盖(/cd 设的)",
   "r3ac7cc7174": "chat_working_dirs 映射",

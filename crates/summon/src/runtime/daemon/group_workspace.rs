@@ -8,11 +8,18 @@ use std::path::{Path, PathBuf};
 
 use summon_core::registry::{chat_tag, Agent};
 
-fn shared_root(agent: &Agent) -> Option<PathBuf> {
+fn workspace_root(agent: &Agent) -> Option<PathBuf> {
     if crate::remote_tools::integration::binding(agent).is_some()
         || Path::new(&agent.working_dir()?) != agent.dir.join("workspace")
     {
         return None;
+    }
+    // 交互式 rollout 只能按 cwd 和时间回捞 SID，同群不同 Bot 不能共用查找目录。
+    use summon_core::driver::{CliDriver, IdAcquire};
+    if !agent.capture_mode().is_headless()
+        && CliDriver::from_kind(agent.cli_kind()).id_acquisition() == IdAcquire::CaptureRollout
+    {
+        return Some(agent.dir.join("workspaces"));
     }
     Some(agent.dir.parent()?.parent()?.join("workspaces"))
 }
@@ -43,9 +50,7 @@ fn mark(staging: &Path, tag: &str) -> io::Result<()> {
 /// 在接收入站前一次性发布完整快照。中途失败时不提交，重启可重试；
 /// 只存 tag，使用户之后显式设置的目录仍能生效。
 pub(super) fn migrate(agent: &Agent) -> io::Result<()> {
-    if shared_root(agent).is_none() {
-        return Ok(());
-    }
+    // runtime.working_dir 可热重载，升级边界必须独立于接入时的目录配置。
     let index = snapshot(agent);
     if directory_or_missing(&index)? {
         return Ok(());
@@ -103,7 +108,7 @@ pub(super) fn candidate(
     if session != agent.tmux_name_for_chat("group", id, false) {
         return None;
     }
-    let root = shared_root(agent)?;
+    let root = workspace_root(agent)?;
     let tag = chat_tag("group", id);
     let index = snapshot(agent);
     let target = root.join(&tag);

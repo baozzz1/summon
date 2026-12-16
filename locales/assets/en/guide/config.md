@@ -183,6 +183,11 @@ or the private directory picker. Files stay in place. Direct chats, remote tools
 and custom `runtime.working_dir` paths keep their existing behavior.
 Use `runtime.chat_working_dirs` for per-group projects.
 
+Codex, Traex and agy use headless sessions by default. With `runtime.headless: false`,
+interactive rollout lookup depends on the working directory. Each bot uses its
+own `workspaces/<group-tag>` in this mode. Keep these directories separate to
+prevent different bots from resuming the same session.
+
 /pwd is a read-only comparison: .cwd (/cd) → chat_working_dirs → group or agent default determines
 next startup. Running sessions also read the real Claude pane or RPC pool cwd. Drift
 is reported without substituting configuration or starting/restarting a session.
@@ -296,7 +301,7 @@ app owner. A nonempty list disables this owner fallback.
 | execution.target / execution.working_dir | remote tools target / absolute remote directory |
 | tmux_name / seed | session name / initial input; usually omit |
 | rpc_model | Cursor ACP parameter migration; maintain through session controls |
-| headless | compatibility only; Claude fixed Transcript, Codex/Traex fixed RPC, agy fixed headless CLI Session (default `--dangerously-skip-permissions`, resumes via `--conversation`) |
+| headless | Defaults: Claude Transcript, Codex/Traex RPC, agy headless CLI Session (default `--dangerously-skip-permissions`, resumes via `--conversation`). Explicit `false` selects Transcript. |
 
 Global codex.sandbox defaults to danger-full-access, also read-only/workspace-write.
 approval_policy defaults to never, also untrusted/on-request. Interactive requests go

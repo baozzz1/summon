@@ -193,3 +193,55 @@ fn reset_retains_the_new_group_directory_and_files() {
         "example"
     );
 }
+
+#[test]
+fn switching_from_custom_to_generated_directory_uses_the_admission_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let mut a = agent(home.path(), "alpha");
+    let default = a.working_dir().unwrap();
+    a.runtime.as_mut().unwrap().working_dir = Some(home.path().display().to_string());
+    write_chat_meta_checked(&a, &session(&a, "old"), "old", "group", None, "test", None).unwrap();
+    migrate(&a).unwrap();
+    assert_eq!(launch(&a, "old"), home.path());
+    fs::write(
+        a.manifest_path(),
+        format!("name: alpha\nruntime:\n  cli: claude\n  working_dir: {default}\n"),
+    )
+    .unwrap();
+    let reloaded = a.reread().unwrap();
+    assert_eq!(launch(&reloaded, "old"), a.dir.join("workspace"));
+    assert_eq!(
+        launch(&reloaded, "new"),
+        home.path()
+            .join("workspaces")
+            .join(chat_tag("group", "new"))
+    );
+}
+
+#[test]
+fn interactive_rollout_lookup_has_a_unique_directory_per_bot_and_group() {
+    for cli in ["codex", "traex", "agy"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = agent(home.path(), "alpha");
+        let mut b = agent(home.path(), "beta");
+        for bot in [&mut a, &mut b] {
+            bot.runtime.as_mut().unwrap().cli = Some(cli.into());
+            migrate(bot).unwrap();
+        }
+        assert_eq!(launch(&a, "shared"), launch(&b, "shared"));
+        for bot in [&mut a, &mut b] {
+            bot.runtime.as_mut().unwrap().headless = Some(false);
+        }
+        let (left, right) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| launch(&b, "project"));
+            (launch(&a, "project"), other.join().unwrap())
+        });
+        assert_ne!(
+            left.canonicalize().unwrap(),
+            right.canonicalize().unwrap(),
+            "{cli}"
+        );
+        assert_ne!(left, launch(&a, "other"));
+        assert_eq!(left, launch(&a, "project"));
+    }
+}
