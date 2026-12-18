@@ -324,6 +324,42 @@ export class InsightsPage extends PageBase {
     return delta ? translate('d284b22', [text, delta]) : translate('dc3d5ef', [text]);
   }
 
+  private interaction(v: InsightsSummary): TemplateResult {
+    const i = v.interaction;
+    const duration = (seconds: number, n: number) => n ? fmtSpan(seconds < 1 ? 0 : seconds) : '—';
+    const rows = [
+      [translate('interaction.progress'), i.first_progress],
+      [translate('interaction.reply'), i.first_reply],
+      [translate('interaction.read'), i.read],
+      [translate('interaction.respond'), i.respond],
+    ] as const;
+    return html`<section class="page-section" aria-labelledby="in-interaction">
+      <div class="group-head"><div>
+        <h2 id="in-interaction">${rich('interaction.title')}</h2>
+        <p>${rich('interaction.description')}</p>
+      </div></div>
+      <div class="card"><div class="table-scroll">
+        <table class="data-table" aria-labelledby="in-interaction">
+          <thead><tr>
+            <th scope="col">${rich('interaction.metric')}</th>
+            <th scope="col" class="num">${rich('interaction.samples')}</th>
+            <th scope="col" class="num">${rich('interaction.avg')}</th>
+            <th scope="col" class="num">P50</th>
+            <th scope="col" class="num">P90</th>
+          </tr></thead>
+          <tbody>${rows.map(([label, q]) => html`<tr>
+            <th scope="row">${label}</th>
+            <td class="num">${fmtCount(q.n)}</td>
+            <td class="num">${duration(q.avg_secs, q.n)}</td>
+            <td class="num">${duration(q.p50_secs, q.n)}</td>
+            <td class="num">${duration(q.p90_secs, q.n)}</td>
+          </tr>`)}</tbody>
+        </table>
+      </div></div>
+      <p class="row-note">${rich('interaction.idle', [i.unread_idle, i.read_idle, i.pending, i.unavailable].map((n) => fmtCount(n)))}</p>
+    </section>`;
+  }
+
   private overview(v: InsightsSummary): TemplateResult {
     const g = v.gaps;
     const p: InsightsQuantiles | undefined = comparable(v) ? v.previous!.gaps : undefined;
@@ -468,7 +504,7 @@ export class InsightsPage extends PageBase {
         ${this.caliber(v)}`;
     }
     // 分析是模型写的文本,放在规则结论之后、单独成节,不与结论混在一起。
-    return html`${this.findings(v)} <sm-insights-analysis class="page-section" role="region" aria-labelledby="in-analysis" .query=${this.query()}></sm-insights-analysis> ${this.overview(v)} ${this.distribution(v)} ${this.elsewhere(v)} ${this.nextMessages(v)} ${this.daily(v)}
+    return html`${this.findings(v)} <sm-insights-analysis class="page-section" role="region" aria-labelledby="in-analysis" .query=${this.query()}></sm-insights-analysis> ${this.overview(v)} ${this.interaction(v)} ${this.distribution(v)} ${this.elsewhere(v)} ${this.nextMessages(v)} ${this.daily(v)}
       ${this.caliber(v)}`;
   }
 

@@ -314,6 +314,7 @@ mod tests {
 
     fn record(ended_at_ms: i64, secs: i64, end: TurnEnd) -> TurnRecord {
         TurnRecord {
+            timing: Default::default(),
             agent: "starlight".into(),
             chat_id: "oc_x".into(),
             tag: "g-x".into(),

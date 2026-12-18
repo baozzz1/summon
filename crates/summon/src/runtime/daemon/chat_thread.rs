@@ -2708,6 +2708,18 @@ pub(super) fn chat_thread_run(
                             task.kind,
                             task.sender_is_bot,
                         );
+                        if ledger_origin(&task) == summon_core::turn_ledger::TurnOrigin::Human
+                            && !task.reattach
+                            && task.create_time_ms > 0
+                        {
+                            crate::runtime::turn_ledger::note(
+                                &agent.name,
+                                &chat_tag(&chat_type, &chat_id),
+                                |f| {
+                                    f.created_ms = Some(task.create_time_ms);
+                                },
+                            );
+                        }
                         // 发起人名字在此解析(chat 线程握着 Arc<FeishuClient>):缓存命中直接用,
                         // 首次同步补拉(带短超时,只阻塞本 chat 这一轮、不卡 dispatcher 路由),
                         // 超时/失败退回 `用户(open_id)`。见 resolve_task_who。
@@ -2764,6 +2776,18 @@ pub(super) fn chat_thread_run(
                     // 闭包跑没跑,判据是 `Some(result)` 而不是 outcome —— 接管轮拿到的是上一代
                     // 写的 `AlreadyStarted`,与普通轮的 `Marked` 同样代表「这一轮真的跑了」。
                     Ok((_, Some(result))) if result.is_terminal() => {
+                        if result == TurnResult::Done && !task.who_id.is_empty() {
+                            if let Some(id) = registered_reply(&settled_card)
+                                .filter(|id| Some(id) != reply_before_turn.as_ref())
+                            {
+                                crate::runtime::turn_ledger::final_reply(
+                                    &agent.name,
+                                    &chat_tag(&chat_type, &chat_id),
+                                    delivery_scope,
+                                    id,
+                                );
+                            }
+                        }
                         record_ledger_turn(
                             &agent,
                             &chat_type,
@@ -7285,27 +7309,26 @@ pub(super) fn deliver_final_reply(
     let feed = tagged.summary.as_deref();
     // 首段若也是末段,普通消息形态同样要带上预览;否则预览留给末段。
     let first_feed = feed.filter(|_| rest.is_empty());
-    let first_sent =
-        send_reply_or_explain_rejection(frontend, chat, name, || match badge_line.as_deref() {
-            Some(line) => {
-                let card = summon_core::reply_card::compose_reply_card(&ReplyInput {
-                    pieces: &[ReplyPiece::Text(first.clone())],
-                    badge: Some(line),
-                    timestamp: &timestamp,
-                    feed,
-                    preview_buttons: &[],
-                })
-                .card_json;
-                send_reply_card(frontend, chat, name, &card, first, first_feed)
-            }
-            None => send_reply_segment(frontend, chat, first, first_feed),
-        })
-        .is_ok();
+    let first_sent = send_turn_reply(frontend, chat, name, || match badge_line.as_deref() {
+        Some(line) => {
+            let card = summon_core::reply_card::compose_reply_card(&ReplyInput {
+                pieces: &[ReplyPiece::Text(first.clone())],
+                badge: Some(line),
+                timestamp: &timestamp,
+                feed,
+                preview_buttons: &[],
+            })
+            .card_json;
+            send_reply_card(frontend, chat, name, &card, first, first_feed)
+        }
+        None => send_reply_segment(frontend, chat, first, first_feed),
+    })
+    .is_ok();
     report.any_sent |= first_sent;
     report.complete &= first_sent;
     for (index, seg) in rest.iter().enumerate() {
         let seg_feed = feed.filter(|_| index + 1 == rest.len());
-        match send_reply_or_explain_rejection(frontend, chat, name, || {
+        match send_turn_reply(frontend, chat, name, || {
             send_reply_segment(frontend, chat, seg, seg_feed)
         }) {
             Ok(()) => report.any_sent = true,
@@ -7315,12 +7338,40 @@ pub(super) fn deliver_final_reply(
             }
         }
     }
+    note_delivery(
+        chat,
+        crate::runtime::turn_ledger::Delivery::Final {
+            complete: report.complete,
+        },
+    );
     if report.any_sent {
         frontend.settle_last_sent_as_reply();
     }
     settle_reply_stream(name, frontend, stream_id, report, keep_cot_open);
     *emitted |= report.any_sent;
     report
+}
+
+/// 本轮自己发的一段正文，送达后计入这一轮的首条回复。outbox 补发的是更早那一轮的回复，
+/// 直接用 [`send_reply_or_explain_rejection`]，不能算到此刻正在跑的轮上。
+fn send_turn_reply(
+    frontend: &dyn Frontend,
+    chat: &ChatRef,
+    name: &str,
+    send: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    send_reply_or_explain_rejection(frontend, chat, name, send)?;
+    note_delivery(chat, crate::runtime::turn_ledger::Delivery::Reply);
+    Ok(())
+}
+
+fn note_delivery(chat: &ChatRef, kind: crate::runtime::turn_ledger::Delivery) {
+    crate::runtime::turn_ledger::delivery(
+        chat.agent_name,
+        &chat_tag(chat.chat_type, chat.chat_id),
+        chrono::Utc::now().timestamp_millis(),
+        kind,
+    );
 }
 
 /// 发一段正文;飞书内容审核拦下时改发一句说明顶替它(同一正文重发结果都一样)。说明发出即算
@@ -7460,7 +7511,7 @@ pub(super) fn finalize_turn_summary(
         preview_buttons: &[],
     })
     .card_json;
-    let first_sent = match send_reply_or_explain_rejection(frontend, chat, name, || {
+    let first_sent = match send_turn_reply(frontend, chat, name, || {
         send_reply_card(
             frontend,
             chat,
@@ -7487,7 +7538,7 @@ pub(super) fn finalize_turn_summary(
             .summary
             .as_deref()
             .filter(|_| index + 1 == rest.len());
-        match send_reply_or_explain_rejection(frontend, chat, name, || {
+        match send_turn_reply(frontend, chat, name, || {
             send_reply_segment(frontend, chat, segment, feed)
         }) {
             Ok(()) => report.any_sent = true,
@@ -7497,6 +7548,12 @@ pub(super) fn finalize_turn_summary(
             }
         }
     }
+    note_delivery(
+        chat,
+        crate::runtime::turn_ledger::Delivery::Final {
+            complete: report.complete,
+        },
+    );
     if report.any_sent {
         frontend.settle_last_sent_as_reply();
     }
@@ -9338,6 +9395,7 @@ impl TurnProjector {
             }
             match frontend.send_process_supplement(chat, &card, &event.id) {
                 Ok(()) => {
+                    note_delivery(chat, crate::runtime::turn_ledger::Delivery::Reply);
                     if let Err(error) = outbox.acknowledge_process_supplement(&event) {
                         log(&summon_i18n::format!("rf015dfd9f7", chat.chat_id));
                     }
@@ -19130,6 +19188,7 @@ mod tests {
     /// 造一条最小 ChatTask(只填 text/message_id,其余给默认)。
     fn task_msg(message_id: &str, text: &str) -> ThreadMsg {
         ThreadMsg::Task(Box::new(ChatTask {
+            create_time_ms: 0,
             anchor_message_id: None,
             schedule_notice: None,
             fresh_context: false,
@@ -20717,6 +20776,7 @@ mod tests {
         let m = summon_core::config::builtin_messaging();
         let fc = FeishuClient::new("open.feishu.cn", String::new(), String::new(), true);
         let task = ChatTask {
+            create_time_ms: 0,
             anchor_message_id: None,
             schedule_notice: None,
             fresh_context: false,

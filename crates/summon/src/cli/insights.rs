@@ -150,6 +150,36 @@ fn render(view: &InsightsView) -> String {
         p90 = dur(a.p90_secs),
         total = dur(a.total_secs)
     ));
+    let i = &s.interaction;
+    for (label, metric) in [
+        (summon_i18n::text!("interaction.progress"), i.first_progress),
+        (summon_i18n::text!("interaction.reply"), i.first_reply),
+        (summon_i18n::text!("interaction.read"), i.read),
+        (summon_i18n::text!("interaction.respond"), i.respond),
+    ] {
+        let show = |seconds| {
+            if metric.n == 0 {
+                "—".to_owned()
+            } else {
+                dur(seconds)
+            }
+        };
+        out.push_str(&summon_i18n::format!(
+            "interaction.line",
+            label = label,
+            n = metric.n,
+            avg = show(metric.avg_secs),
+            p50 = show(metric.p50_secs),
+            p90 = show(metric.p90_secs)
+        ));
+    }
+    out.push_str(&summon_i18n::format!(
+        "interaction.idle",
+        unread = i.unread_idle,
+        read = i.read_idle,
+        pending = i.pending,
+        unavailable = i.unavailable
+    ));
     let mut long_secs = 0.0;
     for b in &s.buckets {
         if matches!(b.key, Span::M15To60 | Span::H1To4 | Span::Gte4h) {
@@ -204,6 +234,7 @@ mod tests {
 
     fn record(chat_id: &str, started_at_ms: i64, head: &str) -> TurnRecord {
         TurnRecord {
+            timing: Default::default(),
             agent: "starlight".into(),
             chat_id: chat_id.into(),
             tag: summon_core::registry::chat_tag("group", chat_id),

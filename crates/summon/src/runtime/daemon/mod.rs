@@ -970,6 +970,8 @@ impl ChatTaskKind {
 /// 并附上当时生效的 messaging 快照(承载 prompt 模板/表情集/system_prompt/working/done,支持热重载)。
 /// 群名留给 chat 线程解析(避免在 dispatcher 扇出路径上阻塞别的 chat)。
 pub(crate) struct ChatTask {
+    /// 飞书原消息创建时刻，用来计算包含排队的首响。0 表示没有可靠时间。
+    create_time_ms: i64,
     text: String,
     message_id: String,
     /// 这条消息在飞书上的真实 message_id(见 [`Inbound::anchor_message_id`])。
@@ -1087,6 +1089,7 @@ fn scheduled_chat_task(
         summon_core::ScheduleOutput::Result => summon_i18n::text!("r336d7ad5b2").to_string(),
     };
     ChatTask {
+        create_time_ms: 0,
         // 预告卡文案随 task 一起交给 chat 线程,由它在 WAL 取得 start 后再发 —— 见字段注释。
         schedule_notice: (output == summon_core::ScheduleOutput::Progress)
             .then(|| scheduled_fire_notice(prompt)),
@@ -1157,6 +1160,7 @@ fn sentinel_chat_task(
     reactions_injected: bool,
 ) -> ChatTask {
     ChatTask {
+        create_time_ms: 0,
         // sentinel 召唤不是定时任务,没有预告卡。
         schedule_notice: None,
         fresh_context: false,

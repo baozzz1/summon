@@ -362,9 +362,13 @@ fn turns_page(
     let prices = crate::runtime::prices::load(&env.run_dir());
     let turns = turns
         .into_iter()
-        .map(|record| TurnView {
-            spend: summon_core::pricing::spend(prices.as_deref(), &record.usage),
-            record,
+        .map(|mut record| {
+            // 计时字段只给洞察汇总用，会话接口的约定里没有它们，也不该给看不到内容的人。
+            record.timing = Default::default();
+            TurnView {
+                spend: summon_core::pricing::spend(prices.as_deref(), &record.usage),
+                record,
+            }
         })
         .collect();
     let outside = outside_rows
@@ -618,6 +622,7 @@ mod tests {
 
     fn record(message_id: &str, ended_at_ms: i64) -> TurnRecord {
         TurnRecord {
+            timing: Default::default(),
             agent: "starlight".into(),
             chat_id: GROUP.into(),
             tag: tag(),
@@ -883,6 +888,8 @@ mod tests {
         let mut said = record("om_said", now - 1_000);
         said.prompt_head = "帮我看看构建".into();
         said.feed = Some("修好构建".into());
+        said.timing.reply_message_id = Some("om_reply".into());
+        said.timing.delivery_scope = Some("app-scope".into());
         write_ledger(&kit, &[said], now);
         let body = json!({"agent": "starlight", "chat_id": GROUP});
         let mine = kit.call(&kit.owner(), turns, body.clone()).unwrap();
@@ -893,6 +900,12 @@ mod tests {
         // 空的触发消息头不下发
         assert!(theirs["turns"][0]["prompt_head"].is_null());
         assert!(theirs["turns"][0]["feed"].is_null());
+        // 计时字段只给洞察汇总用，谁都不下发。
+        for page in [&mine, &theirs] {
+            for field in ["reply_message_id", "delivery_scope"] {
+                assert!(page["turns"][0][field].is_null(), "{field}");
+            }
+        }
     }
 }
 

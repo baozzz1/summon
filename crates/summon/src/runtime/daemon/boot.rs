@@ -1453,6 +1453,7 @@ pub fn run() -> anyhow::Result<()> {
     inbox_wal.cleanup_consumed(cleanup_now);
     inbox_wal.cleanup_recalled(cleanup_now);
     crate::runtime::turn_ledger::prune(&crate::runtime::turn_ledger::dir(), cleanup_now as i64);
+    crate::runtime::turn_ledger::prune(&run_dir().join("interactions"), cleanup_now as i64);
     crate::runtime::turn_ledger::prune(
         &crate::runtime::turn_ledger::outside_dir(),
         cleanup_now as i64,

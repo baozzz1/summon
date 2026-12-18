@@ -315,6 +315,7 @@ mod tests {
         let ctx = kit.owner();
         let now = ctx.now.timestamp_millis();
         let turn = |ended_at_ms: i64, end: TurnEnd| TurnRecord {
+            timing: Default::default(),
             agent: "starlight".into(),
             chat_id: GROUP.into(),
             tag: summon_core::registry::chat_tag("group", GROUP),

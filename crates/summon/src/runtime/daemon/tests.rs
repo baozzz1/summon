@@ -1963,6 +1963,47 @@ fn partial_final_reply_remains_eligible_for_full_body_retry() {
     ));
 }
 
+/// 首段送达、末段失败：首条回复照常计时，最终回复不登记，已读只能从完整送达的回复算起。
+#[test]
+fn partial_final_reply_is_not_timed_as_the_final_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = ChatRef {
+        thread_anchor: None,
+        chat_id: "oc_partial_timing",
+        chat_type: "p2p",
+        agent_dir: dir.path(),
+        agent_name: "partial-final-timing",
+        delivery_scope: "test-scope",
+    };
+    let tag = chat_tag(chat.chat_type, chat.chat_id);
+    for (fail_after, registered) in [(Some(1), false), (None, true)] {
+        let created = chrono::Utc::now().timestamp_millis() - 1_000;
+        crate::runtime::turn_ledger::begin(chat.agent_name, &tag, created);
+        crate::runtime::turn_ledger::note(chat.agent_name, &tag, |f| f.created_ms = Some(created));
+        let frontend = EmitterFrontend::new();
+        frontend.split_reply_at.set(Some(3));
+        frontend.fail_send_after.set(fail_after);
+        let report = deliver_final_reply(
+            &frontend, &chat, "tester", &mut None, &mut false, "abcdef", None, false,
+        );
+        assert_eq!(report.complete, registered);
+        crate::runtime::turn_ledger::final_reply(
+            chat.agent_name,
+            &tag,
+            chat.delivery_scope,
+            "om_reply".into(),
+        );
+        let mut facts = None;
+        crate::runtime::turn_ledger::note(chat.agent_name, &tag, |f| {
+            facts = Some((f.timing.clone(), f.reply_delivered))
+        });
+        let (timing, delivered) = facts.unwrap();
+        assert!(timing.first_reply_ms.is_some());
+        assert_eq!(delivered, registered);
+        assert_eq!(timing.reply_message_id.is_some(), registered);
+    }
+}
+
 /// 终态回复发出去了才登记为本轮的回复卡;一条都没发出去就不登记。
 #[test]
 fn a_delivered_final_reply_is_registered_and_a_failed_one_is_not() {
@@ -12464,6 +12505,7 @@ fn reattach_task_accepts_already_started_record() {
 /// 造一条最小 ChatTask(只填 text;其余给默认),投到 chat channel 模拟 mid-turn 新 inbound。
 fn task_msg_with_id(message_id: &str, text: &str) -> ThreadMsg {
     ThreadMsg::Task(Box::new(ChatTask {
+        create_time_ms: 0,
         anchor_message_id: None,
         schedule_notice: None,
         fresh_context: false,

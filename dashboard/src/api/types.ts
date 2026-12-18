@@ -696,7 +696,18 @@ export type InsightsFindingKey =
   | 'trend';
 export interface InsightsFinding { key: InsightsFindingKey; params: Record<string, number | string> }
 
+export interface InteractionLatency { n: number; avg_secs: number; p50_secs: number; p90_secs: number }
 export interface InsightsSummary {
+  interaction: {
+    first_progress: InteractionLatency;
+    first_reply: InteractionLatency;
+    read: InteractionLatency;
+    respond: InteractionLatency;
+    unread_idle: number;
+    read_idle: number;
+    pending: number;
+    unavailable: number;
+  };
   range: UsageRange;
   /** 日历范围为 YYYY-MM-DD(含两端);relative 为精确 RFC3339 时间戳(左闭右开) */
   from: string;
