@@ -167,6 +167,11 @@ pub fn fetch_message(base: &str, message_id: &str) -> String {
     )
 }
 
+/// 一条消息的已读人员。**必带** `user_id_type=open_id`:要和发起人的 open_id 比对;每页取满 100 人。
+pub fn read_users(base: &str, message_id: &str) -> String {
+    format!("{base}/open-apis/im/v1/messages/{message_id}/read_users?user_id_type=open_id&page_size=100")
+}
+
 /// 原地更新一张已发的卡片(PATCH)。无必带参数。
 pub fn update_card(base: &str, message_id: &str) -> String {
     format!("{base}/open-apis/im/v1/messages/{message_id}")
@@ -220,6 +225,13 @@ mod tests {
         assert!(replies.contains("file_type=sheet&user_id_type=open_id"));
         assert!(replies.contains("page_size=100"));
         assert!(document_text(B, "doc_1").ends_with("/docx/v1/documents/doc_1/raw_content?lang=0"));
+        // 漏了 id 类型:已读名单按默认的 user_id 返回,永远比不上发起人的 open_id。
+        assert_eq!(
+            read_users(B, "om_1"),
+            format!(
+                "{B}/open-apis/im/v1/messages/om_1/read_users?user_id_type=open_id&page_size=100"
+            )
+        );
         // 漏了 id 类型:owner_id 按默认类型返回,应用所有者与发信人永远对不上。
         for (url, id_type) in [
             (application_info_open_id(B, "cli_1"), "user_id_type=open_id"),

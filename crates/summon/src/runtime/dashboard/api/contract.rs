@@ -242,6 +242,7 @@ fn sample_turn(kit: &Kit) {
         .unwrap()
         .timestamp_millis();
     let record = TurnRecord {
+        timing: Default::default(),
         agent: "starlight".into(),
         chat_id: GROUP.into(),
         tag: summon_core::registry::chat_tag("group", GROUP),
@@ -360,6 +361,7 @@ fn sample_insights(kit: &Kit) {
         ),
     ] {
         let record = TurnRecord {
+            timing: Default::default(),
             agent: "starlight".into(),
             chat_id: chat_id.into(),
             tag: summon_core::registry::chat_tag("group", chat_id),

@@ -4089,6 +4089,36 @@ mod tests {
         assert_eq!(&*frontend.sent.borrow(), &["left", "right"]);
     }
 
+    /// 补发的是更早那一轮的回复：同一会话里正在跑、还没回复的新一轮不能因此记下首条回复。
+    #[test]
+    fn turn_reply_outbox_does_not_time_the_running_turn() {
+        let frontend = SplitReplyFrontend {
+            sent: std::cell::RefCell::new(Vec::new()),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let chat = ChatRef {
+            thread_anchor: None,
+            chat_id: "oc_outbox_running_turn",
+            chat_type: "p2p",
+            agent_dir: dir.path(),
+            agent_name: "outbox-timing",
+            delivery_scope: "test-scope",
+        };
+        let tag = summon_core::registry::chat_tag(chat.chat_type, chat.chat_id);
+        let created = chrono::Utc::now().timestamp_millis() - 1_000;
+        crate::runtime::turn_ledger::begin(chat.agent_name, &tag, created);
+        crate::runtime::turn_ledger::note(chat.agent_name, &tag, |f| f.created_ms = Some(created));
+
+        deliver_turn_reply(&frontend, &chat, "leftright").unwrap();
+
+        assert_eq!(&*frontend.sent.borrow(), &["left", "right"]);
+        let mut timing = None;
+        crate::runtime::turn_ledger::note(chat.agent_name, &tag, |f| {
+            timing = Some(f.timing.clone())
+        });
+        assert_eq!(timing, Some(Default::default()));
+    }
+
     /// 重投用的是 agent 的原始全文,末尾的总结标签要在分段前拿掉,不能作为正文补发出去。
     #[test]
     fn turn_reply_outbox_drops_the_feed_tag_before_splitting() {

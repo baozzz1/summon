@@ -540,6 +540,7 @@ mod tests {
 
     fn record(agent: &str, chat_id: &str, ended_at_ms: i64, secs: i64, end: TurnEnd) -> TurnRecord {
         TurnRecord {
+            timing: Default::default(),
             agent: agent.into(),
             chat_id: chat_id.into(),
             tag: summon_core::registry::chat_tag("group", chat_id),

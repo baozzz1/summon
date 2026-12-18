@@ -1875,6 +1875,9 @@ function mockInsights(srv: MockServer, p: InsightsQuery): InsightsSummary {
   });
   const longGaps = elsewhere.reduce((x, e) => x + e.count, 0);
   const agentN = Math.round(human * 0.85);
+  const replied = Math.floor(agentN * 0.6);
+  const unread = Math.floor(agentN * 0.2);
+  const timing = (n: number, mean: number) => ({ n, avg_secs: mean, p50_secs: mean * 0.75, p90_secs: mean * 2 });
   const previousGaps = mockGaps(scale * 0.82, 0.72);
   const prevLong = previousGaps.filter((g) => g >= 900);
   const base = {
@@ -1894,6 +1897,11 @@ function mockInsights(srv: MockServer, p: InsightsQuery): InsightsSummary {
       const own = gaps.filter((g) => spanOf(g) === s.key);
       return { key: s.key, count: own.length, secs: own.reduce((x, g) => x + g, 0) };
     }),
+    interaction: {
+      first_progress: timing(agentN, 20), first_reply: timing(agentN, 68),
+      read: timing(replied, 45), respond: timing(replied, 96),
+      unread_idle: unread, read_idle: agentN - replied - unread, pending: 0, unavailable: 0,
+    },
     agent_turns: quantiles(Array.from({ length: agentN }, (_, j) => Math.round(25 + 900 * ((j + 0.5) / agentN) ** 2.4))),
     elsewhere,
     long_gaps: longGaps,

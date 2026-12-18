@@ -327,6 +327,7 @@ mod tests {
 
     fn record(chat_id: &str, ended_at_ms: i64, output: u64) -> TurnRecord {
         TurnRecord {
+            timing: Default::default(),
             agent: "starlight".into(),
             chat_id: chat_id.into(),
             tag: summon_core::registry::chat_tag("group", chat_id),

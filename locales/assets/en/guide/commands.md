@@ -99,6 +99,14 @@ chat operation permission.
   dates; with neither, the last 30 days including today (the Insights page default). --agent
   limits to one agent's chats, --json prints the dashboard structure including finding
   keys and parameters. Reads run records only, never message content.
+  Interaction times (interaction in JSON) group completed human turns by their start date.
+  Time to first progress card and first reply includes queueing, from Feishu message creation
+  to confirmed delivery. Both intervals from final reply to read and from read to the requester's
+  next message to this agent in this chat must be under 15 minutes. Otherwise only the idle
+  stage is counted. First response times remain eligible. Idle does not imply failure.
+  The daemon checks read status only for the bot's own messages. Failed lookups and invalid
+  timestamps count as unavailable. Pending turns are separate. Old turns without timings
+  do not contribute zero samples.
 
 ## Export troubleshooting material
 

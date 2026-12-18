@@ -10,6 +10,8 @@
 //!
 //! 台账是旁路:登记与写盘失败都只记日志,不影响这一轮的收尾、回复与销账。
 
+pub(crate) mod interaction;
+
 use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
@@ -27,6 +29,8 @@ use crate::observe::log::log;
 /// 捕获层登记的这一轮的事实。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TurnFacts {
+    pub(crate) timing: turn_ledger::TurnTiming,
+    pub(crate) created_ms: Option<i64>,
     pub(crate) turn: Option<String>,
     pub(crate) tool_steps: u32,
     pub(crate) cli: Option<String>,
@@ -44,6 +48,8 @@ pub(crate) struct TurnFacts {
     pub(crate) reported: Option<Usage>,
     pub(crate) error: Option<String>,
     pub(crate) feed: Option<String>,
+    /// 这一轮的最终回复每一段都送达了。
+    pub(crate) reply_delivered: bool,
 }
 
 impl TurnFacts {
@@ -220,6 +226,53 @@ pub(crate) fn note(agent: &str, tag: &str, update: impl FnOnce(&mut TurnFacts)) 
     );
 }
 
+/// 只观察这一轮飞书已确认的发送。表情、思考、工具事件不算正文。
+pub(crate) enum Delivery {
+    Progress {
+        has_text: bool,
+    },
+    /// 一段正文送达。
+    Reply,
+    /// 一次终态投递结束。有分段没送达时，这次的最终回复不算数。
+    Final {
+        complete: bool,
+    },
+}
+
+pub(crate) fn delivery(agent: &str, tag: &str, now: i64, kind: Delivery) {
+    let mut table = facts();
+    let Some(f) = table.get_mut(&(agent.to_owned(), tag.to_owned())) else {
+        return;
+    };
+    let Some(start) = f.created_ms.filter(|t| *t > 0 && *t <= now) else {
+        return;
+    };
+    match kind {
+        Delivery::Progress { has_text } => {
+            f.timing.first_progress_ms.get_or_insert(now - start);
+            if !has_text {
+                return;
+            }
+        }
+        Delivery::Reply => f.reply_delivered = true,
+        Delivery::Final { complete } => {
+            f.reply_delivered &= complete;
+            return;
+        }
+    }
+    f.timing.first_reply_ms.get_or_insert(now - start);
+}
+
+/// 最终回复有分段没送达时不登记：已读查的是登记的那条，用户看到的却不是完整回复。
+pub(crate) fn final_reply(agent: &str, tag: &str, scope: &str, id: String) {
+    note(agent, tag, |f| {
+        if f.reply_delivered {
+            f.timing.reply_message_id = Some(id);
+            f.timing.delivery_scope = Some(scope.to_owned());
+        }
+    });
+}
+
 fn take(agent: &str, tag: &str) -> TurnFacts {
     facts()
         .remove(&(agent.to_string(), tag.to_string()))
@@ -290,6 +343,7 @@ pub(crate) fn finish_into(dir: &Path, basics: TurnBasics, ended_at_ms: i64) {
 fn assemble(basics: TurnBasics, facts: TurnFacts, ended_at_ms: i64) -> TurnRecord {
     let usage = facts.usage();
     TurnRecord {
+        timing: facts.timing,
         agent: basics.agent,
         chat_id: basics.chat_id,
         tag: basics.tag,
@@ -533,7 +587,7 @@ fn months_between(since_ms: i64, until_ms: i64) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn basics(agent: &str, tag: &str, end: TurnEnd) -> TurnBasics {
+    pub(super) fn basics(agent: &str, tag: &str, end: TurnEnd) -> TurnBasics {
         TurnBasics {
             agent: agent.into(),
             chat_id: "oc_00000000000000000000000000000001".into(),
@@ -553,6 +607,47 @@ mod tests {
     fn tests_never_write_the_ledger_into_the_real_home() {
         assert!(dir().starts_with(std::env::temp_dir()));
         assert!(!dir().starts_with(crate::runtime::paths::summon_home()));
+    }
+
+    #[test]
+    fn interaction_counts_queue_time_and_only_first_confirmed_text() {
+        let (agent, tag) = ("interaction-clock", "g1");
+        begin(agent, tag, 4000);
+        note(agent, tag, |f| f.created_ms = Some(1000));
+        delivery(agent, tag, 5000, Delivery::Progress { has_text: false });
+        delivery(agent, tag, 6000, Delivery::Progress { has_text: true });
+        delivery(agent, tag, 8000, Delivery::Reply);
+        delivery(agent, tag, 9000, Delivery::Reply);
+        delivery(agent, tag, 9000, Delivery::Final { complete: true });
+        final_reply(agent, tag, "app", "om_last".into());
+        let facts = take(agent, tag);
+        assert!(facts.reply_delivered);
+        let timing = facts.timing;
+        assert_eq!(timing.first_progress_ms, Some(4000));
+        assert_eq!(timing.first_reply_ms, Some(5000));
+        assert_eq!(timing.reply_message_id.as_deref(), Some("om_last"));
+        begin(agent, tag, 10000);
+        delivery(agent, tag, 11000, Delivery::Reply);
+        assert_eq!(take(agent, tag).timing, Default::default());
+    }
+
+    /// 末段没送达时，首条回复照常记，最终回复不登记；同一轮早先完整送达的时刻也不能留下来。
+    #[test]
+    fn final_reply_is_registered_only_after_every_segment_arrives() {
+        let (agent, tag) = ("interaction-partial", "g1");
+        begin(agent, tag, 4000);
+        note(agent, tag, |f| f.created_ms = Some(1000));
+        delivery(agent, tag, 5000, Delivery::Reply);
+        delivery(agent, tag, 5000, Delivery::Final { complete: true });
+        delivery(agent, tag, 7000, Delivery::Reply);
+        delivery(agent, tag, 8000, Delivery::Final { complete: false });
+        final_reply(agent, tag, "app", "om_first_half".into());
+        let facts = take(agent, tag);
+        assert!(!facts.reply_delivered);
+        let timing = facts.timing;
+        assert_eq!(timing.first_reply_ms, Some(4000));
+        assert_eq!(timing.reply_message_id, None);
+        assert_eq!(timing.delivery_scope, None);
     }
 
     #[test]

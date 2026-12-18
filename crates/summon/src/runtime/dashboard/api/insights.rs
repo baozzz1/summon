@@ -82,7 +82,7 @@ fn build_window(
     let dir = turn_ledger::dir_in(run_dir);
     let read =
         |since_ms: i64| turn_ledger::read_range(&dir, None, since_ms - LOOKBEHIND_MS, now_ms + 1);
-    let (records, previous) = if range == UsageRange::All {
+    let (mut records, previous) = if range == UsageRange::All {
         let records = read(window.since_ms);
         // 与用量页一样,按全部 agent 里最早的一条定起点;一条都没有就是今天。
         let first = records
@@ -106,6 +106,7 @@ fn build_window(
         let previous = window_of(from - Duration::days(days), from - Duration::days(1));
         (read(previous.since_ms), Some(previous))
     };
+    turn_ledger::interaction::attach(run_dir, &mut records, now_ms);
     InsightsView {
         range,
         from: if range == UsageRange::Relative {
@@ -379,6 +380,7 @@ mod tests {
 
     fn record(agent: &str, chat_id: &str, started_at_ms: i64) -> TurnRecord {
         TurnRecord {
+            timing: Default::default(),
             agent: agent.into(),
             chat_id: chat_id.into(),
             tag: summon_core::registry::chat_tag("group", chat_id),
