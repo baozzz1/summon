@@ -400,6 +400,8 @@ struct StreamState {
 }
 
 pub struct FeishuFrontend<'a> {
+    /// 仅当前轮新建的过程卡参与首响统计。
+    progress_owner: std::cell::OnceCell<String>,
     fc: &'a FeishuClient,
     /// StreamId.0 → 卡片状态;adapter 私有,core 只见 StreamId。
     stream_map: RefCell<HashMap<u64, StreamState>>,
@@ -450,6 +452,7 @@ impl<'a> FeishuFrontend<'a> {
         identity_cache: IdentityCacheStore,
     ) -> Self {
         FeishuFrontend {
+            progress_owner: Default::default(),
             fc,
             stream_map: RefCell::new(HashMap::new()),
             next_id: RefCell::new(0),
@@ -831,6 +834,7 @@ impl<'a> FeishuFrontend<'a> {
             .cot_create(chat.chat_id, self.reply_target_for(chat))
             .map_err(CotBeginError::BeforeCreate)?;
         let tag = chat_tag(chat.chat_type, chat.chat_id);
+        let _ = self.progress_owner.set(chat.agent_name.to_owned());
         let recovery = CotRecoveryRecord {
             generation: cot_process_generation().to_string(),
             cot_id: handle.cot_id.clone(),
@@ -956,6 +960,22 @@ impl<'a> FeishuFrontend<'a> {
         } = state.as_mut();
         let root_id = carrier.cot_id.clone();
         let result = carrier.push_with(self.fc, &events, |batch| {
+            let first_text = confirmed_replies.is_empty()
+                && batch
+                    .iter()
+                    .any(|ev| ev.reply_delivery.is_some_and(|r| r.bytes > 0));
+            if *next_batch == 0 || first_text {
+                if let Some(name) = self.progress_owner.get() {
+                    crate::runtime::turn_ledger::delivery(
+                        name,
+                        &stream.chat_tag,
+                        chrono::Utc::now().timestamp_millis(),
+                        crate::runtime::turn_ledger::Delivery::Progress {
+                            has_text: first_text,
+                        },
+                    );
+                }
+            }
             confirm_reply_events(confirmed_replies, batch);
             log_cot_batch(
                 &stream.chat_tag,

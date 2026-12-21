@@ -37,6 +37,13 @@ function sample(): InsightsSummary {
       { key: 'h1_4', count: 5, secs: 36_000 },
       { key: 'gte_4h', count: 1, secs: 40_000 },
     ],
+    interaction: {
+      first_progress: { n: 0, avg_secs: 0, p50_secs: 0, p90_secs: 0 },
+      first_reply: { n: 50, avg_secs: 42, p50_secs: 28, p90_secs: 68 },
+      read: { n: 28, avg_secs: 26, p50_secs: 17, p90_secs: 57 },
+      respond: { n: 28, avg_secs: 48, p50_secs: 38, p90_secs: 86 },
+      unread_idle: 12, read_idle: 7, pending: 2, unavailable: 1,
+    },
     agent_turns: { n: 50, p50_secs: 120, p75_secs: 200, p90_secs: 400, total_secs: 8000 },
     elsewhere: [
       { key: 'm15_60', count: 8, secs: 14_000, active_elsewhere: 6, elsewhere_messages_p50: 2 },
@@ -168,6 +175,19 @@ describe('洞察页', () => {
     page.remove();
     page = await renderPage({ ...sample(), findings: [] });
     expect(text(section(page, 'in-findings'))).toContain('所选时间段没有触发任何规则');
+  });
+
+  test('interaction separates idle counts and missing timings from paired samples', async () => {
+    const page = await renderPage(sample());
+    const panel = section(page, 'in-interaction');
+    const rows = Array.from(panel.querySelectorAll('tbody tr'), (row) =>
+      Array.from(row.querySelectorAll('td'), (cell) => text(cell)));
+    expect(rows[0]).toEqual(['0', '—', '—', '—']);
+    expect(rows[1]).toEqual(['50', '42 秒', '28 秒', '1 分钟 8 秒']);
+    expect(rows[2][0]).toBe('28');
+    expect(rows[3][0]).toBe('28');
+    expect(text(panel)).toContain('未读空闲 12 轮');
+    expect(text(panel)).toContain('已读空闲 7 轮');
   });
 
   test('overview_shows_quantiles_totals_and_the_previous_period', async () => {

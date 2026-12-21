@@ -254,7 +254,13 @@ pub(crate) fn plan_with_schedules(
         summon_i18n::format!("rf49f7ad510")
     );
     let mut roots = BTreeSet::new();
-    for base in ["agents", "state", "run/turns", "run/usage"] {
+    for base in [
+        "agents",
+        "state",
+        "run/turns",
+        "run/usage",
+        "run/interactions",
+    ] {
         add(home, Path::new(base).join(&agent.name), &mut roots)?;
     }
     let scope = crate::runtime::daemon::feishu_delivery_scope(agent);
@@ -539,6 +545,16 @@ mod tests {
         put(home.path(), "run/turns/sample/2026-11.jsonl", b"turn\n");
         put(
             home.path(),
+            "run/interactions/sample/2026-11.ndjson",
+            b"input\n",
+        );
+        put(
+            home.path(),
+            "run/interactions/other/2026-11.ndjson",
+            b"input\n",
+        );
+        put(
+            home.path(),
             "run/outbox/archive/a.json",
             br#"{"agent":"sample"}"#,
         );
@@ -568,7 +584,11 @@ mod tests {
         assert!(!members.contains_key(Path::new("summon/agents/sample/workspace/keep")));
         assert!(members.contains_key(Path::new("summon/run/outbox/archive/a.json")));
         assert!(!members.contains_key(Path::new("summon/run/outbox/archive/b.json")));
+        assert!(members.contains_key(Path::new("summon/run/interactions/sample/2026-11.ndjson")));
+        assert!(!members.contains_key(Path::new("summon/run/interactions/other/2026-11.ndjson")));
         clean_files(home.path(), &b.plan, || Ok(())).unwrap();
+        assert!(!home.path().join("run/interactions/sample").exists());
+        assert!(home.path().join("run/interactions/other").is_dir());
         assert!(!agent.dir.exists());
         assert!(!home.path().join("state/sample").exists());
         assert!(!home.path().join("run/outbox/archive/a.json").exists());

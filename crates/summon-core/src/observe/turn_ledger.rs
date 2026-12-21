@@ -239,9 +239,38 @@ pub struct TurnQuota {
     pub long_resets_at: Option<i64>,
 }
 
+/// 已闭合的互动。空闲只保存类型，不保存任一段等待时间。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUp {
+    Replied { read_ms: i64, respond_ms: i64 },
+    UnreadIdle,
+    ReadIdle,
+    Unavailable,
+}
+
+/// 飞书发送成功后记录。旧台账没有这些字段，不能把缺失时间算成零。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TurnTiming {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_progress_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_reply_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_scope: Option<String>,
+    /// 后续互动写独立记录。读取洞察时关联，不改写已落盘的轮。
+    #[serde(skip)]
+    pub follow_up: Option<FollowUp>,
+}
+
 /// 台账里的一行。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnRecord {
+    #[serde(flatten)]
+    pub timing: TurnTiming,
     pub agent: String,
     pub chat_id: String,
     pub tag: String,
@@ -351,6 +380,7 @@ mod tests {
 
     fn record() -> TurnRecord {
         TurnRecord {
+            timing: Default::default(),
             agent: "starlight".into(),
             chat_id: "oc_00000000000000000000000000000001".into(),
             tag: "g0000000000000001".into(),

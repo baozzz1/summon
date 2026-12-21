@@ -128,6 +128,36 @@
     },
     "gaps_including_overnight": 4,
     "human_turns": 6,
+    "interaction": {
+      "first_progress": {
+        "avg_secs": 0.0,
+        "n": 0,
+        "p50_secs": 0.0,
+        "p90_secs": 0.0
+      },
+      "first_reply": {
+        "avg_secs": 0.0,
+        "n": 0,
+        "p50_secs": 0.0,
+        "p90_secs": 0.0
+      },
+      "pending": 0,
+      "read": {
+        "avg_secs": 0.0,
+        "n": 0,
+        "p50_secs": 0.0,
+        "p90_secs": 0.0
+      },
+      "read_idle": 0,
+      "respond": {
+        "avg_secs": 0.0,
+        "n": 0,
+        "p50_secs": 0.0,
+        "p90_secs": 0.0
+      },
+      "unavailable": 0,
+      "unread_idle": 0
+    },
     "long_gaps": 3,
     "long_gaps_silent": 0,
     "next_messages": [

@@ -413,6 +413,7 @@ const usageView = obj({
 const quantiles = obj({ n: num, p50_secs: num, p75_secs: num, p90_secs: num, total_secs: num });
 const numOrStr: Guard = (v, p) => (typeof v === 'string' ? null : num(v, p));
 
+const latency = obj({ n: num, avg_secs: num, p50_secs: num, p90_secs: num });
 const insightsSummary = obj(
   {
     range: usageRange,
@@ -429,6 +430,10 @@ const insightsSummary = obj(
     queued: num,
     buckets: arr(obj({ key: lit('lt_1m', 'm1_5', 'm5_15', 'm15_60', 'h1_4', 'gte_4h'), count: num, secs: num })),
     agent_turns: quantiles,
+    interaction: obj({
+      first_progress: latency, first_reply: latency, read: latency, respond: latency,
+      unread_idle: num, read_idle: num, pending: num, unavailable: num,
+    }),
     elsewhere: arr(
       obj({ key: lit('m15_60', 'h1_4', 'gte_4h'), count: num, secs: num, active_elsewhere: num, elsewhere_messages_p50: num }),
     ),

@@ -245,6 +245,72 @@ pub struct Finding {
     pub params: BTreeMap<&'static str, Param>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Latency {
+    pub n: u32,
+    pub avg_secs: f64,
+    pub p50_secs: f64,
+    pub p90_secs: f64,
+}
+
+fn latency(xs: Vec<f64>) -> Latency {
+    let q = quantiles(xs);
+    Latency {
+        n: q.n,
+        avg_secs: q.total_secs / f64::from(q.n.max(1)),
+        p50_secs: q.p50_secs,
+        p90_secs: q.p90_secs,
+    }
+}
+
+/// 正常完成的真人轮。首响独立采样，阅读和响应只在两段都完整时成对采样。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Interaction {
+    pub first_progress: Latency,
+    pub first_reply: Latency,
+    pub read: Latency,
+    pub respond: Latency,
+    pub unread_idle: u32,
+    pub read_idle: u32,
+    pub pending: u32,
+    pub unavailable: u32,
+}
+
+fn interaction(human: &[&TurnRecord]) -> Interaction {
+    use crate::turn_ledger::FollowUp;
+    let mut out = Interaction::default();
+    let (mut progress, mut reply, mut read, mut respond) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for row in human.iter().filter(|row| row.end == TurnEnd::Done) {
+        let t = &row.timing;
+        if let Some(ms) = t.first_progress_ms.filter(|v| *v >= 0) {
+            progress.push(ms as f64 / 1000.0);
+        }
+        if let Some(ms) = t.first_reply_ms.filter(|v| *v >= 0) {
+            reply.push(ms as f64 / 1000.0);
+        }
+        match t.follow_up {
+            Some(FollowUp::Replied {
+                read_ms,
+                respond_ms,
+            }) if read_ms >= 0 && respond_ms >= 0 => {
+                read.push(read_ms as f64 / 1000.0);
+                respond.push(respond_ms as f64 / 1000.0);
+            }
+            Some(FollowUp::UnreadIdle) => out.unread_idle += 1,
+            Some(FollowUp::ReadIdle) => out.read_idle += 1,
+            Some(_) => out.unavailable += 1,
+            None if t.reply_message_id.is_some() => out.pending += 1,
+            None => {}
+        }
+    }
+    out.first_progress = latency(progress);
+    out.first_reply = latency(reply);
+    out.read = latency(read);
+    out.respond = latency(respond);
+    out
+}
+
 /// 一段时间的洞察。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Insights {
@@ -267,6 +333,7 @@ pub struct Insights {
     pub buckets: Vec<Bucket>,
     /// agent 一轮耗时:真人发起、正常完成的轮。
     pub agent_turns: Quantiles,
+    pub interaction: Interaction,
     /// 长间隔三档,固定顺序。
     pub elsewhere: Vec<Elsewhere>,
     pub long_gaps: u32,
@@ -592,6 +659,7 @@ pub fn summarize<Tz: TimeZone>(records: &[TurnRecord], q: &Query<'_, Tz>) -> Ins
         queued: count(queued),
         buckets,
         agent_turns,
+        interaction: interaction(&human),
         elsewhere,
         long_gaps,
         long_gaps_silent: silent,
@@ -939,6 +1007,7 @@ mod tests {
 
     fn turn(tag: &str, origin: TurnOrigin, requester: &str, start: i64, end: i64) -> TurnRecord {
         TurnRecord {
+            timing: Default::default(),
             agent: "starlight".into(),
             chat_id: format!("oc_{tag}"),
             tag: tag.into(),
@@ -1138,6 +1207,44 @@ mod tests {
     }
 
     /// agent 单轮耗时只算真人发起、正常完成的轮:中断与失败的轮哪怕拖了很久也不算。
+    #[test]
+    fn first_replies_survive_idle_but_read_and_respond_are_paired() {
+        use crate::turn_ledger::FollowUp::*;
+        let at = at(6, 11, 0, 0);
+        let mut rows = vec![human("a", at, at + 60000); 7];
+        for (i, row) in rows.iter_mut().enumerate().take(6) {
+            row.timing.first_reply_ms = Some(i as i64 * 1000);
+            row.timing.reply_message_id = Some(format!("om_{i}"));
+        }
+        rows[0].timing.first_progress_ms = Some(250);
+        rows[0].timing.follow_up = Some(Replied {
+            read_ms: 2000,
+            respond_ms: 3000,
+        });
+        rows[1].timing.follow_up = Some(UnreadIdle);
+        rows[2].timing.follow_up = Some(ReadIdle);
+        rows[3].timing.follow_up = Some(Unavailable);
+        rows[5].end = TurnEnd::Failed;
+        let i = interaction(&rows.iter().collect::<Vec<_>>());
+        assert_eq!((i.first_progress.n, i.first_progress.avg_secs), (1, 0.25));
+        assert_eq!(
+            (
+                i.first_reply.n,
+                i.first_reply.avg_secs,
+                i.first_reply.p50_secs
+            ),
+            (5, 2.0, 2.0)
+        );
+        assert_eq!(
+            (i.read.n, i.respond.n, i.read.avg_secs, i.respond.avg_secs),
+            (1, 1, 2.0, 3.0)
+        );
+        assert_eq!(
+            (i.unread_idle, i.read_idle, i.pending, i.unavailable),
+            (1, 1, 1, 1)
+        );
+    }
+
     #[test]
     fn agent_turns_count_only_human_turns_that_completed() {
         let base = at(10, 10, 0, 0);

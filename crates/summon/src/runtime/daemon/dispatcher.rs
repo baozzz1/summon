@@ -2706,6 +2706,12 @@ pub(super) fn agent_dispatcher_with_stores(
     // open_id 是 per-app 身份：peers/identity cache 必须与当前 agent+app 同 scope。旧全局数据只在
     // 单飞书 agent 时可无歧义导入，多 agent 升级时保留旧文件但不读取，等待重新 /introduce/入站重建。
     let storage_scope = epoch_identity.storage_scope().clone();
+    let interactions = crate::runtime::turn_ledger::interaction::Tracker::start(
+        agent.name.clone(),
+        &agent.dir,
+        storage_scope.key.clone(),
+        fc.clone(),
+    );
     let peers_store = dispatcher_peers_store(&storage_scope, support_root.as_deref());
     let identity_cache = dispatcher_identity_store(&storage_scope, support_root.as_deref());
     if peers_store.has_ambiguous_legacy_data() || identity_cache.has_ambiguous_legacy_data() {
@@ -2983,6 +2989,7 @@ pub(super) fn agent_dispatcher_with_stores(
             }
             Ok(DispatchMsg::Inbound(msg)) if dispatch_identity_blocked => {
                 inbound_gate.record(&msg.message_id, &msg.chat_id, msg.create_time_ms);
+                interactions.missed(&msg.chat_id, &msg.sender, msg.create_time_ms);
                 let _ = send_markdown_archived(
                     &fc,
                     &daemon_identity.dir,
@@ -3025,6 +3032,7 @@ pub(super) fn agent_dispatcher_with_stores(
                     Ok(false) => {}
                     Err(error) => {
                         log(&summon_i18n::format!("r03931000ed", agent.name));
+                        interactions.missed(&msg.chat_id, &msg.sender, msg.create_time_ms);
                         continue;
                     }
                 }
@@ -3067,6 +3075,7 @@ pub(super) fn agent_dispatcher_with_stores(
                             msg.chat_id,
                             msg.create_time_ms
                         ));
+                        interactions.missed(&msg.chat_id, &msg.sender, msg.create_time_ms);
                         if let Some(text) = stale_notice {
                             let chat_type = msg.chat_type.as_deref().unwrap_or("p2p");
                             if let Err(error) = send_markdown_archived_replying(
@@ -3122,8 +3131,10 @@ pub(super) fn agent_dispatcher_with_stores(
                     && super::mentionless::candidate(&agent, &msg)
                 {
                     let chat_id = msg.chat_id.clone();
+                    let (sender, created) = (msg.sender.clone(), msg.create_time_ms);
                     if !mentionless_queue.submit(&agent, msg, manifest_mtime) {
                         log(&summon_i18n::format!("rcff350cfb0", agent.name));
+                        interactions.missed(&chat_id, &sender, created);
                     }
                     continue;
                 }
@@ -3173,6 +3184,7 @@ pub(super) fn agent_dispatcher_with_stores(
                                 .map(ToString::to_string)
                                 .unwrap_or_else(|| summon_i18n::text!("ref3e902bed").to_string())
                         ));
+                        interactions.missed(&msg.chat_id, &msg.sender, msg.create_time_ms);
                         continue;
                     }
                 }
@@ -3185,6 +3197,9 @@ pub(super) fn agent_dispatcher_with_stores(
                         &msg,
                         may_reply,
                     );
+                    if !matches!(admitted, Ok(true)) {
+                        interactions.missed(&msg.chat_id, &msg.sender, msg.create_time_ms);
+                    }
                     match admitted {
                         Ok(true) => {}
                         Ok(false) => {
@@ -3375,6 +3390,7 @@ pub(super) fn agent_dispatcher_with_stores(
                         Err(error) => {
                             inbound_gate.record(&msg.message_id, &msg.chat_id, msg.create_time_ms);
                             log(&summon_i18n::format!("r0ac843b41f", agent.name));
+                            interactions.missed(&msg.chat_id, &msg.sender, msg.create_time_ms);
                             continue;
                         }
                         Ok(None) => {}
@@ -3388,6 +3404,7 @@ pub(super) fn agent_dispatcher_with_stores(
                         Ok(binding) => binding,
                         Err(error) => {
                             inbound_gate.record(&msg.message_id, &msg.chat_id, msg.create_time_ms);
+                            interactions.missed(&msg.chat_id, &msg.sender, msg.create_time_ms);
                             log(&summon_i18n::format!(
                                 "recde806ec9",
                                 agent.name,
@@ -4860,6 +4877,7 @@ pub(super) fn agent_dispatcher_with_stores(
                         agent.name,
                         msg.message_id
                     ));
+                    interactions.missed(&msg.chat_id, &msg.sender, msg.create_time_ms);
                     if let Err(send_error) = send_markdown_archived(
                         &fc,
                         &agent.state_dir(),
@@ -4996,7 +5014,21 @@ pub(super) fn agent_dispatcher_with_stores(
                     &msg.mentions,
                     &known_peers,
                 );
+                if !sender_is_bot
+                    && !msg.reattach
+                    && (!is_group || addressed)
+                    && handoff.is_none()
+                    && !kind.is_slash()
+                {
+                    interactions.input(&chat_id, &msg.sender, msg.create_time_ms);
+                }
                 let task = ChatTask {
+                    // 恢复卡重放保留原消息的创建时间，其间包括崩溃和等人点恢复的时间，不算首响。
+                    create_time_ms: if msg.anchor_message_id.is_some() {
+                        0
+                    } else {
+                        msg.create_time_ms
+                    },
                     // 普通入站消息不是定时任务。
                     schedule_notice: None,
                     fresh_context: fresh_requested,
@@ -9438,6 +9470,7 @@ mod peer_talk_gate_tests {
 
     fn test_chat_task(message_id: &str) -> Box<ChatTask> {
         Box::new(ChatTask {
+            create_time_ms: 0,
             anchor_message_id: None,
             schedule_notice: None,
             fresh_context: false,

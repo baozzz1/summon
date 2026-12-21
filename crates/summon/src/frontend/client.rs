@@ -1812,18 +1812,98 @@ impl FeishuClient {
     /// 某条消息在会话内的序号(`message_position`),桌面端按它定位。发消息的响应里只有
     /// message_id,序号只能事后用 mget 取;与 `fetch_message` 同一个接口。
     pub fn fetch_message_position(&self, message_id: &str) -> anyhow::Result<Option<String>> {
+        parse_message_position(message_id, &self.mget(message_id, None)?)
+    }
+
+    /// 一条消息在飞书上的创建时刻(毫秒)。与 `fetch_message_position` 同一个接口；后台查询，
+    /// 和已读查询一样 5 秒超时。
+    pub(crate) fn message_create_ms(&self, message_id: &str) -> anyhow::Result<i64> {
+        let body = self.mget(message_id, Some(Duration::from_secs(5)))?;
+        parse_message_create_ms(message_id, &body)
+    }
+
+    /// 用 mget 取回一条消息的原始响应。`timeout` 为空时用客户端的默认超时。
+    fn mget(&self, message_id: &str, timeout: Option<Duration>) -> anyhow::Result<String> {
         if self.dry_run {
             anyhow::bail!("dry_run");
         }
         let url = endpoints::fetch_message(&self.base, message_id);
         let (status, body) = self.request_with_token_refresh(|token| {
-            Ok(self.http.get(&url).bearer_auth(token).send()?)
+            let mut req = self.http.get(&url).bearer_auth(token);
+            if let Some(timeout) = timeout {
+                req = req.timeout(timeout);
+            }
+            Ok(req.send()?)
         })?;
-        let body = String::from_utf8_lossy(&body);
+        let body = String::from_utf8_lossy(&body).into_owned();
         if !status.is_success() {
             anyhow::bail!(summon_i18n::format!("ra4f39ee31e"));
         }
-        parse_message_position(message_id, &body)
+        Ok(body)
+    }
+
+    /// 只返回本轮发起人的已读时间。分页、权限或响应格式异常不能算作未读。
+    pub(crate) fn requester_read_ms(
+        &self,
+        mid: &str,
+        requester: &str,
+    ) -> anyhow::Result<Option<i64>> {
+        anyhow::ensure!(
+            !self.dry_run
+                && !requester.is_empty()
+                && mid.starts_with("om_")
+                && mid.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        );
+        let url = endpoints::read_users(&self.base, mid);
+        let mut page = String::new();
+        let mut seen = HashSet::new();
+        loop {
+            let (status, body) = self.request_with_token_refresh(|token| {
+                let mut req = self
+                    .http
+                    .get(&url)
+                    .bearer_auth(token)
+                    .timeout(Duration::from_secs(5));
+                if !page.is_empty() {
+                    req = req.query(&[("page_token", &page)]);
+                }
+                Ok(req.send()?)
+            })?;
+            let v: serde_json::Value = serde_json::from_slice(&body)?;
+            anyhow::ensure!(
+                status.is_success() && v["code"] == 0,
+                "read_users: HTTP {status}, code {}, {}",
+                v["code"],
+                v["msg"]
+            );
+            let data = &v["data"];
+            // 没人读过时飞书可能不带 items;只在还有下一页时要求它存在。
+            let items = match &data["items"] {
+                serde_json::Value::Array(items) => items.as_slice(),
+                serde_json::Value::Null if data["has_more"] == false => &[],
+                _ => anyhow::bail!("invalid read_users.items"),
+            };
+            for item in items {
+                anyhow::ensure!(item["user_id"].is_string());
+                if item["user_id"] == requester {
+                    let ts = item["timestamp"]
+                        .as_str()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .or_else(|| item["timestamp"].as_i64());
+                    let Some(ms) = ts.filter(|t| *t > 0) else {
+                        anyhow::bail!("invalid read_users.timestamp")
+                    };
+                    return Ok(Some(ms));
+                }
+            }
+            if data["has_more"] == false {
+                return Ok(None);
+            }
+            page = data["page_token"].as_str().unwrap_or_default().to_owned();
+            anyhow::ensure!(
+                data["has_more"] == true && !page.is_empty() && seen.insert(page.clone())
+            );
+        }
     }
 
     /// 撤回一条本 bot 自己发的消息(DELETE im/v1/messages/:message_id)。
@@ -2103,23 +2183,41 @@ impl FeishuClient {
     }
 }
 
-fn parse_message_position(message_id: &str, body: &str) -> anyhow::Result<Option<String>> {
+fn parse_message_create_ms(message_id: &str, body: &str) -> anyhow::Result<i64> {
     let v: serde_json::Value = serde_json::from_str(body)?;
-    // 容器名与 `parse_fetched_message_response` 一样两种都认。
-    let Some(items) = v["data"]["items"]
+    anyhow::ensure!(
+        v["code"] == 0,
+        "messages/mget: code {}, {}",
+        v["code"],
+        v["msg"]
+    );
+    mget_item(&v, message_id)
+        .and_then(|item| match &item["create_time"] {
+            serde_json::Value::String(s) => s.parse::<i64>().ok(),
+            v => v.as_i64(),
+        })
+        .filter(|ms| *ms > 0)
+        .ok_or_else(|| anyhow::anyhow!("invalid messages/mget create_time"))
+}
+
+/// mget 响应里这条消息的条目。容器名与 `parse_fetched_message_response` 一样两种都认。
+fn mget_item<'a>(v: &'a serde_json::Value, message_id: &str) -> Option<&'a serde_json::Value> {
+    v["data"]["items"]
         .as_array()
-        .or_else(|| v["data"]["messages"].as_array())
-    else {
-        return Ok(None);
-    };
-    Ok(items
+        .or_else(|| v["data"]["messages"].as_array())?
         .iter()
         .find(|item| item["message_id"].as_str() == Some(message_id))
-        .and_then(|item| match &item["message_position"] {
+}
+
+fn parse_message_position(message_id: &str, body: &str) -> anyhow::Result<Option<String>> {
+    let v: serde_json::Value = serde_json::from_str(body)?;
+    Ok(
+        mget_item(&v, message_id).and_then(|item| match &item["message_position"] {
             serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
             serde_json::Value::Number(n) => Some(n.to_string()),
             _ => None,
-        }))
+        }),
+    )
 }
 
 fn parse_fetched_message_response(message_id: &str, body: &str) -> anyhow::Result<FetchedMessage> {
@@ -2347,6 +2445,48 @@ mod tests {
 
     /// 假审核:请求里带原文邮箱就按 230028 拒,打码后的放行。打码重发覆盖发卡、带幂等键的
     /// 发卡(会话镜像、outbox)、回复、改卡、CoT 推送;开关关着时只报被拒、不重发。
+    #[test]
+    fn requester_read_pages_only_accept_the_right_open_id() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let client = FeishuClient::with_test_base(format!("http://{}", server.server_addr()));
+        let replies = [
+            r#"{"tenant_access_token":"token","expire":7200}"#,
+            r#"{"code":0,"data":{"items":[{"user_id":"other","timestamp":"10"}],"has_more":true,"page_token":"second"}}"#,
+            r#"{"code":0,"data":{"items":[{"user_id":"requester","timestamp":"123"}],"has_more":false}}"#,
+            r#"{"code":0,"data":{"has_more":false}}"#,
+            r#"{"code":99991672}"#,
+            r#"{"code":0,"data":{"items":[],"has_more":true}}"#,
+        ];
+        let worker = std::thread::spawn(move || {
+            for (i, body) in replies.into_iter().enumerate() {
+                let request = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                if i > 0 {
+                    assert_eq!(request.method(), &tiny_http::Method::Get);
+                    assert!(request.url().contains("/messages/om_sent/read_users?"));
+                    assert!(request.url().contains("user_id_type=open_id"));
+                    assert_eq!(request.url().contains("page_token=second"), i == 2);
+                }
+                request
+                    .respond(tiny_http::Response::from_string(body))
+                    .unwrap();
+            }
+        });
+        assert_eq!(
+            client.requester_read_ms("om_sent", "requester").unwrap(),
+            Some(123)
+        );
+        assert_eq!(
+            client.requester_read_ms("om_sent", "requester").unwrap(),
+            None
+        );
+        assert!(client.requester_read_ms("om_sent", "requester").is_err());
+        assert!(client.requester_read_ms("om_sent", "requester").is_err());
+        worker.join().unwrap();
+    }
+
     #[test]
     fn recall_during_inflight_patch_is_suppressed() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -4157,6 +4297,20 @@ mod tests {
             fetched.sender_open_id, "ou_11111111111111111111111111111111",
             "bot 卡片必须取到 open_id,取到 cli_ 开头就说明又拿 app_id 去比 open_id 了"
         );
+    }
+
+    #[test]
+    fn create_time_comes_from_the_matching_item() {
+        let body = include_str!("../../tests/fixtures/mget_card_from_bot.json");
+        assert_eq!(
+            parse_message_create_ms("om_x100b000000000000000000000000002", body).unwrap(),
+            1_786_547_933_668
+        );
+        assert!(parse_message_create_ms("om_other", body).is_err());
+        let numeric = r#"{"code":0,"data":{"items":[{"message_id":"om_1","create_time":42}]}}"#;
+        assert_eq!(parse_message_create_ms("om_1", numeric).unwrap(), 42);
+        let denied = r#"{"code":230027,"msg":"no permission"}"#;
+        assert!(parse_message_create_ms("om_1", denied).is_err());
     }
 
     #[test]
