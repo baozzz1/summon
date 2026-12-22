@@ -61,7 +61,7 @@ impl TurnFacts {
         let ctx = TurnCtx {
             used: badge.ctx.used_tokens,
             window: badge.ctx.window_tokens,
-            pct: badge.ctx.reported_pct,
+            pct: badge.ctx.used_pct(),
         };
         self.ctx = (ctx != TurnCtx::default()).then_some(ctx);
         let quota = TurnQuota {
@@ -936,6 +936,19 @@ mod tests {
             Some(40)
         );
         assert_eq!(facts.ctx, None);
+        facts.absorb_badge(&TurnBadge {
+            ctx: summon_core::context_budget::ContextBudget::from_tokens(300_000, Some(1_000_000)),
+            ..badge
+        });
+        assert_eq!(
+            facts.ctx,
+            Some(TurnCtx {
+                used: Some(300_000),
+                window: Some(1_000_000),
+                pct: Some(30),
+            }),
+            "控制台按 pct 显示占用,上游只给 token 数时也要写进账本"
+        );
         let outcome = TurnOutcome {
             reply: Some("修好了。<summon-feed>修好构建</summon-feed>".into()),
             timed_out: true,

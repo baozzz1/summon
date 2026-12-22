@@ -864,6 +864,16 @@ fn insert_context_fields(
     }
 }
 
+/// 从按钮值读回 [`insert_context_fields`] 写进去的上下文预算。
+pub fn context_from_fields(value: &serde_json::Value) -> crate::context_budget::ContextBudget {
+    let field = |key: &str| value.get(key).and_then(|v| v.as_u64());
+    crate::context_budget::ContextBudget::from_stored(
+        field("ctx_used_tokens"),
+        field("ctx_window_tokens"),
+        field("ctx_reported_pct"),
+    )
+}
+
 /// 空闲提醒卡的元素列表(摘要 + 3 个生命周期按钮)。抽出来给 [`card_idle_prompt`](可点态)与
 /// [`card_idle_closed`](禁用终态)共用,保证两者布局一致。
 fn idle_prompt_elements(
@@ -1029,14 +1039,7 @@ impl ContextWarnCard {
         let step = u8::try_from(value.get("step")?.as_u64()?).ok()?;
         let remedy =
             crate::context_budget::ContextRemedy::from_wire(value.get("remedy")?.as_str()?)?;
-        let budget = crate::context_budget::ContextBudget {
-            used_tokens: value.get("ctx_used_tokens").and_then(|v| v.as_u64()),
-            window_tokens: value.get("ctx_window_tokens").and_then(|v| v.as_u64()),
-            reported_pct: value
-                .get("ctx_reported_pct")
-                .and_then(|v| v.as_u64())
-                .map(|pct| pct.min(100) as u8),
-        };
+        let budget = context_from_fields(value);
         Some(Self {
             step,
             budget,
@@ -7980,6 +7983,21 @@ mod tests {
     }
 
     #[test]
+    fn context_fields_round_trip_through_button_values() {
+        use crate::context_budget::ContextBudget;
+        for budget in [
+            ContextBudget::from_tokens(300_000, Some(1_000_000)),
+            ContextBudget::from_tokens(300_000, None),
+            ContextBudget::from_reported_pct(75),
+            ContextBudget::default(),
+        ] {
+            let mut value = serde_json::json!({"action": "x"});
+            insert_context_fields(&mut value, &budget);
+            assert_eq!(context_from_fields(&value), budget, "{value}");
+        }
+    }
+
+    #[test]
     fn session_panel_shows_context_tokens_and_percentage() {
         let controls = SessionPanelControls {
             context: crate::context_budget::ContextBudget::from_tokens(238_000, Some(1_000_000)),
@@ -8010,15 +8028,15 @@ mod tests {
             &[],
             &crate::subagent::SubagentDisplay::default(),
             SessionPanelControls {
-                context: crate::context_budget::ContextBudget::from_reported_pct(
-                    42,
-                    Some(1_000_000),
-                ),
+                context: crate::context_budget::ContextBudget::from_reported_pct(42),
                 ..Default::default()
             },
         );
-        assert!(claude.contains("≈420k / 1.0M"), "{claude}");
         assert!(claude.contains("42%"), "{claude}");
+        assert!(
+            !claude.contains("420k"),
+            "只有百分比时不得反算 token 数:{claude}"
+        );
     }
 
     #[test]
@@ -11757,7 +11775,7 @@ mod tests {
             cli: "claude".into(),
             model: Some("Opus 5".into()),
             effort: Some("xhigh".into()),
-            ctx: ContextBudget::from_reported_pct(35, Some(1_000_000)),
+            ctx: ContextBudget::from_tokens(350_000, Some(1_000_000)),
             quota_left_pct: Some(87),
             quota_resets_at: Some(1_786_356_600),
             quota_window: None,
@@ -11833,7 +11851,7 @@ mod tests {
             cli: "claude".into(),
             model: Some("Opus 5".into()),
             effort: Some("xhigh".into()),
-            ctx: ContextBudget::from_reported_pct(35, Some(1_000_000)),
+            ctx: ContextBudget::from_tokens(350_000, Some(1_000_000)),
             quota_left_pct: Some(87),
             quota_5h_left_pct: None,
             ..Default::default() // show_quota 默认 false
@@ -11853,7 +11871,7 @@ mod tests {
             cli: "claude".into(),
             model: Some("Opus 5".into()),
             effort: Some("xhigh".into()),
-            ctx: ContextBudget::from_reported_pct(35, Some(1_000_000)),
+            ctx: ContextBudget::from_tokens(350_000, Some(1_000_000)),
             ..Default::default()
         };
         assert_eq!(
@@ -11880,7 +11898,7 @@ mod tests {
             cli: "claude".into(),
             model: Some("Opus 5".into()),
             effort: Some("xhigh".into()),
-            ctx: ContextBudget::from_reported_pct(35, Some(1_000_000)),
+            ctx: ContextBudget::from_tokens(350_000, Some(1_000_000)),
             ..Default::default()
         };
         let cases = [
@@ -13064,7 +13082,7 @@ mod tests {
         let no_model = TurnBadge {
             cli: "claude".into(),
             model: None,
-            ctx: ContextBudget::from_reported_pct(42, Some(1_000_000)),
+            ctx: ContextBudget::from_tokens(420_000, Some(1_000_000)),
             quota_left_pct: None,
             quota_5h_left_pct: None,
             ..Default::default()

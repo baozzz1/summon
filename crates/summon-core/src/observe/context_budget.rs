@@ -44,31 +44,46 @@ pub struct ContextBudget {
     /// codex 取 `thread/tokenUsage/updated` 的 **`last.input_tokens`** —— 那一轮送进模型的输入量
     /// 就是此刻的上下文长度。**不能拿 `total_*`**,那是整个 thread 的累计,会随会话越滚越大
     /// (`parse::codex_rpc` 里已有同样的警告)。Cursor 取 ACP `usage_update.used`，窗口取同帧
-    /// `usage_update.size`。
-    /// claude 的 statusLine 只给百分比,有窗口大小时可反算,仅用于显示。
+    /// `usage_update.size`。claude 取 statusLine 的 `context_window.current_usage`(输入与两块缓存
+    /// 之和)。
     pub used_tokens: Option<u64>,
     /// 该模型的窗口上限(token)。**取不到就是 None,不猜、不填默认值。**
     ///
     /// **why 宁可 None**:填一个猜的窗口会让百分比变成「看起来精确、实际错误」的数字,而用户
     /// 没有任何办法发现它是猜的。缺项省略至少是诚实的。
     pub window_tokens: Option<u64>,
-    /// 上游**直接给出**的已用百分比(claude statusLine 的 `context_window.used_percentage`)。
+    /// 上游直接给出、**分母未知**的已用百分比,只在拿不到 token 绝对值时使用。
     ///
-    /// **优先于 used/window 的计算值**:它是 CLI 自己算的,口径与它自己的压缩策略一致;我们
-    /// 反算出来的那个可能因为窗口口径不同(是否含系统提示、是否含预留)而与用户在 CLI 里看到的
-    /// 数字对不上。以上游为准,避免两处显示打架。
+    /// claude statusLine 的 `context_window.used_percentage` 从 2.1.336 起以自动压缩窗口为分母
+    /// (1M 模型默认约 400k),更早的版本以完整窗口为分母,payload 里没有字段说明是哪一种。所以它
+    /// 不能与 `window_tokens` 相乘反算 token 数,也不参与过重提醒。
     pub reported_pct: Option<u8>,
 }
 
 impl ContextBudget {
-    /// claude 路径:statusLine 直接给百分比,窗口大小可能同时有。
-    pub fn from_reported_pct(pct: u8, window_tokens: Option<u64>) -> Self {
-        let pct = pct.min(100);
+    /// 只有上游百分比可用时的降级形态:照原样显示百分比,不带 token 数与窗口。
+    pub fn from_reported_pct(pct: u8) -> Self {
         Self {
-            // 有窗口就反算一个绝对值备用;没有就只留百分比。
-            used_tokens: window_tokens.map(|w| w.saturating_mul(u64::from(pct)) / 100),
-            window_tokens,
-            reported_pct: Some(pct),
+            used_tokens: None,
+            window_tokens: None,
+            reported_pct: Some(pct.min(100)),
+        }
+    }
+
+    /// 从落盘快照或卡片按钮值读回预算。带百分比的记录里,token 数是 0.7.22 及更早版本用百分比乘
+    /// 完整窗口反算的,不可信,只留百分比。
+    pub fn from_stored(
+        used_tokens: Option<u64>,
+        window_tokens: Option<u64>,
+        reported_pct: Option<u64>,
+    ) -> Self {
+        match reported_pct {
+            Some(pct) => Self::from_reported_pct(pct.min(100) as u8),
+            None => Self {
+                used_tokens,
+                window_tokens,
+                reported_pct: None,
+            },
         }
     }
 
@@ -163,7 +178,7 @@ pub fn render_usage(budget: &ContextBudget) -> Option<String> {
     match (budget.used_tokens, budget.window_tokens, budget.used_pct()) {
         (Some(used), Some(window), Some(pct)) => Some(format!(
             "{} / {} · {}",
-            render_used(budget, used),
+            render_tokens(used),
             render_tokens(window),
             render_bar(pct)
         )),
@@ -174,9 +189,8 @@ pub fn render_usage(budget: &ContextBudget) -> Option<String> {
 }
 
 /// [`render_usage`] 的窄版,给回复卡角标那一行用:`430k/1.0M █████░░░░░ 43%`。角标一行挤着
-/// 模型、档位与额度,有进度条时它自己就说明了这是上下文,省掉 `ctx` 与分隔空格,也不标 `≈` ——
-/// 角标是一眼扫的读数,宽度比「这个数是估出来的」更要紧;没有进度条时一个孤零零的 `238k` 读不出
-/// 是什么,留着 `ctx`。缺哪一维就只留能证实的那一半,不写「不可用」。
+/// 模型、档位与额度,有进度条时它自己就说明了这是上下文,省掉 `ctx` 与分隔空格;没有进度条时一个
+/// 孤零零的 `238k` 读不出是什么,留着 `ctx`。缺哪一维就只留能证实的那一半,不写「不可用」。
 pub fn render_usage_compact(budget: &ContextBudget) -> Option<String> {
     match (budget.used_tokens, budget.window_tokens, budget.used_pct()) {
         (Some(used), Some(window), Some(pct)) => Some(format!(
@@ -188,15 +202,6 @@ pub fn render_usage_compact(budget: &ContextBudget) -> Option<String> {
         (Some(used), _, None) => Some(format!("ctx {}", render_tokens(used))),
         (None, _, Some(pct)) => Some(render_bar(pct)),
         _ => None,
-    }
-}
-
-/// 已用 token 数;由上游百分比反推出来的值带 `≈`。
-fn render_used(budget: &ContextBudget, used: u64) -> String {
-    if budget.reported_pct.is_some() {
-        format!("≈{}", render_tokens(used))
-    } else {
-        render_tokens(used)
     }
 }
 
@@ -370,15 +375,32 @@ mod tests {
         assert_eq!(b.warn_action(None), WarnAction::None);
     }
 
+    /// 分母未知的百分比只能照原样显示:不编绝对值,也不触发提醒。
     #[test]
-    fn from_reported_pct_back_computes_tokens_for_display() {
-        let b = ContextBudget::from_reported_pct(42, Some(1_000_000));
-        assert_eq!(b.used_pct(), Some(42));
-        assert_eq!(b.used_tokens, Some(420_000));
-        // 没有窗口时只留百分比,不瞎编绝对值。
-        let b2 = ContextBudget::from_reported_pct(42, None);
-        assert_eq!(b2.used_pct(), Some(42));
-        assert_eq!(b2.used_tokens, None);
+    fn from_reported_pct_never_invents_tokens_or_warns() {
+        let b = ContextBudget::from_reported_pct(85);
+        assert_eq!(b.used_pct(), Some(85));
+        assert_eq!(b.used_tokens, None);
+        assert_eq!(b.window_tokens, None);
+        assert_eq!(b.warn_action(None), WarnAction::None);
+        assert_eq!(render_usage_compact(&b), Some(render_bar(85)));
+        assert_eq!(ContextBudget::from_reported_pct(120).used_pct(), Some(100));
+    }
+
+    #[test]
+    fn from_stored_drops_tokens_back_computed_from_a_percentage() {
+        assert_eq!(
+            ContextBudget::from_stored(Some(750_000), Some(1_000_000), Some(75)),
+            ContextBudget::from_reported_pct(75)
+        );
+        assert_eq!(
+            ContextBudget::from_stored(Some(300_000), Some(1_000_000), None),
+            ContextBudget::from_tokens(300_000, Some(1_000_000))
+        );
+        assert_eq!(
+            ContextBudget::from_stored(None, None, None),
+            ContextBudget::default()
+        );
     }
 
     #[test]

@@ -127,14 +127,7 @@ impl CardOrigin {
     pub(super) fn from_value(value: &serde_json::Value) -> Self {
         if value.get("origin").and_then(|v| v.as_str()) == Some("idle") {
             let idle_secs = value.get("idle_secs").and_then(|v| v.as_u64()).unwrap_or(0);
-            let context = summon_core::context_budget::ContextBudget {
-                used_tokens: value.get("ctx_used_tokens").and_then(|v| v.as_u64()),
-                window_tokens: value.get("ctx_window_tokens").and_then(|v| v.as_u64()),
-                reported_pct: value
-                    .get("ctx_reported_pct")
-                    .and_then(|v| v.as_u64())
-                    .map(|pct| pct.min(100) as u8),
-            };
+            let context = summon_core::feishu::context_from_fields(value);
             CardOrigin::Idle(IdleCardState {
                 idle_secs,
                 context: (context.used_tokens.is_some()
@@ -2872,21 +2865,6 @@ fn codex_service_tier_for_turn_with(
     effective
 }
 
-/// Claude statusLine 的百分比是上游权威口径；窗口存在时只反算一个近似 token 数用于展示。
-fn context_budget_from_claude_snapshot(
-    snapshot: &crate::setup::claude_quota::ClaudeQuotaSnapshot,
-) -> summon_core::context_budget::ContextBudget {
-    snapshot
-        .context_used_percentage
-        .map(|pct| {
-            summon_core::context_budget::ContextBudget::from_reported_pct(
-                pct.round().clamp(0.0, 100.0) as u8,
-                snapshot.context_window_size,
-            )
-        })
-        .unwrap_or_default()
-}
-
 pub(super) fn read_claude_session_snapshot(
     session_id: &str,
 ) -> Option<crate::setup::claude_quota::ClaudeQuotaSnapshot> {
@@ -2902,7 +2880,7 @@ fn claude_session_context_budget_at(
     crate::session::resume_store::read_id(agent, session, agent.cli_kind())
         .and_then(|id| crate::setup::claude_quota::read_snapshot(snapshot_root, &id).ok())
         .as_ref()
-        .map(context_budget_from_claude_snapshot)
+        .map(crate::setup::claude_quota::ClaudeQuotaSnapshot::context_budget)
         .unwrap_or_default()
 }
 
@@ -3015,6 +2993,9 @@ pub(super) fn is_cursor_cli_session(agent: &Agent) -> bool {
         && agent.capture_mode() == summon_core::registry::CaptureMode::CliSession
 }
 
+/// statusLine 给的是「已用」,角标口径是「**剩余**」—— 翻面在采集侧做,不留到渲染侧:角标字段名
+/// (`quota_left_pct`)本身就是契约,每个采集点各自把自己的口径对齐到它,渲染只认一种说法。
+/// codex 那边 app-server 直接推剩余值,不需要经过这里。
 pub(super) fn quota_left_from_used(used_pct: f64) -> u8 {
     (100.0 - used_pct).round().clamp(0.0, 100.0) as u8
 }
@@ -6498,7 +6479,8 @@ mod tests {
                 seven_day: None,
                 model_display_name: None,
                 effort_level: None,
-                context_used_percentage: Some(42.4),
+                context_used_tokens: Some(424_000),
+                context_used_percentage: Some(100.0),
                 context_window_size: Some(1_000_000),
                 observed_at: None,
             },
@@ -6507,7 +6489,7 @@ mod tests {
 
         let context = claude_session_context_budget_at(&agent, session, &snapshot_root);
         assert_eq!(context.used_pct(), Some(42));
-        assert_eq!(context.used_tokens, Some(420_000));
+        assert_eq!(context.used_tokens, Some(424_000));
         assert_eq!(context.window_tokens, Some(1_000_000));
         assert_eq!(
             claude_session_context_budget_at(&agent, "unknown-session", &snapshot_root),
@@ -6547,6 +6529,7 @@ mod tests {
                 }),
                 model_display_name: None,
                 effort_level: None,
+                context_used_tokens: None,
                 context_used_percentage: None,
                 context_window_size: None,
                 observed_at: Some(now),
@@ -6590,6 +6573,7 @@ mod tests {
                     }),
                     model_display_name: None,
                     effort_level: None,
+                    context_used_tokens: None,
                     context_used_percentage: None,
                     context_window_size: None,
                     observed_at: Some(observed_at),
@@ -6631,6 +6615,7 @@ mod tests {
                 }),
                 model_display_name: None,
                 effort_level: None,
+                context_used_tokens: None,
                 context_used_percentage: None,
                 context_window_size: None,
                 observed_at: None,
