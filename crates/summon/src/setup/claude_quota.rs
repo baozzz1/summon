@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use summon_core::context_budget::ContextBudget;
 
 const STATE_VERSION: u32 = 1;
 
@@ -270,7 +271,16 @@ pub struct ClaudeQuotaSnapshot {
     /// 思考档位(`effort.level`,如 `xhigh`)。
     #[serde(default)]
     pub effort_level: Option<String>,
-    /// 上下文窗口已用百分比 0..=100(`context_window.used_percentage`)。冷启时 claude 给 null。
+    /// 当前上下文占用的 token 数(`context_window.current_usage` 的输入与两块缓存之和)。冷启时
+    /// claude 给 null,`/compact` 之后到下一次请求之前给 null 或全 0。
+    ///
+    /// 不取 `total_input_tokens`:它在 2.1.132 之前是整个会话的累计。
+    #[serde(default)]
+    pub context_used_tokens: Option<u64>,
+    /// 上下文已用百分比 0..=100(`context_window.used_percentage`)。冷启时 claude 给 null。
+    ///
+    /// 分母随版本与设置变(见 `summon_core::context_budget::ContextBudget::reported_pct`),只在缺
+    /// `context_used_tokens` 时照原样显示。
     #[serde(default)]
     pub context_used_percentage: Option<f64>,
     /// 上下文窗口**总大小**(token,`context_window.context_window_size`)。
@@ -282,6 +292,19 @@ pub struct ClaudeQuotaSnapshot {
     /// 快照落盘时刻(Unix 秒)。角标的账号级额度缓存靠它在同一 reset 窗口内分辨快照新旧。
     #[serde(default)]
     pub observed_at: Option<i64>,
+}
+
+impl ClaudeQuotaSnapshot {
+    /// 这份快照的上下文预算:真实 token 数配完整窗口;没有 token 数时只留上游百分比。
+    pub fn context_budget(&self) -> ContextBudget {
+        match (self.context_used_tokens, self.context_used_percentage) {
+            (Some(used), _) => ContextBudget::from_tokens(used, self.context_window_size),
+            (None, Some(pct)) => {
+                ContextBudget::from_reported_pct(pct.round().clamp(0.0, 100.0) as u8)
+            }
+            (None, None) => ContextBudget::default(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -312,6 +335,9 @@ struct RawContextWindow {
     used_percentage: Option<f64>,
     /// 该模型的上下文窗口总 token 数。与 `used_percentage` 不同,它冷启时就有。
     context_window_size: Option<u64>,
+    /// 最近一次请求的 usage。原样收下再取数:它随模型网关而来,值不规范时只放弃 token 数,不能让
+    /// 整份快照(额度、模型、档位)解析失败。
+    current_usage: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -484,6 +510,14 @@ pub fn parse_status_line_snapshot(input: &[u8]) -> Result<ClaudeQuotaSnapshot> {
             .and_then(|e| e.level)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
+        context_used_tokens: raw
+            .context_window
+            .as_ref()
+            .and_then(|c| c.current_usage.as_ref())
+            .and_then(|usage| match usage_tokens(usage) {
+                UsageTokens::Known(total) => Some(total),
+                UsageTokens::Absent | UsageTokens::Malformed => None,
+            }),
         // 只收 0..=100 的有限值:角标要拿它渲百分比,越界或 NaN 宁可缺项也不渲一个荒唐数字。
         context_used_percentage: raw
             .context_window
@@ -636,8 +670,11 @@ fn read_tail_usage(transcript_path: &Path, window: u64) -> Option<u64> {
         };
         match value.get("type").and_then(Value::as_str) {
             Some("assistant") if !crossed_compact_summary => {
-                if let Some(total) = assistant_context_tokens(&value) {
-                    return Some(total);
+                match value.pointer("/message/usage").map(usage_tokens) {
+                    Some(UsageTokens::Known(total)) if total > 0 => return Some(total),
+                    // 最近一条读不出合计就到此为止:更早的记录是上一次请求的占用。
+                    Some(UsageTokens::Malformed) => return None,
+                    _ => {}
                 }
             }
             Some("user")
@@ -662,40 +699,63 @@ fn read_tail_usage(transcript_path: &Path, window: u64) -> Option<u64> {
     None
 }
 
-fn assistant_context_tokens(value: &Value) -> Option<u64> {
-    let usage = value.pointer("/message/usage")?;
-    let pick = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let total = pick("input_tokens")
-        + pick("cache_read_input_tokens")
-        + pick("cache_creation_input_tokens");
-    (total > 0).then_some(total)
+/// 一次请求送进模型的 token 数(input 与两块缓存之和)。
+#[derive(Debug, PartialEq, Eq)]
+enum UsageTokens {
+    Known(u64),
+    /// 三项都没给(缺字段或 null)。
+    Absent,
+    /// 有一项给了却不是非负整数:剩下几项的和不是完整占用,整个合计都不可用。
+    Malformed,
 }
 
-/// 内部路由模型的上下文百分比兜底。
+fn usage_tokens(usage: &Value) -> UsageTokens {
+    if !usage.is_object() && !usage.is_null() {
+        return UsageTokens::Malformed;
+    }
+    let mut total: Option<u64> = None;
+    for key in [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ] {
+        match usage.get(key) {
+            None | Some(Value::Null) => {}
+            Some(value) => match value.as_u64() {
+                Some(tokens) => total = Some(total.unwrap_or(0).saturating_add(tokens)),
+                None => return UsageTokens::Malformed,
+            },
+        }
+    }
+    total.map_or(UsageTokens::Absent, UsageTokens::Known)
+}
+
+/// 内部路由模型的上下文占用兜底。
 ///
 /// Claude Code 的 statusLine `context_window.used_percentage` 在会话自动压缩后续跑会钉死在 0
 /// (2026-09-17 在 CC 2.1.274 上仍可复现,官方模型同版本正常)。**只在上游报 0 或缺值时**启用:
-/// 上游给了健康非零值就以它为准 —— 它的口径与 CC 自己的压缩策略一致,转录反算只反映最近一次
-/// 请求的输入侧,不该在正常值时去覆盖。经网关接入的模型的转录每条 assistant 消息都带真实 API usage,
-/// 0 时倒读转录反算;转录取不到(首轮还没出过 assistant 消息)就保留上游值。
+/// 经网关接入的模型的转录每条 assistant 消息都带真实 API usage,倒读转录取 token 数;转录取不到
+/// (首轮还没出过 assistant 消息)就保留上游值。
+///
+/// 转录可能落后一次请求(最新一行还没写完时会被跳过),所以上游给了可用的当轮值就不读它:有非零
+/// token 数时以它为准,不看百分比;没有 token 数但百分比非零时只留百分比。
 fn enrich_context_usage(snapshot: &mut ClaudeQuotaSnapshot, internal: bool) {
     if !internal {
         return;
     }
-    if snapshot.context_used_percentage.is_some_and(|p| p > 0.0) {
+    let has_current_reading = match snapshot.context_used_tokens {
+        Some(tokens) => tokens > 0,
+        None => snapshot.context_used_percentage.is_some_and(|p| p > 0.0),
+    };
+    if has_current_reading {
         return;
     }
-    let Some(window) = snapshot.context_window_size else {
-        return;
-    };
     let Some(transcript) = snapshot.transcript_path.as_ref() else {
         return;
     };
-    let Some(used) = last_transcript_context_usage(Path::new(transcript)) else {
-        return;
-    };
-    let pct = (used as f64 * 100.0 / window as f64).clamp(0.0, 100.0);
-    snapshot.context_used_percentage = Some(pct);
+    if let Some(used) = last_transcript_context_usage(Path::new(transcript)) {
+        snapshot.context_used_tokens = Some(used);
+    }
 }
 
 /// wrapper 的组合入口：快照落盘失败不能让用户原状态栏消失，因此观察写是显式 best-effort；原命令
@@ -852,6 +912,7 @@ fn restore_status_line(settings: &mut Value, previous: Option<Value>) -> Result<
 mod tests {
     use super::*;
     use serde_json::json;
+    use summon_core::context_budget::WarnAction;
 
     fn spec() -> InstallSpec {
         InstallSpec {
@@ -1010,7 +1071,13 @@ mod tests {
             "context_window": {
                 "context_window_size": 1_000_000,
                 "used_percentage": 5,
-                "remaining_percentage": 95
+                "remaining_percentage": 95,
+                "current_usage": {
+                    "input_tokens": 2,
+                    "output_tokens": 900,
+                    "cache_creation_input_tokens": 4_998,
+                    "cache_read_input_tokens": 45_000
+                }
             },
             "rate_limits": {
                 "five_hour": {"used_percentage": 1.0, "resets_at": 1786097400},
@@ -1020,8 +1087,136 @@ mod tests {
         let snap = parse_status_line_snapshot(&serde_json::to_vec(&input).unwrap()).unwrap();
         assert_eq!(snap.model_display_name.as_deref(), Some("Opus 5"));
         assert_eq!(snap.effort_level.as_deref(), Some("xhigh"));
+        assert_eq!(snap.context_used_tokens, Some(50_000), "输出 token 不计入");
         assert_eq!(snap.context_used_percentage, Some(5.0));
         assert_eq!(snap.seven_day.as_ref().unwrap().used_percentage, 14.0);
+    }
+
+    /// 2.1.336 起 `used_percentage` 以自动压缩窗口(这里 400k)为分母,`context_window_size` 仍是
+    /// 完整窗口。占用必须取真实 token 数:两者相乘会得出 750k,并提前触发 60% 提醒。
+    #[test]
+    fn context_budget_ignores_the_auto_compact_denominator() {
+        let input = json!({
+            "session_id": "sid-compact-window",
+            "context_window": {
+                "total_input_tokens": 300_000,
+                "context_window_size": 1_000_000,
+                "used_percentage": 75,
+                "current_usage": {
+                    "input_tokens": 1_000,
+                    "output_tokens": 2_000,
+                    "cache_creation_input_tokens": 9_000,
+                    "cache_read_input_tokens": 290_000
+                }
+            }
+        });
+        let snap = parse_status_line_snapshot(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let budget = snap.context_budget();
+        assert_eq!(budget, ContextBudget::from_tokens(300_000, Some(1_000_000)));
+        assert_eq!(budget.used_pct(), Some(30));
+        assert_eq!(budget.warn_action(None), WarnAction::None);
+    }
+
+    /// 2.1.132 之前 `total_input_tokens` 是会话累计,会超过窗口;占用只认 `current_usage`。
+    #[test]
+    fn context_budget_does_not_read_cumulative_totals() {
+        let input = json!({
+            "session_id": "sid-cumulative",
+            "context_window": {
+                "total_input_tokens": 3_000_000,
+                "context_window_size": 200_000,
+                "used_percentage": 25,
+                "current_usage": {"input_tokens": 50_000}
+            }
+        });
+        let snap = parse_status_line_snapshot(&serde_json::to_vec(&input).unwrap()).unwrap();
+        assert_eq!(
+            snap.context_budget(),
+            ContextBudget::from_tokens(50_000, Some(200_000))
+        );
+    }
+
+    /// 网关给的 usage 有一项不规范时,放弃整个合计、只留上游百分比(不提醒);额度与模型照常落快照。
+    /// 剩下几项的和不能当成完整占用:680k 的缓存读数读不出时,只剩 1200 会显示成 0%。
+    #[test]
+    fn malformed_current_usage_does_not_discard_the_snapshot() {
+        for (usage, tokens) in [
+            (
+                json!({"input_tokens": 1_200, "cache_read_input_tokens": "680000"}),
+                None,
+            ),
+            (
+                json!({"input_tokens": -5, "cache_read_input_tokens": 680_000}),
+                None,
+            ),
+            (
+                json!({"input_tokens": 1_200.5, "cache_read_input_tokens": 680_000}),
+                None,
+            ),
+            (json!({"input_tokens": "12"}), None),
+            (json!("n/a"), None),
+            (json!({}), None),
+            // 缺字段与 null 是「没有这一项」,不算异常。
+            (
+                json!({"input_tokens": 680_000, "cache_read_input_tokens": null}),
+                Some(680_000),
+            ),
+        ] {
+            let input = json!({
+                "session_id": "sid-malformed",
+                "model": {"display_name": "gateway-model"},
+                "context_window": {
+                    "context_window_size": 1_000_000,
+                    "used_percentage": 68,
+                    "current_usage": usage.clone()
+                },
+                "rate_limits": {"seven_day": {"used_percentage": 14.0, "resets_at": 1786604400}}
+            });
+            let snap = parse_status_line_snapshot(&serde_json::to_vec(&input).unwrap()).unwrap();
+            assert_eq!(snap.context_used_tokens, tokens, "{usage}");
+            let budget = snap.context_budget();
+            assert_eq!(budget.used_pct(), Some(68), "{usage}");
+            if tokens.is_none() {
+                assert_eq!(budget, ContextBudget::from_reported_pct(68), "{usage}");
+                assert_eq!(budget.warn_action(None), WarnAction::None, "{usage}");
+            }
+            assert_eq!(snap.model_display_name.as_deref(), Some("gateway-model"));
+            assert_eq!(snap.seven_day.unwrap().used_percentage, 14.0);
+        }
+    }
+
+    /// 没有 token 数时(升级前落盘的快照就是这样)只显示百分比,不反算 token 数,也不提醒。
+    #[test]
+    fn context_budget_without_tokens_keeps_only_the_percentage() {
+        let budget = snapshot_with(None, None, Some(74.6), Some(1_000_000)).context_budget();
+        assert_eq!(budget, ContextBudget::from_reported_pct(75));
+        assert_eq!(budget.warn_action(None), WarnAction::None);
+        assert_eq!(
+            snapshot_with(None, None, None, Some(1_000_000)).context_budget(),
+            ContextBudget::default()
+        );
+    }
+
+    /// `/compact` 之后 `current_usage` 全 0:占用是 0,已提醒过的档位随之清掉。
+    #[test]
+    fn zeroed_usage_after_compact_resets_the_warned_step() {
+        let input = json!({
+            "session_id": "sid-compacted",
+            "context_window": {
+                "context_window_size": 1_000_000,
+                "used_percentage": 0,
+                "current_usage": {
+                    "input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0
+                }
+            }
+        });
+        let snap = parse_status_line_snapshot(&serde_json::to_vec(&input).unwrap()).unwrap();
+        assert_eq!(
+            snap.context_budget().warn_action(Some(80)),
+            WarnAction::ResetWarned
+        );
     }
 
     /// 冷启那一拍 claude 给 `used_percentage: null`(实测),不能因此解析失败或渲成 0%。
@@ -1030,10 +1225,16 @@ mod tests {
         let input = json!({
             "session_id": "sid-cold",
             "model": {"display_name": "Opus 5"},
-            "context_window": {"context_window_size": 1_000_000, "used_percentage": null}
+            "context_window": {
+                "total_input_tokens": 0,
+                "context_window_size": 1_000_000,
+                "used_percentage": null,
+                "current_usage": null
+            }
         });
         let snap = parse_status_line_snapshot(&serde_json::to_vec(&input).unwrap()).unwrap();
         assert_eq!(snap.context_used_percentage, None);
+        assert_eq!(snap.context_budget(), ContextBudget::default());
         assert_eq!(snap.model_display_name.as_deref(), Some("Opus 5"));
     }
 
@@ -1160,6 +1361,7 @@ mod tests {
                     seven_day: None,
                     model_display_name: None,
                     effort_level: None,
+                    context_used_tokens: None,
                     context_used_percentage: None,
                     context_window_size: None,
                     observed_at: None,
@@ -1652,6 +1854,7 @@ mod tests {
 
     fn snapshot_with(
         transcript: Option<&str>,
+        tokens: Option<u64>,
         pct: Option<f64>,
         window: Option<u64>,
     ) -> ClaudeQuotaSnapshot {
@@ -1663,6 +1866,7 @@ mod tests {
             seven_day: None,
             model_display_name: Some("ark/seed-evolving".into()),
             effort_level: None,
+            context_used_tokens: tokens,
             context_used_percentage: pct,
             context_window_size: window,
             observed_at: None,
@@ -1676,43 +1880,61 @@ mod tests {
         let (line, total) = transcript_line3(50_000, 90_000, 10_000);
         std::fs::write(&transcript, format!("{line}\n")).unwrap();
         let tp = transcript.to_string_lossy();
-        let expected = total as f64 * 100.0 / 1_000_000.0;
+        let window = Some(1_000_000);
 
-        // 内部 + 上游钉 0:反算。
-        let mut snap = snapshot_with(Some(&tp), Some(0.0), Some(1_000_000));
+        // 内部 + 上游钉 0:取转录里的 token 数。
+        let mut snap = snapshot_with(Some(&tp), Some(0), Some(0.0), window);
         enrich_context_usage(&mut snap, true);
-        assert_eq!(snap.context_used_percentage, Some(expected));
+        assert_eq!(
+            snap.context_budget(),
+            ContextBudget::from_tokens(total, window)
+        );
 
-        // 内部 + 上游缺值:同样反算。
-        let mut snap = snapshot_with(Some(&tp), None, Some(1_000_000));
+        // 内部 + 上游缺值:同样取转录。
+        let mut snap = snapshot_with(Some(&tp), None, None, window);
         enrich_context_usage(&mut snap, true);
-        assert_eq!(snap.context_used_percentage, Some(expected));
+        assert_eq!(snap.context_used_tokens, Some(total));
 
         // 内部 + 上游健康非零:保留上游值,不用转录盖。
-        let mut snap = snapshot_with(Some(&tp), Some(42.0), Some(1_000_000));
+        let mut snap = snapshot_with(Some(&tp), Some(420_000), Some(42.0), window);
         enrich_context_usage(&mut snap, true);
-        assert_eq!(snap.context_used_percentage, Some(42.0));
+        assert_eq!(snap.context_used_tokens, Some(420_000));
+
+        // 内部 + 上游有非零 token 数、百分比缺失或为 0:token 数是当轮的,不用转录盖。
+        for pct in [None, Some(0.0)] {
+            let mut snap = snapshot_with(Some(&tp), Some(420_000), pct, window);
+            enrich_context_usage(&mut snap, true);
+            assert_eq!(snap.context_used_tokens, Some(420_000));
+        }
+
+        // 内部 + 没有 token 数、百分比非零:只留当轮的百分比。
+        let mut snap = snapshot_with(Some(&tp), None, Some(42.0), window);
+        enrich_context_usage(&mut snap, true);
+        assert_eq!(snap.context_budget(), ContextBudget::from_reported_pct(42));
 
         // 官方端点 + 上游 0:逐字节保留。
-        let mut snap = snapshot_with(Some(&tp), Some(0.0), Some(1_000_000));
+        let mut snap = snapshot_with(Some(&tp), Some(0), Some(0.0), window);
         enrich_context_usage(&mut snap, false);
-        assert_eq!(snap.context_used_percentage, Some(0.0));
+        assert_eq!(snap.context_used_tokens, Some(0));
 
-        // 内部但转录读不到 / 窗口未知:保留上游值,不发明数字。
-        let mut snap = snapshot_with(Some("/no/such/file"), Some(0.0), Some(1_000_000));
+        // 内部但转录读不到:保留上游值,不发明数字。
+        let mut snap = snapshot_with(Some("/no/such/file"), Some(0), Some(0.0), window);
         enrich_context_usage(&mut snap, true);
-        assert_eq!(snap.context_used_percentage, Some(0.0));
-        let mut snap = snapshot_with(Some(&tp), Some(0.0), None);
+        assert_eq!(snap.context_used_tokens, Some(0));
+
+        // 窗口未知:token 数是真的,照留;算不出百分比。
+        let mut snap = snapshot_with(Some(&tp), Some(0), Some(0.0), None);
         enrich_context_usage(&mut snap, true);
-        assert_eq!(snap.context_used_percentage, Some(0.0));
+        assert_eq!(snap.context_used_tokens, Some(total));
+        assert_eq!(snap.context_budget().used_pct(), None);
 
         // 越界钳到 100,不能渲出荒唐百分比。
         let big = tmp.path().join("big.jsonl");
         let (big_line, _) = transcript_line3(500_000, 2_000_000, 0);
         std::fs::write(&big, format!("{big_line}\n")).unwrap();
-        let mut snap = snapshot_with(Some(&big.to_string_lossy()), Some(0.0), Some(1_000_000));
+        let mut snap = snapshot_with(Some(&big.to_string_lossy()), Some(0), Some(0.0), window);
         enrich_context_usage(&mut snap, true);
-        assert_eq!(snap.context_used_percentage, Some(100.0));
+        assert_eq!(snap.context_budget().used_pct(), Some(100));
     }
 
     #[test]
@@ -1733,6 +1955,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(last_transcript_context_usage(&path), None);
+    }
+
+    /// 最近一条的 usage 读不出合计时返回 None,不能越过它取更早一次请求的占用;没给 usage 的记录
+    /// (本地合成的消息)照旧跳过。
+    #[test]
+    fn transcript_usage_stops_at_a_malformed_latest_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.jsonl");
+        let (older, older_total) = transcript_line3(10_000, 790_000, 10_000);
+        for (usage, expected) in [
+            (
+                json!({"input_tokens": 1_200, "cache_read_input_tokens": "300000"}),
+                None,
+            ),
+            (json!("n/a"), None),
+            (json!(null), Some(older_total)),
+            (json!({"input_tokens": 0}), Some(older_total)),
+        ] {
+            let latest = json!({"type": "assistant", "message": {"usage": usage.clone()}});
+            std::fs::write(&path, format!("{older}\n{latest}\n")).unwrap();
+            assert_eq!(last_transcript_context_usage(&path), expected, "{usage}");
+        }
     }
 
     #[test]
@@ -1808,6 +2052,54 @@ mod tests {
         assert_eq!(read_tail_usage(&path, 2 * 1024 * 1024), Some(50_000));
     }
 
+    /// 转录最新一行还没写完时,倒读只看得到上一次请求的 810k。statusLine 已给出当轮 300k,落盘的
+    /// 必须是 300k:换成 810k 会误发 80% 提醒。
+    #[test]
+    fn bridge_keeps_current_tokens_while_the_latest_transcript_line_is_unfinished() {
+        let tmp = tempfile::tempdir().unwrap();
+        let transcript = tmp.path().join("t.jsonl");
+        let (previous, previous_total) = transcript_line3(10_000, 790_000, 10_000);
+        let (latest, _) = transcript_line3(300_000, 0, 0);
+        std::fs::write(&transcript, format!("{previous}\n{latest}")).unwrap();
+        assert_eq!(
+            last_transcript_context_usage(&transcript),
+            Some(previous_total),
+            "前提:没写完的末行会被跳过"
+        );
+        let snapshot_dir = tmp.path().join("snapshots");
+        for pct in [json!(null), json!(0)] {
+            let payload = json!({
+                "session_id": "sess-unfinished",
+                "transcript_path": transcript.to_string_lossy(),
+                "context_window": {
+                    "used_percentage": pct.clone(),
+                    "context_window_size": 1_000_000,
+                    "current_usage": {"input_tokens": 300_000}
+                },
+            })
+            .to_string();
+            bridge_status_line(
+                &tmp.path().join("state.json"),
+                &snapshot_dir,
+                payload.as_bytes(),
+                true,
+                false,
+                true,
+            )
+            .unwrap();
+            let budget = read_snapshot(&snapshot_dir, "sess-unfinished")
+                .unwrap()
+                .context_budget();
+            assert_eq!(
+                budget,
+                ContextBudget::from_tokens(300_000, Some(1_000_000)),
+                "{pct}"
+            );
+            assert_eq!(budget.used_pct(), Some(30));
+            assert_eq!(budget.warn_action(None), WarnAction::None);
+        }
+    }
+
     #[test]
     fn bridge_overrides_stale_zero_end_to_end_only_for_internal_routing() {
         // 接线测试:env 判定在 CLI 层,这里直接验证 bridge 的 internal 开关贯通到落盘快照。
@@ -1821,16 +2113,20 @@ mod tests {
         let payload = json!({
             "session_id": "sess-e2e",
             "transcript_path": transcript.to_string_lossy(),
-            "context_window": {"used_percentage": 0.0, "context_window_size": 1_000_000},
+            "context_window": {
+                "used_percentage": 0.0,
+                "context_window_size": 1_000_000,
+                "current_usage": {"input_tokens": 0}
+            },
         })
         .to_string();
 
-        // 内部路由:落盘快照应被反算为 15%。
+        // 内部路由:落盘快照应带转录里的 token 数。
         bridge_status_line(&state, &snapshot_dir, payload.as_bytes(), true, false, true).unwrap();
         let written = read_value(&snapshot_dir.join("sess-e2e.json"));
-        assert_eq!(written["context_used_percentage"], json!(15.0));
+        assert_eq!(written["context_used_tokens"], json!(150_000));
 
-        // 官方路由:同一 payload,落盘快照保持 0.0。
+        // 官方路由:同一 payload,落盘快照保持 0。
         bridge_status_line(
             &state,
             &snapshot_dir,
@@ -1841,6 +2137,6 @@ mod tests {
         )
         .unwrap();
         let written = read_value(&snapshot_dir.join("sess-e2e.json"));
-        assert_eq!(written["context_used_percentage"], json!(0.0));
+        assert_eq!(written["context_used_tokens"], json!(0));
     }
 }

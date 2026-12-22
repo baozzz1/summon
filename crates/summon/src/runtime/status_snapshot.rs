@@ -78,11 +78,11 @@ fn load(agent_state_dir: &Path, tag: &str) -> Result<Option<StatusSnapshot>> {
 }
 
 fn context_of(snapshot: &StatusSnapshot) -> ContextBudget {
-    ContextBudget {
-        used_tokens: snapshot.used_tokens,
-        window_tokens: snapshot.window_tokens,
-        reported_pct: snapshot.reported_pct.map(|pct| pct.min(100)),
-    }
+    ContextBudget::from_stored(
+        snapshot.used_tokens,
+        snapshot.window_tokens,
+        snapshot.reported_pct.map(u64::from),
+    )
 }
 
 /// 只返回 exact session 的快照。重置、换 provider 或新建 session 后旧文件自然失效。
@@ -122,12 +122,42 @@ mod tests {
     #[test]
     fn empty_observation_does_not_destroy_the_last_known_status() {
         let dir = tempfile::tempdir().unwrap();
-        let known = ContextBudget::from_reported_pct(42, Some(200_000));
-        record_context(dir.path(), "p-chat", "sid", known).unwrap();
-        assert!(!record_context(dir.path(), "p-chat", "sid", ContextBudget::default()).unwrap());
+        for known in [
+            ContextBudget::from_tokens(84_000, Some(200_000)),
+            ContextBudget::from_reported_pct(42),
+        ] {
+            record_context(dir.path(), "p-chat", "sid", known).unwrap();
+            assert!(
+                !record_context(dir.path(), "p-chat", "sid", ContextBudget::default()).unwrap()
+            );
+            assert_eq!(
+                read_context(dir.path(), "p-chat", "sid").unwrap(),
+                Some(known)
+            );
+        }
+    }
+
+    #[test]
+    fn back_computed_tokens_in_an_old_snapshot_are_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = snapshot_path(dir.path(), "g-chat").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "version": VERSION,
+                "session_id": "sid",
+                "observed_at_secs": 1,
+                "used_tokens": 750_000,
+                "window_tokens": 1_000_000,
+                "reported_pct": 75
+            })
+            .to_string(),
+        )
+        .unwrap();
         assert_eq!(
-            read_context(dir.path(), "p-chat", "sid").unwrap(),
-            Some(known)
+            read_context(dir.path(), "g-chat", "sid").unwrap(),
+            Some(ContextBudget::from_reported_pct(75))
         );
     }
 
@@ -138,7 +168,7 @@ mod tests {
             dir.path(),
             "../outside",
             "sid",
-            ContextBudget::from_reported_pct(1, None)
+            ContextBudget::from_reported_pct(1)
         )
         .is_err());
     }

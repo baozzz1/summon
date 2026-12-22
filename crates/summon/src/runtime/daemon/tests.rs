@@ -1661,7 +1661,7 @@ fn quota_badge() -> summon_core::feishu::TurnBadge {
         model: Some("Opus 5".into()),
         effort: Some("xhigh".into()),
         // 1M 窗口下的 12%:渲染成进度条(见 core 的 `render_bar`)。
-        ctx: summon_core::context_budget::ContextBudget::from_reported_pct(12, Some(1_000_000)),
+        ctx: summon_core::context_budget::ContextBudget::from_tokens(120_000, Some(1_000_000)),
         quota_left_pct: Some(79),
         quota_resets_at: None,
         quota_window: None,
@@ -6505,9 +6505,10 @@ fn mark_session_card_closed_reports_idle_card_carried_final_state() {
         true,
         CardOrigin::Idle(IdleCardState {
             idle_secs: 86400,
-            context: Some(
-                summon_core::context_budget::ContextBudget::from_reported_pct(42, Some(200_000)),
-            ),
+            context: Some(summon_core::context_budget::ContextBudget::from_tokens(
+                84_000,
+                Some(200_000),
+            )),
         }),
     );
     assert!(carried, "原卡 PATCH 成功 = 终态已写在用户眼前");

@@ -8753,7 +8753,7 @@ fn apply_rpc_context_budget(
     badge.ctx = super::cards::rpc_context_budget(agent_name, tag, driver);
 }
 
-/// 用 claude statusLine 快照补齐角标上转录给不了的几项:思考档位、上下文已用百分比、周额度,
+/// 用 claude statusLine 快照补齐角标上转录给不了的几项:思考档位、上下文占用、周额度,
 /// 并把 5 小时额度记进账号缓存(收尾统一从缓存读)。
 ///
 /// **为什么走快照而不是转录**:claude 的转录不产 usage,上下文用量只能从 statusLine 拿 —— 它每次
@@ -8805,24 +8805,7 @@ fn merge_claude_statusline(
     if let Some(level) = &snap.effort_level {
         badge.effort = Some(level.clone());
     }
-    // 百分比以 statusLine 给的为准(它的口径与 claude 自己的压缩策略一致);窗口大小同来源,
-    // 用于判定要不要纳入过重提醒。两者任一缺 → 对应能力自动退化。
-    badge.ctx = match snap.context_used_percentage.map(pct_to_u8) {
-        Some(pct) => summon_core::context_budget::ContextBudget::from_reported_pct(
-            pct,
-            snap.context_window_size,
-        ),
-        None => Default::default(),
-    };
-}
-
-/// statusLine 给的是「已用」,角标口径是「**剩余**」—— 翻面在采集侧做,不留到渲染侧:角标字段名
-/// (`quota_left_pct`)本身就是契约,每个采集点各自把自己的口径对齐到它,渲染只认一种说法。
-/// codex 那边 app-server 直接推剩余值,不需要经过这里。
-/// 百分比落到 0..=100 的整数。角标位窄,小数没有意义;越界钳住而不是丢弃 —— 到这一步数据已经
-/// 过了快照侧的有限性过滤,钳一下比整项消失更有信息量。
-fn pct_to_u8(v: f64) -> u8 {
-    v.round().clamp(0.0, 100.0) as u8
+    badge.ctx = snap.context_budget();
 }
 
 /// 本轮 fencing token,给 live 卡上「⏸ 打断」按钮的 payload 用(见 `TurnProgress::turn_id`)。
@@ -17956,7 +17939,7 @@ mod tests {
         assert_eq!(quota_left_from_used(13.0), 87, "已用 13% → 还剩 87%");
         assert_eq!(quota_left_from_used(0.0), 100, "没用过 → 满额");
         assert_eq!(quota_left_from_used(100.0), 0, "用满 → 0");
-        // 越界钳住而不是丢弃:显示 0/100 比整项消失更有信息量(与 pct_to_u8 同一取舍)。
+        // 越界钳住而不是丢弃:显示 0/100 比整项消失更有信息量。
         assert_eq!(quota_left_from_used(120.0), 0);
         assert_eq!(quota_left_from_used(-5.0), 100);
     }
@@ -18352,6 +18335,7 @@ mod tests {
                 seven_day: None,
                 model_display_name: model.map(str::to_string),
                 effort_level: effort.map(str::to_string),
+                context_used_tokens: None,
                 context_used_percentage: None,
                 context_window_size: None,
                 observed_at: None,
@@ -18377,6 +18361,22 @@ mod tests {
         super::merge_claude_statusline(&mut live, &snap(Some("Opus 5"), Some("xhigh")));
         assert_eq!(live.model.as_deref(), Some("Opus 5"));
         assert_eq!(live.effort.as_deref(), Some("xhigh"), "实时档位赢配置值");
+
+        let mut used = live.clone();
+        super::merge_claude_statusline(
+            &mut used,
+            &crate::setup::claude_quota::ClaudeQuotaSnapshot {
+                context_used_tokens: Some(300_000),
+                context_used_percentage: Some(75.0),
+                context_window_size: Some(1_000_000),
+                ..snap(None, None)
+            },
+        );
+        assert_eq!(
+            used.render().as_deref(),
+            Some("claude · Opus 5 · xhigh · 300k/1.0M ███░░░░░░░ 30%"),
+            "占用取真实 token 数,不用以自动压缩窗口为分母的百分比反算"
+        );
     }
 
     /// 档位角标开关跟着**轮初种子**走,收尾不重读盘 —— 与 `completion_badge_reloads_quota_visibility_at_turn_end`
