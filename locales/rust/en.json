@@ -1,4 +1,5 @@
 {
+  "reconnect.history": "Read all messages in groups the bot belongs to for reconnect recovery. Without this permission, mentions still arrive over WebSocket.",
   "interaction.progress": "First progress card",
   "interaction.reply": "First reply",
   "interaction.read": "Final reply to read",
