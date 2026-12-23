@@ -1373,7 +1373,11 @@ func buildEventDispatcher(app appCfg, sk *sink) *dispatcher.EventDispatcher {
 	)
 }
 
-func buildEventDispatcherWithMergeForward(
+func buildEventDispatcherWithMergeForward(app appCfg, sk *sink, fetcher mergeForwardFetcher, slots chan struct{}, spool *mergeForwardSpool) *dispatcher.EventDispatcher {
+	return (*historyRecovery)(nil).dispatcher(app, sk, fetcher, slots, spool)
+}
+
+func (h *historyRecovery) dispatcher(
 	app appCfg,
 	sk *sink,
 	fetcher mergeForwardFetcher,
@@ -1470,7 +1474,9 @@ func buildEventDispatcherWithMergeForward(
 				}(larkcore.StringValue(msg.MessageId), pending)
 				return nil
 			}
-			// 普通消息快速写回即返回,不阻塞 SDK 的 ack。
+			if h != nil {
+				return h.live(ctx, out)
+			}
 			return sk.write(out)
 		}).
 		OnP2MessageReactionCreatedV1(func(ctx context.Context, e *larkim.P2MessageReactionCreatedV1) error {
@@ -1573,7 +1579,11 @@ func buildEventDispatcherWithMergeForward(
 		}).
 		// 用户撤回消息:daemon 据此把该 message_id 标记为 recalled,排队中的跳过处理。
 		OnP2MessageRecalledV1(func(ctx context.Context, e *larkim.P2MessageRecalledV1) error {
-			return sk.write(outEvent{
+			write := sk.write
+			if h != nil {
+				write = h.emit
+			}
+			return write(outEvent{
 				Type:      "message_recalled",
 				AppID:     app.AppID,
 				ChatID:    larkcore.StringValue(e.Event.ChatId),
@@ -1744,12 +1754,13 @@ func runAppLoop(ctx context.Context, app appCfg, sk *sink, opts appRunOptions) {
 
 	backoff := backoffMin
 	hasConnectedOnce := false
-	var disconnectedAt time.Time
+	var disconnectedAt, missingSince time.Time
+	history := newHistoryRecovery(app, sk, domain, opts.HTTPClient, logOut)
 
 	for ctx.Err() == nil {
 		handler := opts.EventHandler
 		if handler == nil {
-			handler = buildEventDispatcher(app, sk)
+			handler = history.dispatcher(app, sk, defaultMergeForwardService, defaultMergeForwardSlots, defaultMergeForwardSpoolStore)
 		}
 		cli := newWSClient(wsClientConfig{
 			AppID:               app.AppID,
@@ -1777,6 +1788,9 @@ func runAppLoop(ctx context.Context, app appCfg, sk *sink, opts appRunOptions) {
 						appID,
 						strconv.FormatInt(recoverMs, 10),
 					)
+					if opts.EventHandler == nil {
+						history.reconnect(ctx, missingSince, now)
+					}
 					disconnectedAt = time.Time{}
 				}
 				hasConnectedOnce = true
@@ -1805,6 +1819,7 @@ func runAppLoop(ctx context.Context, app appCfg, sk *sink, opts appRunOptions) {
 		now := time.Now()
 		if res.Connected && disconnectedAt.IsZero() {
 			disconnectedAt = now
+			missingSince = gapStart(now, res)
 		}
 
 		reason := res.Reason
