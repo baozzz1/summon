@@ -2270,6 +2270,11 @@ mod tests {
             ("sentinel", &["sentinel.enabled", "sentinel.dry_run"]),
             ("show_counts", &["menubar.show_counts"]),
             ("launch_at_login", &[]),
+            ("upgrade_auto", &["upgrade.auto"]),
+            (
+                "document_comments_enabled",
+                &["messaging.document_comments_enabled"],
+            ),
             ("cot_visible", &["messaging.cot_visible"]),
             ("hide_thinking", &["messaging.hide_thinking"]),
             ("cot_tool_details", &["messaging.cot_tool_details"]),
@@ -2299,13 +2304,14 @@ mod tests {
         let kit = Kit::new();
         std::fs::write(
             kit.home().join("config.yaml"),
-            "messaging:\n  hide_thinking: true\n  badge_effort: false\n  idle_retire_secs: 3600\n",
+            "upgrade:\n  auto: true\nmessaging:\n  document_comments_enabled: false\n  hide_thinking: true\n  badge_effort: false\n  idle_retire_secs: 3600\n",
         )
         .unwrap();
         let cfg = kit.env().read_config().unwrap().parsed;
         let menubar = crate::setup::menubar_settings::read(
             &cfg,
             &summon_core::registry::Registry { agents: Vec::new() },
+            false,
             false,
         );
         let view = kit
@@ -2333,6 +2339,11 @@ mod tests {
             json!(menubar.idle_retire_secs.value)
         );
         assert_eq!(effective("menubar.show_counts"), json!(menubar.show_counts));
+        assert_eq!(effective("upgrade.auto"), json!(menubar.upgrade_auto));
+        assert_eq!(
+            effective("messaging.document_comments_enabled"),
+            json!(menubar.document_comments_enabled.value)
+        );
     }
 
     #[test]

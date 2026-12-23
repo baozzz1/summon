@@ -79,6 +79,8 @@ import Testing
 @Test func settingsReadAndWriteGoThroughTheCLI() throws {
     let runner = RecordingRunner(output: Data("""
     {"sentinel":"dry-run","show_counts":false,"launch_at_login":true,
+     "launch_at_login_restart_required":true,"upgrade_auto":true,
+     "document_comments_enabled":{"value":false,"overridden_by":["alpha"]},
      "cot_visible":{"value":true,"overridden_by":[]},
      "hide_thinking":{"value":false,"overridden_by":["saturn"]},
      "cot_tool_details":{"value":false,"overridden_by":[]},
@@ -90,7 +92,52 @@ import Testing
     let settings = try client.settings()
     #expect(settings.sentinel == "dry-run")
     #expect(!settings.showCounts)
+    #expect(settings.launchAtLogin)
+    #expect(settings.launchAtLoginRestartRequired)
+    #expect(settings.upgradeAuto)
+    #expect(!settings.documentCommentsEnabled.value)
+    #expect(settings.documentCommentsEnabled.overriddenBy == ["alpha"])
     #expect(settings.hideThinking.overriddenBy == ["saturn"])
     try client.setSetting(key: "sentinel", value: "on")
     #expect(runner.calls == [["menubar", "settings", "--json"], ["menubar", "set", "sentinel", "on"]])
+}
+
+@Test func disableSupervisedLaunchAtLoginStopsDisablesAndRestartsDaemon() throws {
+    let runner = RecordingRunner(output: Data())
+    let client = SummonClient(executable: URL(fileURLWithPath: "/bin/echo"), runner: runner)
+
+    try client.disableSupervisedLaunchAtLogin()
+
+    #expect(runner.calls == [
+        ["daemon", "stop"],
+        ["menubar", "set", "launch_at_login", "off"],
+        ["daemon", "start"],
+    ])
+}
+
+private final class FailingOnArgRunner: CommandRunning, @unchecked Sendable {
+    let failOn: [String]
+    private(set) var calls: [[String]] = []
+    init(failOn: [String]) { self.failOn = failOn }
+    func run(executable: URL, arguments: [String]) throws -> Data {
+        calls.append(arguments)
+        if arguments == failOn {
+            throw SummonClientError.commandFailed("simulated failure")
+        }
+        return Data()
+    }
+}
+
+@Test func disableSupervisedLaunchAtLoginRecoversDaemonIfDisableFails() {
+    let runner = FailingOnArgRunner(failOn: ["menubar", "set", "launch_at_login", "off"])
+    let client = SummonClient(executable: URL(fileURLWithPath: "/bin/echo"), runner: runner)
+
+    #expect(throws: SummonClientError.self) {
+        try client.disableSupervisedLaunchAtLogin()
+    }
+    #expect(runner.calls == [
+        ["daemon", "stop"],
+        ["menubar", "set", "launch_at_login", "off"],
+        ["daemon", "start"],
+    ])
 }

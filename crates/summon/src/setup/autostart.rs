@@ -85,6 +85,19 @@ pub fn status() -> (AutostartState, bool) {
     (read_state(), unit_file_installed())
 }
 
+/// 关闭开机自启前是否必须先停掉 daemon。
+///
+/// macOS launchd 的 `bootout` 会终止托管中的 daemon,因此运行态下直接禁用会被 [`check_disable`]
+/// 拒绝;Linux systemd 的 `disable` 不带 `--now`,不影响在跑的 daemon。
+pub fn disable_requires_restart() -> bool {
+    match LoginItemBackend::current() {
+        LoginItemBackend::LaunchdUser => {
+            service_state(&daemon_target()).is_ok_and(|state| state == ServiceState::Running)
+        }
+        LoginItemBackend::SystemdUser => false,
+    }
+}
+
 /// 单元文件登记的 summon 路径:**稳定落点** `~/.summon/bin/summon`。安装渠道不止一条(安装包、
 /// `deploy.sh`),各自的路径互不相干,而单元里只能写死一个 —— 登记谁的路径,别的渠道更新了就
 /// 拉不起来。落点由 `self_install` 在每次启动 daemon 时刷新,登记它哪条渠道都算数。

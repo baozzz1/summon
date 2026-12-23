@@ -157,6 +157,19 @@ struct SummonClient: Sendable {
         _ = try run(["daemon", action.command])
     }
 
+    /// 托管运行中的 daemon 关闭开机自启:停 daemon → 关自启 → 以非托管方式重启 daemon。
+    /// 若关自启失败则尽力拉回 daemon,避免停机状态滞留。
+    func disableSupervisedLaunchAtLogin() throws {
+        try daemonControl(.stop)
+        do {
+            try setSetting(key: "launch_at_login", value: "off")
+        } catch {
+            try? daemonControl(.start)
+            throw error
+        }
+        try daemonControl(.start)
+    }
+
     private func run(_ arguments: [String]) throws -> Data {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw SummonClientError.executableNotFound

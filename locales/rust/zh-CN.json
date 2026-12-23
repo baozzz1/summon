@@ -6802,7 +6802,7 @@
   "rf5e53b8135": "结果输出成 JSON(Menu Bar 使用):{\"outcome\":\"ended|running|pending|absent\"}",
   "r781169a67e": "Menu Bar 设置区的当前值(整机这一层,及覆盖了同一项的 agent)",
   "rd3af5019b9": "JSON 输出(Menu Bar 使用)",
-  "r5a5c2aad5c": "Menu Bar 设置区改一项。键:sentinel(off|dry-run|on)、show_counts / launch_at_login / cot_visible / hide_thinking / cot_tool_details / badge_effort(on|off)、 idle_ttl_secs(正整数秒)、idle_retire_secs(秒,0 = 关)",
+  "r5a5c2aad5c": "Menu Bar 设置区改一项。键:sentinel(off|dry-run|on)、show_counts / launch_at_login / upgrade_auto / document_comments_enabled / cot_visible / hide_thinking / cot_tool_details / badge_effort(on|off)、 idle_ttl_secs(正整数秒)、idle_retire_secs(秒,0 = 关)",
   "r40eb1c5d6a": "设置项,见上面的键表",
   "r3a76d9043e": "新值:on / off、sentinel 的 off / dry-run / on,或秒数",
   "r9769727f6a": "列出所有定时器",
@@ -7176,5 +7176,7 @@
   "primer.self_identity.local_name_with_display": "- 本地配置别名：{name}（展示名：{display}）",
   "primer.self_identity.feishu_name": "- 你在飞书中的机器人名称是「{feishu_name}」，对话中出现 @{feishu_name} 即指你本人。",
   "primer.self_identity.chat_p2p": "- 当前为私聊会话，没有其他 bot，对方发来的消息默认都是对你说的。",
-  "primer.self_identity.chat_group": "- 当前为群聊会话。"
+  "primer.self_identity.chat_group": "- 当前为群聊会话。",
+  "upgrade.auto.label": "自动升级",
+  "upgrade.auto.description": "新版发布满 min_age_hours 且整机连续空闲 idle_minutes 后自动换代；主版本变化不自动跟。"
 }

@@ -93,3 +93,57 @@ enum DaemonConfirm {
         action == .restart ? L10n.text("m6b983a81") : L10n.text("mcae7d57b")
     }
 }
+
+/// daemon 行的胶囊操作:开机自启开关排在首位,后接此刻可用的起停动作。
+enum DaemonRowAction: Equatable, Sendable {
+    case toggleLaunchAtLogin
+    case daemon(DaemonAction)
+}
+
+enum DaemonRowLayout {
+    static func actions(daemonRunning: Bool) -> [DaemonRowAction] {
+        [.toggleLaunchAtLogin]
+            + DaemonAction.allCases
+                .filter { $0.isAvailable(daemonRunning: daemonRunning) }
+                .map(DaemonRowAction.daemon)
+    }
+
+    static func chips(
+        daemonRunning: Bool,
+        settings: MenubarSettings?,
+        settingsUnavailable: Bool,
+        inFlight: Bool
+    ) -> [Chip] {
+        let autostart = Chip(
+            title: L10n.text("m7f88308e"),
+            selected: settings?.launchAtLogin ?? false,
+            enabled: settings != nil && !settingsUnavailable && !inFlight,
+            toolTip: L10n.text("m_autostart_tip")
+        )
+        let controls = DaemonAction.allCases
+            .filter { $0.isAvailable(daemonRunning: daemonRunning) }
+            .map { Chip(title: $0.chipTitle, selected: false, enabled: !inFlight, toolTip: nil) }
+        return [autostart] + controls
+    }
+}
+
+/// 托管运行中的 daemon 关闭开机自启前的确认框文案。
+enum AutostartConfirm {
+    static var title: String { L10n.text("m_autostart_disable_title") }
+    static var confirmButton: String { L10n.text("m_autostart_disable_btn") }
+
+    static func body(turnSessions: Int) -> String {
+        let cost: String
+        if turnSessions == 0 {
+            cost = L10n.text("ma126a159")
+        } else {
+            let verb = L10n.text("m40f68cf7")
+            let subject = turnSessions == 1
+                ? L10n.text("m58005731")
+                : L10n.text("mc9c766ce", [String(describing: turnSessions)])
+            let object = turnSessions == 1 ? L10n.text("m2ad8a704") : L10n.text("mc9a8dc33")
+            cost = L10n.text("mb4bac9c3", [subject, verb, object])
+        }
+        return L10n.text("m_autostart_disable_body", [cost])
+    }
+}

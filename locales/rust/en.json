@@ -6802,7 +6802,7 @@
   "rf5e53b8135": "JSON output for Menu Bar: {\"outcome\":\"ended|running|pending|absent\"}",
   "r781169a67e": "Current Menu Bar setting values (machine-wide and agent overrides)",
   "rd3af5019b9": "JSON output (Menu Bar)",
-  "r5a5c2aad5c": "Change a Menu Bar setting: sentinel (off|dry-run|on), show_counts / launch_at_login / cot_visible / hide_thinking / cot_tool_details / badge_effort (on|off), idle_ttl_secs (positive seconds), idle_retire_secs (seconds, 0 disables)",
+  "r5a5c2aad5c": "Change a Menu Bar setting: sentinel (off|dry-run|on), show_counts / launch_at_login / upgrade_auto / document_comments_enabled / cot_visible / hide_thinking / cot_tool_details / badge_effort (on|off), idle_ttl_secs (positive seconds), idle_retire_secs (seconds, 0 disables)",
   "r40eb1c5d6a": "Setting key from table above",
   "r3a76d9043e": "New value: on/off, sentinel off/dry-run/on, or seconds",
   "r9769727f6a": "List all schedules",
@@ -7176,5 +7176,7 @@
   "primer.self_identity.local_name_with_display": "- Local config alias: {name} (display name: {display})",
   "primer.self_identity.feishu_name": "- Your Feishu bot name is \"{feishu_name}\"; any @{feishu_name} in the conversation refers to you.",
   "primer.self_identity.chat_p2p": "- This is a direct chat with no other bots; messages sent here are addressed to you by default.",
-  "primer.self_identity.chat_group": "- This is a group chat."
+  "primer.self_identity.chat_group": "- This is a group chat.",
+  "upgrade.auto.label": "Automatic upgrades",
+  "upgrade.auto.description": "Automatically swap to a new release once it is min_age_hours old and the machine has been idle for idle_minutes; major versions are never adopted automatically."
 }

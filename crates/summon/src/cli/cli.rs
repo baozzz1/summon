@@ -964,8 +964,9 @@ pub enum MenubarAction {
     },
     #[command(about = summon_i18n::text!("r5a5c2aad5c"))]
     /// Menu Bar 设置区改一项。键:sentinel(off|dry-run|on)、show_counts / launch_at_login /
-    /// cot_visible / hide_thinking / cot_tool_details / badge_effort(on|off)、
-    /// idle_ttl_secs(正整数秒)、idle_retire_secs(秒,0 = 关)
+    /// upgrade_auto / document_comments_enabled / cot_visible / hide_thinking /
+    /// cot_tool_details / badge_effort(on|off)、idle_ttl_secs(正整数秒)、
+    /// idle_retire_secs(秒,0 = 关)
     Set {
         #[arg(help = summon_i18n::text!("r40eb1c5d6a"))]
         /// 设置项,见上面的键表
@@ -2478,7 +2479,13 @@ fn menubar_cmd(cfg: &Config, action: MenubarAction) -> anyhow::Result<()> {
         MenubarAction::Settings { json } => {
             let reg = load_reg(cfg)?;
             let (autostart, _) = crate::setup::autostart::status();
-            let settings = crate::setup::menubar_settings::read(cfg, &reg, autostart.enabled);
+            let restart_required = crate::setup::autostart::disable_requires_restart();
+            let settings = crate::setup::menubar_settings::read(
+                cfg,
+                &reg,
+                autostart.enabled,
+                restart_required,
+            );
             if json {
                 println!("{}", serde_json::to_string(&settings)?);
             } else {

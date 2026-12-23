@@ -249,6 +249,10 @@ private func settings(
     sentinel: String = "on",
     showCounts: Bool = true,
     launchAtLogin: Bool = false,
+    launchAtLoginRestartRequired: Bool = false,
+    upgradeAuto: Bool = false,
+    documentCommentsEnabled: Bool = true,
+    docCommentsOverriddenBy: [String] = [],
     hideThinking: Bool = false,
     cotVisible: Bool = true,
     idleRetire: UInt64 = 0,
@@ -256,6 +260,9 @@ private func settings(
 ) -> MenubarSettings {
     MenubarSettings(
         sentinel: sentinel, showCounts: showCounts, launchAtLogin: launchAtLogin,
+        launchAtLoginRestartRequired: launchAtLoginRestartRequired,
+        upgradeAuto: upgradeAuto,
+        documentCommentsEnabled: .init(value: documentCommentsEnabled, overriddenBy: docCommentsOverriddenBy),
         cotVisible: .init(value: cotVisible, overriddenBy: overriddenBy),
         hideThinking: .init(value: hideThinking, overriddenBy: []),
         cotToolDetails: .init(value: false, overriddenBy: []),
@@ -282,16 +289,27 @@ private func choice(_ rows: [SettingRow], _ id: String, _ title: String) throws 
 
 /// 多选胶囊点下去写的是翻转后的值;覆盖了这一项的 agent 带在胶囊上。
 @Test func toggleChipsWriteTheFlippedValue() throws {
-    let rows = SettingsLayout.rows(settings(showCounts: true, launchAtLogin: false, cotVisible: true,
-                                            overriddenBy: ["saturn"]))
+    let rows = SettingsLayout.rows(settings(
+        showCounts: true,
+        upgradeAuto: false,
+        documentCommentsEnabled: true,
+        docCommentsOverriddenBy: ["vega"],
+        cotVisible: true,
+        overriddenBy: ["saturn"]
+    ))
     let process = try choice(rows, "feishu", "Process")
     #expect((process.key, process.value, process.selected) == ("cot_visible", "off", true))
     #expect(process.overriddenBy == ["saturn"])
     #expect(try #require(rows.first { $0.id == "feishu" }).overriddenBy == ["saturn"])
+    let autoUpgrade = try choice(rows, "automation", "Auto-upgrade")
+    #expect((autoUpgrade.key, autoUpgrade.value, autoUpgrade.selected) == ("upgrade_auto", "on", false))
+    let docComments = try choice(rows, "automation", "Doc comments")
+    #expect((docComments.key, docComments.value, docComments.selected) == ("document_comments_enabled", "off", true))
+    #expect(docComments.overriddenBy == ["vega"])
+    #expect(try #require(rows.first { $0.id == "automation" }).overriddenBy == ["vega"])
     let counts = try choice(rows, "menubar", "Counts")
     #expect((counts.key, counts.value, counts.selected) == ("show_counts", "off", true))
-    let login = try choice(rows, "menubar", "Launch at login")
-    #expect((login.key, login.value, login.selected) == ("launch_at_login", "on", false))
+    #expect(rows.flatMap(\.choices).allSatisfy { $0.key != "launch_at_login" })
 }
 
 /// 单选行恰好亮一个,写的是这个胶囊自己的值。
@@ -312,7 +330,7 @@ private func choice(_ rows: [SettingRow], _ id: String, _ title: String) throws 
     let idle = try #require(rows.first { $0.id == "idle_retire" })
     #expect(idle.label == "Auto-exit idle (55m)")
     #expect(idle.choices.allSatisfy { !$0.selected })
-    #expect(rows.map(\.id) == ["sentinel", "feishu", "idle_retire", "menubar"])
+    #expect(rows.map(\.id) == ["sentinel", "feishu", "automation", "idle_retire", "menubar"])
     #expect(rows.flatMap(\.choices).allSatisfy { $0.key != "idle_ttl_secs" })
 
     let empty = SettingsLayout.rows(nil)

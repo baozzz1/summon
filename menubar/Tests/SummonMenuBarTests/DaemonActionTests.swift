@@ -69,3 +69,44 @@ import Testing
             MenuStructure.signature(fleet: up)
     )
 }
+
+@Test func daemonRowPlacesLaunchAtLoginBeforeDaemonControls() {
+    #expect(DaemonRowLayout.actions(daemonRunning: false) == [.toggleLaunchAtLogin, .daemon(.start)])
+    #expect(DaemonRowLayout.actions(daemonRunning: true) == [.toggleLaunchAtLogin, .daemon(.stop), .daemon(.restart)])
+
+    let loaded = MenubarSettings(
+        sentinel: "on",
+        showCounts: true,
+        launchAtLogin: true,
+        launchAtLoginRestartRequired: true,
+        upgradeAuto: false,
+        documentCommentsEnabled: .init(value: true, overriddenBy: []),
+        cotVisible: .init(value: true, overriddenBy: []),
+        hideThinking: .init(value: false, overriddenBy: []),
+        cotToolDetails: .init(value: false, overriddenBy: []),
+        badgeEffort: .init(value: true, overriddenBy: []),
+        idleRetireSecs: .init(value: 0, overriddenBy: [])
+    )
+    let chipsUp = DaemonRowLayout.chips(daemonRunning: true, settings: loaded, settingsUnavailable: false, inFlight: false)
+    #expect(chipsUp.map(\.title) == ["Launch at login", "Stop…", "Restart…"])
+    #expect(chipsUp[0].selected)
+    #expect(chipsUp.allSatisfy { $0.enabled })
+
+    let chipsUnloaded = DaemonRowLayout.chips(daemonRunning: false, settings: nil, settingsUnavailable: false, inFlight: false)
+    #expect(!chipsUnloaded[0].enabled, "设置未加载前开机自启胶囊不可点")
+    #expect(chipsUnloaded[1].enabled, "启动 daemon 不依赖 settings 加载")
+
+    let chipsBusy = DaemonRowLayout.chips(daemonRunning: true, settings: loaded, settingsUnavailable: false, inFlight: true)
+    #expect(chipsBusy.allSatisfy { !$0.enabled })
+}
+
+@Test func autostartDisableConfirmExplainsRestartCostAndTmuxSafety() {
+    let busy = AutostartConfirm.body(turnSessions: 2)
+    #expect(busy.contains("launchd"))
+    #expect(busy.contains("2 sessions are running a turn"))
+    #expect(busy.contains("tmux sessions (claude) are not affected"))
+
+    let idle = AutostartConfirm.body(turnSessions: 0)
+    #expect(idle.contains("No session is running a turn"))
+    #expect(idle.contains("tmux sessions (claude) are not affected"))
+}
