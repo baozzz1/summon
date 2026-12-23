@@ -254,3 +254,12 @@ enum SessionConfirm {
     }
 
 }
+
+enum SessionSectionLayout {
+    /// 仅在没有任何活跃会话时附带「无会话：N 个 agent」汇总行，避免有会话时拉长主菜单。
+    static func idleAgentsSummary(rows: [SessionRow], agents: [AgentStatus]) -> String? {
+        guard rows.isEmpty else { return nil }
+        let line = FleetFormat.idleAgentsLine(agents)
+        return line.isEmpty ? nil : line
+    }
+}

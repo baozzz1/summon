@@ -318,4 +318,4 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 3. 按“生效时机”表等待下一轮、重连或重启，并实际验证；
 4. 用 `summon doctor` 检查配置；修改前保留原值，发现异常时恢复该字段。若 `~/.summon` 已纳入 Git，可用 `git -C ~/.summon diff` 核对改动。
 
-Menu Bar 的 Settings 区改的是同一批整机字段（sentinel、`messaging` 的 `cot_visible` / `hide_thinking` / `cot_tool_details` / `badge_effort` / `idle_ttl_secs` / `idle_retire_secs`、`menubar.show_counts`、开机自启），经 `summon menubar set <key> <value>` 按行改写 config.yaml 并校验读回值；`summon menubar settings` 列出当前值及在 agent.yaml 里覆盖了同一项的 agent。
+Menu Bar 的设置与 daemon 行改的是同一批整机字段（sentinel、`upgrade.auto`、`messaging` 的 `document_comments_enabled` / `cot_visible` / `hide_thinking` / `cot_tool_details` / `badge_effort` / `idle_ttl_secs` / `idle_retire_secs`、`menubar.show_counts`、开机自启），经 `summon menubar set <key> <value>` 按行改写 config.yaml 并校验读回值；`summon menubar settings` 列出当前值及在 agent.yaml 里覆盖了同一项的 agent。

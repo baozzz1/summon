@@ -102,42 +102,13 @@ import Testing
     #expect(runner.calls == [["menubar", "settings", "--json"], ["menubar", "set", "sentinel", "on"]])
 }
 
-@Test func disableSupervisedLaunchAtLoginStopsDisablesAndRestartsDaemon() throws {
+@Test func disableSupervisedLaunchAtLoginForwardsRestartFlagToCLI() throws {
     let runner = RecordingRunner(output: Data())
     let client = SummonClient(executable: URL(fileURLWithPath: "/bin/echo"), runner: runner)
 
     try client.disableSupervisedLaunchAtLogin()
 
     #expect(runner.calls == [
-        ["daemon", "stop"],
-        ["menubar", "set", "launch_at_login", "off"],
-        ["daemon", "start"],
-    ])
-}
-
-private final class FailingOnArgRunner: CommandRunning, @unchecked Sendable {
-    let failOn: [String]
-    private(set) var calls: [[String]] = []
-    init(failOn: [String]) { self.failOn = failOn }
-    func run(executable: URL, arguments: [String]) throws -> Data {
-        calls.append(arguments)
-        if arguments == failOn {
-            throw SummonClientError.commandFailed("simulated failure")
-        }
-        return Data()
-    }
-}
-
-@Test func disableSupervisedLaunchAtLoginRecoversDaemonIfDisableFails() {
-    let runner = FailingOnArgRunner(failOn: ["menubar", "set", "launch_at_login", "off"])
-    let client = SummonClient(executable: URL(fileURLWithPath: "/bin/echo"), runner: runner)
-
-    #expect(throws: SummonClientError.self) {
-        try client.disableSupervisedLaunchAtLogin()
-    }
-    #expect(runner.calls == [
-        ["daemon", "stop"],
-        ["menubar", "set", "launch_at_login", "off"],
-        ["daemon", "start"],
+        ["menubar", "set", "launch_at_login", "off", "--restart"],
     ])
 }

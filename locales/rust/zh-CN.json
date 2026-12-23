@@ -7178,5 +7178,8 @@
   "primer.self_identity.chat_p2p": "- 当前为私聊会话，没有其他 bot，对方发来的消息默认都是对你说的。",
   "primer.self_identity.chat_group": "- 当前为群聊会话。",
   "upgrade.auto.label": "自动升级",
-  "upgrade.auto.description": "新版发布满 min_age_hours 且整机连续空闲 idle_minutes 后自动换代；主版本变化不自动跟。"
+  "upgrade.auto.description": "新版发布满 min_age_hours 且整机连续空闲 idle_minutes 后自动换代；主版本变化不自动跟。",
+  "menubar.set.restart_help": "关闭开机自启时若 daemon 正由 launchd 托管，先卸载并停机，再以非托管方式重启",
+  "menubar.set.restart_invalid": "--restart 仅支持与 `launch_at_login off` 一起使用",
+  "autostart.bootout_wait_timeout": "卸载 launchd 托管的 daemon 后等待退出超时({}s)"
 }

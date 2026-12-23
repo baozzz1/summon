@@ -338,3 +338,11 @@ private func choice(_ rows: [SettingRow], _ id: String, _ title: String) throws 
     #expect(empty.flatMap(\.choices).allSatisfy { !$0.selected })
     #expect(empty.first { $0.id == "idle_retire" }?.label == "Auto-exit idle")
 }
+
+@Test func idleAgentsSummaryHidesWhenActiveSessionsExistAndShowsWhenEmpty() throws {
+    let golden = try FleetSnapshot.decode(Data(contentsOf: GoldenFixture.fleetStatusURL()))
+    let activeRows = SessionRows.build(golden)
+    #expect(!activeRows.isEmpty)
+    #expect(SessionSectionLayout.idleAgentsSummary(rows: activeRows, agents: golden.agents) == nil)
+    #expect(SessionSectionLayout.idleAgentsSummary(rows: [], agents: golden.agents) == "No sessions: 1 agent")
+}

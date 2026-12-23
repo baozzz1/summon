@@ -974,6 +974,9 @@ pub enum MenubarAction {
         #[arg(help = summon_i18n::text!("r3a76d9043e"))]
         /// 新值:on / off、sentinel 的 off / dry-run / on,或秒数
         value: String,
+        #[arg(long, help = summon_i18n::text!("menubar.set.restart_help"))]
+        /// 仅与 `launch_at_login off` 配合:launchd 托管运行中时先 bootout 停机再以非托管方式重启
+        restart: bool,
     },
 }
 
@@ -2492,10 +2495,26 @@ fn menubar_cmd(cfg: &Config, action: MenubarAction) -> anyhow::Result<()> {
                 print!("{}", serde_yaml::to_string(&settings)?);
             }
         }
-        MenubarAction::Set { key, value } => {
+        MenubarAction::Set {
+            key,
+            value,
+            restart,
+        } => {
             use crate::setup::menubar_settings::{apply_to_config, SettingChange, SettingKey};
-            match SettingChange::parse(SettingKey::parse(&key)?, &value)? {
+            let parsed = SettingChange::parse(SettingKey::parse(&key)?, &value)?;
+            if restart && parsed != SettingChange::LaunchAtLogin(false) {
+                anyhow::bail!(summon_i18n::text!("menubar.set.restart_invalid"));
+            }
+            match parsed {
                 // 开机自启走 `summon autostart` 同一条路(含补存 PATH),保留现有的 keep_alive。
+                SettingChange::LaunchAtLogin(false) if restart => {
+                    let booted_out =
+                        crate::setup::autostart::disable_bootout_running(DAEMON_STOP_TIMEOUT)?;
+                    println!("{}", summon_i18n::format!("r0bd50d3402"));
+                    if booted_out {
+                        daemon_start()?;
+                    }
+                }
                 SettingChange::LaunchAtLogin(on) => {
                     let (state, _) = crate::setup::autostart::status();
                     autostart_cmd(if on {
@@ -7896,9 +7915,40 @@ mod tests {
         let cli = Cli::try_parse_from(["summon", "menubar", "set", "sentinel", "dry-run"]).unwrap();
         match cli.cmd {
             Cmd::Menubar {
-                action: MenubarAction::Set { key, value },
-            } => assert_eq!((key.as_str(), value.as_str()), ("sentinel", "dry-run")),
+                action:
+                    MenubarAction::Set {
+                        key,
+                        value,
+                        restart,
+                    },
+            } => {
+                assert_eq!((key.as_str(), value.as_str()), ("sentinel", "dry-run"));
+                assert!(!restart);
+            }
             _ => panic!("应解析成 menubar set"),
+        }
+        let cli = Cli::try_parse_from([
+            "summon",
+            "menubar",
+            "set",
+            "launch_at_login",
+            "off",
+            "--restart",
+        ])
+        .unwrap();
+        match cli.cmd {
+            Cmd::Menubar {
+                action:
+                    MenubarAction::Set {
+                        key,
+                        value,
+                        restart,
+                    },
+            } => {
+                assert_eq!((key.as_str(), value.as_str()), ("launch_at_login", "off"));
+                assert!(restart);
+            }
+            _ => panic!("应解析成 menubar set --restart"),
         }
     }
 

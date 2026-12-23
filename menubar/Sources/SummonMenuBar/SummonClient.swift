@@ -157,17 +157,9 @@ struct SummonClient: Sendable {
         _ = try run(["daemon", action.command])
     }
 
-    /// 托管运行中的 daemon 关闭开机自启:停 daemon → 关自启 → 以非托管方式重启 daemon。
-    /// 若关自启失败则尽力拉回 daemon,避免停机状态滞留。
+    /// 托管运行中的 daemon 关闭开机自启:由 CLI 原子执行 bootout 停机、卸 plist、以非托管方式重启。
     func disableSupervisedLaunchAtLogin() throws {
-        try daemonControl(.stop)
-        do {
-            try setSetting(key: "launch_at_login", value: "off")
-        } catch {
-            try? daemonControl(.start)
-            throw error
-        }
-        try daemonControl(.start)
+        _ = try run(["menubar", "set", "launch_at_login", "off", "--restart"])
     }
 
     private func run(_ arguments: [String]) throws -> Data {

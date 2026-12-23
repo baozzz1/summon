@@ -7178,5 +7178,8 @@
   "primer.self_identity.chat_p2p": "- This is a direct chat with no other bots; messages sent here are addressed to you by default.",
   "primer.self_identity.chat_group": "- This is a group chat.",
   "upgrade.auto.label": "Automatic upgrades",
-  "upgrade.auto.description": "Automatically swap to a new release once it is min_age_hours old and the machine has been idle for idle_minutes; major versions are never adopted automatically."
+  "upgrade.auto.description": "Automatically swap to a new release once it is min_age_hours old and the machine has been idle for idle_minutes; major versions are never adopted automatically.",
+  "menubar.set.restart_help": "When disabling launch_at_login while daemon is supervised by launchd, boot it out and restart unsupervised",
+  "menubar.set.restart_invalid": "--restart is only supported with `launch_at_login off`",
+  "autostart.bootout_wait_timeout": "Timed out after {}s waiting for launchd-supervised daemon to exit after bootout"
 }

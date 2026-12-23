@@ -298,6 +298,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             switch result.2 {
             case let .success(settings):
+                if self.settings == nil {
+                    self.pendingRebuild = true
+                }
                 self.settings = settings
                 self.settingsError = nil
             case let .failure(error):
@@ -599,7 +602,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 点设置区的一个胶囊:写进 config.yaml(开机自启走 autostart)。写完当场重取设置,取回后放开这一行;
+    /// 点设置区的一个胶囊:写进 config.yaml。写完当场重取设置,取回后放开这一行;
     /// 快照另经 `refreshAfterChange` 重取,状态栏计数随之更新。
     private func applySetting(_ choice: SettingChoice, row: SettingRow) {
         guard !settingsInFlight.contains(row.id) else { return }
@@ -620,6 +623,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.settingsError = error.localizedDescription
             }
             self.settingsInFlight.remove(row.id)
+            self.configureDaemonRow()
             self.configureSettingRows()
             if case let .failure(error) = written {
                 self.showError(error.localizedDescription)
@@ -787,11 +791,10 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if rows.isEmpty {
             addDisabled(L10n.text("m1f59d3a2"))
-            let idle = FleetFormat.idleAgentsLine(fleet.agents)
-            if !idle.isEmpty {
-                idleAgentsItem = addDisabled(idle)
-                idleAgentsItem?.toolTip = FleetFormat.idleAgentsTooltip(fleet.agents)
-            }
+        }
+        if let idle = SessionSectionLayout.idleAgentsSummary(rows: rows, agents: fleet.agents) {
+            idleAgentsItem = addDisabled(idle)
+            idleAgentsItem?.toolTip = FleetFormat.idleAgentsTooltip(fleet.agents)
         }
     }
 
@@ -841,11 +844,17 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-        let reservedWidth = ChipLayout.rowWidth(
-            labelColumn: labelColumn,
-            chips: chips,
-            detail: L10n.text("m_autostart_disabling")
-        )
+        let detailSamples = [
+            daemonDetail,
+            L10n.text("m75d0f146"),
+            L10n.text("m_autostart_enabling"),
+            L10n.text("m_autostart_disabling"),
+            L10n.text("m_autostart_on"),
+            L10n.text("m_autostart_off"),
+        ]
+        let reservedWidth = detailSamples
+            .map { ChipLayout.rowWidth(labelColumn: labelColumn, chips: chips, detail: $0) }
+            .max() ?? view.frame.size.width
         view.frame.size.width = max(view.frame.size.width, reservedWidth)
         daemonRowView = view
         let item = NSMenuItem()
@@ -921,7 +930,10 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         submenu.autoenablesItems = false
         let rows = SettingsLayout.rows(settings)
         let labelColumn = rows.map { ChipLayout.labelWidth($0.label) }.max() ?? 0
-        let detailSample = L10n.text("m23e39291")
+        let detailSamples = [
+            L10n.text("m23e39291"),
+            L10n.text("m3c0b68d9", ["2"]),
+        ]
         for row in rows {
             let chips = settingChips(row)
             let detail = settingDetail(row)
@@ -933,11 +945,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ) { [weak self] index in
                 MainActor.assumeIsolated { self?.settingChipClicked(rowID: row.id, index: index) }
             }
-            let reservedWidth = ChipLayout.rowWidth(
-                labelColumn: labelColumn,
-                chips: chips,
-                detail: detail.isEmpty ? detailSample : detail
-            )
+            let reservedWidth = (detailSamples + [detail])
+                .map { ChipLayout.rowWidth(labelColumn: labelColumn, chips: chips, detail: $0) }
+                .max() ?? view.frame.size.width
             view.frame.size.width = max(view.frame.size.width, reservedWidth)
             settingRowViews[row.id] = view
             let item = NSMenuItem()

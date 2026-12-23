@@ -371,7 +371,8 @@ install is restored and that version is no longer adopted automatically. Progres
 4. Run summon doctor. Preserve prior values and restore affected fields on failure.
    If ~/.summon is a Git repository, inspect git -C ~/.summon diff.
 
-Menu Bar Settings writes the same machine fields through summon menubar set and
-validates readback: sentinel, cot_visible/hide_thinking/cot_tool_details/badge_effort,
-idle_ttl_secs/idle_retire_secs, show_counts, and autostart. summon menubar settings lists
+Menu Bar Settings and the daemon row write the same machine fields through summon menubar set
+and validate readback: sentinel, upgrade.auto, document_comments_enabled,
+cot_visible/hide_thinking/cot_tool_details/badge_effort, idle_ttl_secs/idle_retire_secs,
+show_counts, and autostart. summon menubar settings lists
 values and agent overrides.
