@@ -130,14 +130,13 @@ func quitMenuItem(target: AnyObject?) -> NSMenuItem {
 
 /// 菜单的布局,从上到下:
 ///
-/// 1. 会话一栏:按 Leaked / Waiting / Working / Idle 分组,一个 (群, agent) 一行;没有会话的 agent 收成一行。
-/// 2. daemon 行:运行时长 + 起停按钮。
-/// 3. 费用估算:本地记录的滚动时间范围。
-/// 4. Settings:几行「标签 + 胶囊」。
-/// 5. 外部会话(有才出现),平铺、限条数。
-/// 6. Dashboard…(daemon 在跑时)/ Refresh / Quit。
+/// 1. 会话一栏:按 Leaked / Waiting / Working / Idle 分组,一个 (群, agent) 一行;全部空闲时附带无会话 agent 计数。
+/// 2. 文档评论(有才出现)。
+/// 3. daemon 行:运行时长 + 开机自启开关 + 起停按钮。
+/// 4. 二级子菜单区:估算费用(标题带 24h 金额)、设置(胶囊行)、外部会话(有才出现)。
+/// 5. Dashboard…(daemon 在跑时)/ Refresh / Quit。
 ///
-/// 全部平铺,没有二级菜单;要点的东西都是 view-based 项,点完菜单不关(打开飞书 / Codex 除外)。
+/// 会话行、daemon 行与设置子菜单里的胶囊行都是 view-based 项,点完菜单不关(打开飞书 / Codex 除外)。
 @MainActor
 final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let client: SummonClient
@@ -147,6 +146,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var fleet: FleetSnapshot = .empty
     private var usage: UsageSnapshot?
     private var usageError: String?
+    private var usageMenuItem: NSMenuItem?
     private var usageItems: [String: UsageRowView] = [:]
     private var usageDetailItem: UsageFooterView?
     private var settings: MenubarSettings?
@@ -177,12 +177,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var daemonRowView: ChipRowView?
     private var daemonActionInFlight = false
     private var daemonDetail = ""
+    private var settingsMenuItem: NSMenuItem?
     private var settingRowViews: [String: ChipRowView] = [:]
-    private var settingsHeader: SectionHeaderView?
     /// 最近一次读设置失败的原因;读成功就清掉。
     private var settingsError: String?
     /// 正在写的设置行:胶囊先置灰,直到写完、重新取回的值到了才放开,中间不闪回旧值。
     private var settingsInFlight: Set<String> = []
+    private var externalMenuItem: NSMenuItem?
     private var externalItems: [String: NSMenuItem] = [:]
     private var refreshItemView: MenuButtonView?
 
@@ -297,6 +298,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             switch result.2 {
             case let .success(settings):
+                if self.settings == nil {
+                    self.pendingRebuild = true
+                }
                 self.settings = settings
                 self.settingsError = nil
             case let .failure(error):
@@ -543,7 +547,62 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// 点设置区的一个胶囊:写进 config.yaml(开机自启走 autostart)。写完当场重取设置,取回后放开这一行;
+    private func confirmDisableLaunchAtLogin() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = AutostartConfirm.title
+        alert.informativeText = AutostartConfirm.body(turnSessions: fleet.turnSessions)
+        alert.addButton(withTitle: AutostartConfirm.confirmButton)
+        alert.addButton(withTitle: L10n.text("m19766ed6"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// 切换 daemon 开机自启。若 daemon 正由 launchd 托管运行,关闭自启前需先确认并重启 daemon。
+    private func toggleLaunchAtLogin() {
+        guard !daemonActionInFlight, let current = settings, settingsError == nil else { return }
+        let enable = !current.launchAtLogin
+        let needsRestart = !enable && current.launchAtLoginRestartRequired
+        if needsRestart, !confirmDisableLaunchAtLogin() {
+            return
+        }
+        daemonActionInFlight = true
+        daemonDetail = enable ? L10n.text("m_autostart_enabling") : L10n.text("m_autostart_disabling")
+        configureDaemonRow()
+        Task {
+            let client = self.client
+            let (written, reread) = await Task.detached {
+                () -> (Result<Void, any Error>, Result<MenubarSettings, any Error>) in
+                let written = Result {
+                    if needsRestart {
+                        try client.disableSupervisedLaunchAtLogin()
+                    } else {
+                        try client.setSetting(key: "launch_at_login", value: enable ? "on" : "off")
+                    }
+                }
+                return (written, Result { try client.settings() })
+            }.value
+            switch reread {
+            case let .success(settings):
+                self.settings = settings
+                self.settingsError = nil
+            case let .failure(error):
+                self.settingsError = error.localizedDescription
+            }
+            self.daemonActionInFlight = false
+            switch written {
+            case .success:
+                self.daemonDetail = enable ? L10n.text("m_autostart_on") : L10n.text("m_autostart_off")
+            case let .failure(error):
+                self.daemonDetail = ""
+                self.showError(error.localizedDescription)
+            }
+            self.configureDaemonRow()
+            self.configureSettingRows()
+            self.refreshAfterChange()
+        }
+    }
+
+    /// 点设置区的一个胶囊:写进 config.yaml。写完当场重取设置,取回后放开这一行;
     /// 快照另经 `refreshAfterChange` 重取,状态栏计数随之更新。
     private func applySetting(_ choice: SettingChoice, row: SettingRow) {
         guard !settingsInFlight.contains(row.id) else { return }
@@ -564,6 +623,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.settingsError = error.localizedDescription
             }
             self.settingsInFlight.remove(row.id)
+            self.configureDaemonRow()
             self.configureSettingRows()
             if case let .failure(error) = written {
                 self.showError(error.localizedDescription)
@@ -655,6 +715,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 view.configure(label: L10n.text("m9b5fea76"), chips: [], detail: "")
             }
         }
+        externalMenuItem?.title = L10n.text("m_external_menu", [String(fleet.externalSessions.count)])
         for session in fleet.externalSessions {
             guard let item = externalItems[session.menuKey] else { continue }
             applyStateTitle(FleetFormat.externalRowLine(session), state: session.menuState, to: item)
@@ -668,9 +729,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sectionHeaders.removeAll()
         idleAgentsItem = nil
         daemonRowView = nil
+        settingsMenuItem = nil
         settingRowViews.removeAll()
-        settingsHeader = nil
+        externalMenuItem = nil
         externalItems.removeAll()
+        usageMenuItem = nil
         usageItems.removeAll()
         usageDetailItem = nil
 
@@ -691,10 +754,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         addDaemonRow()
         menu.addItem(.separator())
-        addUsageSection()
-        menu.addItem(.separator())
-        addSettingsSection()
-        addExternalSection()
+        addUsageSubmenu()
+        addSettingsSubmenu()
+        addExternalSubmenu()
         menu.addItem(.separator())
         if DashboardLink.offered(daemonRunning: fleet.daemon.running) {
             menu.addItem(makeDashboardItem())
@@ -730,8 +792,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if rows.isEmpty {
             addDisabled(L10n.text("m1f59d3a2"))
         }
-        let idle = FleetFormat.idleAgentsLine(fleet.agents)
-        if !idle.isEmpty {
+        if let idle = SessionSectionLayout.idleAgentsSummary(rows: rows, agents: fleet.agents) {
             idleAgentsItem = addDisabled(idle)
             idleAgentsItem?.toolTip = FleetFormat.idleAgentsTooltip(fleet.agents)
         }
@@ -760,65 +821,97 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    /// daemon 行:左边是运行时长(或错误),右边是此刻做得了的起停动作。
+    /// daemon 行:左边是运行时长(或错误),右边是开机自启开关与此刻可用的起停动作。
     private func addDaemonRow() {
-        let actions = daemonActions
+        let label = statusLine()
+        let labelColumn = ChipLayout.labelWidth(label)
+        let chips = daemonRowChips()
         let view = ChipRowView(
-            label: statusLine(),
-            labelColumn: ChipLayout.labelWidth(statusLine()),
-            chips: daemonChips(actions),
+            label: label,
+            labelColumn: labelColumn,
+            chips: chips,
             detail: daemonDetail
         ) { [weak self] index in
             MainActor.assumeIsolated {
-                guard let self, index < self.daemonActions.count else { return }
-                self.runDaemonAction(self.daemonActions[index])
+                guard let self else { return }
+                let actions = DaemonRowLayout.actions(daemonRunning: self.fleet.daemon.running)
+                guard index < actions.count else { return }
+                switch actions[index] {
+                case .toggleLaunchAtLogin:
+                    self.toggleLaunchAtLogin()
+                case let .daemon(action):
+                    self.runDaemonAction(action)
+                }
             }
         }
+        let detailSamples = [
+            daemonDetail,
+            L10n.text("m75d0f146"),
+            L10n.text("m_autostart_enabling"),
+            L10n.text("m_autostart_disabling"),
+            L10n.text("m_autostart_on"),
+            L10n.text("m_autostart_off"),
+        ]
+        let reservedWidth = detailSamples
+            .map { ChipLayout.rowWidth(labelColumn: labelColumn, chips: chips, detail: $0) }
+            .max() ?? view.frame.size.width
+        view.frame.size.width = max(view.frame.size.width, reservedWidth)
         daemonRowView = view
         let item = NSMenuItem()
         item.view = view
         menu.addItem(item)
     }
 
-    /// 只列此刻做得了的事:没运行 →「Start」;运行中 →「Restart…」「Stop…」。
-    private var daemonActions: [DaemonAction] {
-        DaemonAction.allCases.filter { $0.isAvailable(daemonRunning: fleet.daemon.running) }
-    }
-
-    private func daemonChips(_ actions: [DaemonAction]) -> [Chip] {
-        actions.map {
-            Chip(title: $0.chipTitle, selected: false, enabled: !daemonActionInFlight, toolTip: nil)
-        }
+    private func daemonRowChips() -> [Chip] {
+        DaemonRowLayout.chips(
+            daemonRunning: fleet.daemon.running,
+            settings: settings,
+            settingsUnavailable: settingsError != nil,
+            inFlight: daemonActionInFlight
+        )
     }
 
     private func configureDaemonRow() {
         daemonRowView?.configure(
             label: statusLine(),
-            chips: daemonChips(daemonActions),
+            chips: daemonRowChips(),
             detail: daemonDetail
         )
     }
 
-    private func addUsageSection() {
+    /// 估算费用收进一级菜单项:标题带 24h 金额,悬停展开查看四个时间窗与页脚说明。
+    private func addUsageSubmenu() {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
         let header = NSMenuItem()
         header.view = SectionHeaderView(title: L10n.text("m661dffe6"))
-        menu.addItem(header)
+        submenu.addItem(header)
         for (key, label) in UsageWindow.labels {
             let item = NSMenuItem()
             let view = UsageRowView(label: label, amount: L10n.text("mba3bbbe1"), tokens: "—")
             item.view = view
-            menu.addItem(item)
+            submenu.addItem(item)
             usageItems[key] = view
         }
         let detailItem = NSMenuItem()
         let footer = UsageFooterView()
         detailItem.view = footer
-        menu.addItem(detailItem)
+        submenu.addItem(detailItem)
         usageDetailItem = footer
+
+        let parent = textOnlyMenuItem(
+            title: UsageSummary.menuTitle(usage: usage, error: usageError),
+            action: nil,
+            keyEquivalent: ""
+        )
+        parent.submenu = submenu
+        usageMenuItem = parent
+        menu.addItem(parent)
         configureUsageItems()
     }
 
     private func configureUsageItems() {
+        usageMenuItem?.title = UsageSummary.menuTitle(usage: usage, error: usageError)
         for (key, _) in UsageWindow.labels {
             let window = usage?.windows.first { $0.key == key }
             let amount = usageError != nil ? L10n.text("mca184496") : window?.amount ?? L10n.text("mba3bbbe1")
@@ -831,29 +924,44 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    /// Settings:几行「标签 + 胶囊」,标签列等宽,胶囊上下对齐。还没取到设置时胶囊都灰着。
-    private func addSettingsSection() {
-        let header = NSMenuItem()
-        let headerView = SectionHeaderView(title: L10n.text("m74a883a0"))
-        header.view = headerView
-        settingsHeader = headerView
-        menu.addItem(header)
+    /// Settings 收进二级子菜单:标签列等宽,胶囊上下对齐,并为保存/覆盖提示预留行宽。
+    private func addSettingsSubmenu() {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
         let rows = SettingsLayout.rows(settings)
         let labelColumn = rows.map { ChipLayout.labelWidth($0.label) }.max() ?? 0
+        let detailSamples = [
+            L10n.text("m23e39291"),
+            L10n.text("m3c0b68d9", ["2"]),
+        ]
         for row in rows {
+            let chips = settingChips(row)
+            let detail = settingDetail(row)
             let view = ChipRowView(
                 label: row.label,
                 labelColumn: labelColumn,
-                chips: settingChips(row),
-                detail: settingDetail(row)
+                chips: chips,
+                detail: detail
             ) { [weak self] index in
                 MainActor.assumeIsolated { self?.settingChipClicked(rowID: row.id, index: index) }
             }
+            let reservedWidth = (detailSamples + [detail])
+                .map { ChipLayout.rowWidth(labelColumn: labelColumn, chips: chips, detail: $0) }
+                .max() ?? view.frame.size.width
+            view.frame.size.width = max(view.frame.size.width, reservedWidth)
             settingRowViews[row.id] = view
             let item = NSMenuItem()
             item.view = view
-            menu.addItem(item)
+            submenu.addItem(item)
         }
+        let parent = textOnlyMenuItem(
+            title: L10n.text("m74a883a0"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        parent.submenu = submenu
+        settingsMenuItem = parent
+        menu.addItem(parent)
         configureSettingRows()
     }
 
@@ -890,12 +998,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 设置读不出来时胶囊一直灰着;原因写在 Settings 标题旁,全文在悬停提示里。
+    /// 设置读不出来时胶囊一直灰着;原因写在 Settings 子菜单项标题和悬停提示里。
     private func configureSettingRows() {
-        settingsHeader?.configure(
-            detail: settingsError == nil ? "" : L10n.text("m829a2a46"),
-            toolTip: settingsError
-        )
+        settingsMenuItem?.title = settingsError == nil
+            ? L10n.text("m74a883a0")
+            : L10n.text("m_settings_unavailable")
+        settingsMenuItem?.toolTip = settingsError
         for row in SettingsLayout.rows(settings) {
             settingRowViews[row.id]?.configure(
                 label: row.label,
@@ -905,14 +1013,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 外部会话平铺:有跳转目标的(Codex App)点了交给系统打开,其余只读。最多列 `externalLimit` 条。
-    private func addExternalSection() {
+    /// 外部会话收进二级子菜单:有跳转目标的(Codex App)点了交给系统打开,其余只读。最多列 `externalLimit` 条。
+    private func addExternalSubmenu() {
         let sessions = fleet.externalSessions
         guard !sessions.isEmpty else { return }
-        menu.addItem(.separator())
-        let header = NSMenuItem()
-        header.view = SectionHeaderView(title: L10n.text("m68c114ea"), count: sessions.count)
-        menu.addItem(header)
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
         for session in sessions.prefix(Self.externalLimit) {
             let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
             if let link = session.link {
@@ -927,11 +1033,25 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             applyStateTitle(FleetFormat.externalRowLine(session), state: session.menuState, to: item)
             externalItems[session.menuKey] = item
-            menu.addItem(item)
+            submenu.addItem(item)
         }
         if sessions.count > Self.externalLimit {
-            addDisabled(L10n.text("m49a9f24b", [String(describing: (sessions.count - Self.externalLimit))]))
+            let more = NSMenuItem(
+                title: L10n.text("m49a9f24b", [String(describing: (sessions.count - Self.externalLimit))]),
+                action: nil,
+                keyEquivalent: ""
+            )
+            more.isEnabled = false
+            submenu.addItem(more)
         }
+        let parent = textOnlyMenuItem(
+            title: L10n.text("m_external_menu", [String(sessions.count)]),
+            action: nil,
+            keyEquivalent: ""
+        )
+        parent.submenu = submenu
+        externalMenuItem = parent
+        menu.addItem(parent)
     }
 
     private func applyStateTitle(_ title: String, state: MenuState, to item: NSMenuItem?) {

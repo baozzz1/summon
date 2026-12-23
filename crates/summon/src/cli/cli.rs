@@ -964,8 +964,9 @@ pub enum MenubarAction {
     },
     #[command(about = summon_i18n::text!("r5a5c2aad5c"))]
     /// Menu Bar 设置区改一项。键:sentinel(off|dry-run|on)、show_counts / launch_at_login /
-    /// cot_visible / hide_thinking / cot_tool_details / badge_effort(on|off)、
-    /// idle_ttl_secs(正整数秒)、idle_retire_secs(秒,0 = 关)
+    /// upgrade_auto / document_comments_enabled / cot_visible / hide_thinking /
+    /// cot_tool_details / badge_effort(on|off)、idle_ttl_secs(正整数秒)、
+    /// idle_retire_secs(秒,0 = 关)
     Set {
         #[arg(help = summon_i18n::text!("r40eb1c5d6a"))]
         /// 设置项,见上面的键表
@@ -973,6 +974,9 @@ pub enum MenubarAction {
         #[arg(help = summon_i18n::text!("r3a76d9043e"))]
         /// 新值:on / off、sentinel 的 off / dry-run / on,或秒数
         value: String,
+        #[arg(long, help = summon_i18n::text!("menubar.set.restart_help"))]
+        /// 仅与 `launch_at_login off` 配合:launchd 托管运行中时先 bootout 停机再以非托管方式重启
+        restart: bool,
     },
 }
 
@@ -2478,17 +2482,38 @@ fn menubar_cmd(cfg: &Config, action: MenubarAction) -> anyhow::Result<()> {
         MenubarAction::Settings { json } => {
             let reg = load_reg(cfg)?;
             let (autostart, _) = crate::setup::autostart::status();
-            let settings = crate::setup::menubar_settings::read(cfg, &reg, autostart.enabled);
+            let restart_required = crate::setup::autostart::disable_requires_restart();
+            let settings = crate::setup::menubar_settings::read(
+                cfg,
+                &reg,
+                autostart.enabled,
+                restart_required,
+            );
             if json {
                 println!("{}", serde_json::to_string(&settings)?);
             } else {
                 print!("{}", serde_yaml::to_string(&settings)?);
             }
         }
-        MenubarAction::Set { key, value } => {
+        MenubarAction::Set {
+            key,
+            value,
+            restart,
+        } => {
             use crate::setup::menubar_settings::{apply_to_config, SettingChange, SettingKey};
-            match SettingChange::parse(SettingKey::parse(&key)?, &value)? {
+            let parsed = SettingChange::parse(SettingKey::parse(&key)?, &value)?;
+            validate_menubar_set_restart(&parsed, restart)?;
+            match parsed {
                 // 开机自启走 `summon autostart` 同一条路(含补存 PATH),保留现有的 keep_alive。
+                SettingChange::LaunchAtLogin(false) if restart => {
+                    let booted_out = crate::setup::autostart::disable_bootout_running(
+                        DAEMON_RESTART_STOP_TIMEOUT,
+                    )?;
+                    println!("{}", summon_i18n::format!("r0bd50d3402"));
+                    if booted_out {
+                        daemon_start()?;
+                    }
+                }
                 SettingChange::LaunchAtLogin(on) => {
                     let (state, _) = crate::setup::autostart::status();
                     autostart_cmd(if on {
@@ -2512,6 +2537,16 @@ fn menubar_cmd(cfg: &Config, action: MenubarAction) -> anyhow::Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_menubar_set_restart(
+    change: &crate::setup::menubar_settings::SettingChange,
+    restart: bool,
+) -> anyhow::Result<()> {
+    if restart && *change != crate::setup::menubar_settings::SettingChange::LaunchAtLogin(false) {
+        anyhow::bail!(summon_i18n::text!("menubar.set.restart_invalid"));
     }
     Ok(())
 }
@@ -7449,7 +7484,8 @@ mod tests {
     /// 开 sentinel 之前先补全它要的 lark-cli 身份(这份身份只有 sentinel 用):补不全就不开。
     #[test]
     fn enabling_sentinel_first_ensures_the_lark_cli_identity() {
-        let cli = include_str!("cli.rs");
+        let src = include_str!("cli.rs");
+        let cli = &src[..src.find("#[cfg(test)]\nmod tests {").expect("test module")];
         let set = &cli[cli
             .find("SentinelAction::Set { enabled, dry_run } => {")
             .unwrap()..];
@@ -7465,7 +7501,7 @@ mod tests {
             .expect("写 enabled 开关");
         assert!(ensure < write);
         // Menu Bar 设置区是另一个能开 sentinel 的入口,同一道检查。
-        let menubar = &cli[cli.find("MenubarAction::Set { key, value } => {").unwrap()..];
+        let menubar = &cli[cli.find("MenubarAction::Set {").unwrap()..];
         let check = menubar
             .find("ensure_sentinel_identity(cfg, false)?;")
             .expect("Menu Bar 开 sentinel 前也要检查 lark-cli 身份");
@@ -7889,10 +7925,50 @@ mod tests {
         let cli = Cli::try_parse_from(["summon", "menubar", "set", "sentinel", "dry-run"]).unwrap();
         match cli.cmd {
             Cmd::Menubar {
-                action: MenubarAction::Set { key, value },
-            } => assert_eq!((key.as_str(), value.as_str()), ("sentinel", "dry-run")),
+                action:
+                    MenubarAction::Set {
+                        key,
+                        value,
+                        restart,
+                    },
+            } => {
+                assert_eq!((key.as_str(), value.as_str()), ("sentinel", "dry-run"));
+                assert!(!restart);
+            }
             _ => panic!("应解析成 menubar set"),
         }
+        let cli = Cli::try_parse_from([
+            "summon",
+            "menubar",
+            "set",
+            "launch_at_login",
+            "off",
+            "--restart",
+        ])
+        .unwrap();
+        match cli.cmd {
+            Cmd::Menubar {
+                action:
+                    MenubarAction::Set {
+                        key,
+                        value,
+                        restart,
+                    },
+            } => {
+                assert_eq!((key.as_str(), value.as_str()), ("launch_at_login", "off"));
+                assert!(restart);
+            }
+            _ => panic!("应解析成 menubar set --restart"),
+        }
+        use crate::setup::menubar_settings::{SettingChange, SettingKey};
+        let off = SettingChange::parse(SettingKey::LaunchAtLogin, "off").unwrap();
+        let on = SettingChange::parse(SettingKey::LaunchAtLogin, "on").unwrap();
+        let upgrade = SettingChange::parse(SettingKey::UpgradeAuto, "on").unwrap();
+        assert!(validate_menubar_set_restart(&off, true).is_ok());
+        assert!(validate_menubar_set_restart(&off, false).is_ok());
+        assert!(validate_menubar_set_restart(&on, true).is_err());
+        assert!(validate_menubar_set_restart(&upgrade, true).is_err());
+        assert!(validate_menubar_set_restart(&upgrade, false).is_ok());
     }
 
     /// Menu Bar 拼的就是这几个参数;默认是退出、遇到在跑的轮不动手。

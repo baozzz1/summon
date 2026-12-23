@@ -93,3 +93,18 @@ private func usageWindow(cost: Double, tokens: UInt64 = 100, unpriced: UInt64? =
     #expect(absent.totalTokens == nil)
     #expect(absent.tokenUsage == "—")
 }
+
+@Test func usageSummaryFormatsSubmenuParentTitle() throws {
+    #expect(UsageSummary.menuTitle(usage: nil, error: nil) == "Estimated cost · Loading…")
+    #expect(UsageSummary.menuTitle(usage: nil, error: "boom") == "Estimated cost · Unavailable")
+
+    let url = GoldenFixture.fleetStatusURL().deletingLastPathComponent()
+        .appendingPathComponent("menubar-usage-priced.golden.json")
+    let priced = try JSONDecoder().decode(UsageSnapshot.self, from: Data(contentsOf: url))
+    #expect(UsageSummary.menuTitle(usage: priced, error: nil) == "Estimated cost · 24h $1.00")
+
+    let emptyUrl = GoldenFixture.fleetStatusURL().deletingLastPathComponent()
+        .appendingPathComponent("menubar-usage.golden.json")
+    let empty = try JSONDecoder().decode(UsageSnapshot.self, from: Data(contentsOf: emptyUrl))
+    #expect(UsageSummary.menuTitle(usage: empty, error: nil) == "Estimated cost · 24h No usage data")
+}

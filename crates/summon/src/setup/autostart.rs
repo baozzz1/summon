@@ -85,6 +85,106 @@ pub fn status() -> (AutostartState, bool) {
     (read_state(), unit_file_installed())
 }
 
+fn disable_needs_restart_for(backend: LoginItemBackend, state: Option<ServiceState>) -> bool {
+    backend == LoginItemBackend::LaunchdUser && state == Some(ServiceState::Running)
+}
+
+/// 关闭开机自启前是否必须先停掉并重启 daemon。
+///
+/// macOS launchd 的 `bootout` 会终止托管中的 daemon,因此运行态下直接禁用会被 [`check_disable`]
+/// 拒绝;Linux systemd 的 `disable` 不带 `--now`,不影响在跑的 daemon。
+pub fn disable_requires_restart() -> bool {
+    let state = match LoginItemBackend::current() {
+        LoginItemBackend::LaunchdUser => service_state(&daemon_target()).ok(),
+        LoginItemBackend::SystemdUser => None,
+    };
+    disable_needs_restart_for(LoginItemBackend::current(), state)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BootoutDisablePlan {
+    /// launchd 正托管运行中的 daemon:先写停机请求再 bootout(即使 KeepAlive: true 也不复活),
+    /// 等域内离域且锁释放后删 plist、落状态,调用方再以非托管方式重启。
+    BootoutRunning,
+    /// 非托管运行态(或 Linux systemd):走常规 disable,不触碰当前运行中的进程。
+    PlainDisable,
+}
+
+fn plan_disable_allowing_running_bootout(
+    backend: LoginItemBackend,
+    state: ServiceState,
+) -> BootoutDisablePlan {
+    if backend == LoginItemBackend::LaunchdUser && state == ServiceState::Running {
+        BootoutDisablePlan::BootoutRunning
+    } else {
+        BootoutDisablePlan::PlainDisable
+    }
+}
+
+/// 用户已明确确认重启代价后的关闭开机自启入口。
+///
+/// 返回 `Ok(true)` 表示本次经 `launchctl bootout` 停掉了托管中的 daemon,调用方应随后
+/// 以非托管方式 `daemon start`;返回 `Ok(false)` 表示无需重启(原本非托管运行或 Linux)。
+pub fn disable_bootout_running(stop_timeout: std::time::Duration) -> anyhow::Result<bool> {
+    let backend = LoginItemBackend::current();
+    let state = match backend {
+        LoginItemBackend::LaunchdUser => service_state(&daemon_target())?,
+        LoginItemBackend::SystemdUser => ServiceState::Idle,
+    };
+    if plan_disable_allowing_running_bootout(backend, state) == BootoutDisablePlan::PlainDisable {
+        disable()?;
+        return Ok(false);
+    }
+
+    let running = crate::runtime::daemon::running_pid()
+        .filter(|&pid| crate::runtime::daemon::daemon_identity_matches(pid));
+    if let Some(pid) = running {
+        let _ = crate::runtime::daemon::write_stop_request(pid);
+    }
+    let target = daemon_target();
+    launchctl(&["bootout", &target])?;
+    wait_until_service_gone(&target, BOOTOUT_TIMEOUT, service_present);
+
+    if let Some(pid) = running {
+        let deadline = std::time::Instant::now() + stop_timeout;
+        while crate::runtime::daemon::daemon_lock_still_owned_by(pid) {
+            if std::time::Instant::now() >= deadline {
+                anyhow::bail!(summon_i18n::format!(
+                    "autostart.bootout_wait_timeout",
+                    stop_timeout.as_secs()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = crate::runtime::daemon::remove_identity_file_if_matches(
+            &crate::runtime::paths::ready_file(),
+            pid,
+        );
+        let _ = crate::runtime::daemon::remove_identity_file_if_matches(
+            &crate::runtime::paths::pid_file(),
+            pid,
+        );
+        let _ = crate::runtime::daemon::remove_daemon_version_if_matches(pid);
+    }
+
+    if running.is_none() {
+        let deadline = std::time::Instant::now() + stop_timeout;
+        while crate::runtime::daemon::daemon_lock_held().unwrap_or(true) {
+            if std::time::Instant::now() >= deadline {
+                anyhow::bail!(summon_i18n::format!(
+                    "autostart.bootout_wait_timeout",
+                    stop_timeout.as_secs()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    let _ = std::fs::remove_file(plist_path());
+    write_state_at(&state_path(), &AutostartState::default())?;
+    Ok(true)
+}
+
 /// 单元文件登记的 summon 路径:**稳定落点** `~/.summon/bin/summon`。安装渠道不止一条(安装包、
 /// `deploy.sh`),各自的路径互不相干,而单元里只能写死一个 —— 登记谁的路径,别的渠道更新了就
 /// 拉不起来。落点由 `self_install` 在每次启动 daemon 时刷新,登记它哪条渠道都算数。
@@ -535,6 +635,51 @@ mod tests {
         assert!(check_disable(ServiceState::Running).is_err());
         assert!(check_disable(ServiceState::Idle).is_ok());
         assert!(check_disable(ServiceState::NotLoaded).is_ok());
+    }
+
+    #[test]
+    fn disable_requires_restart_only_for_running_launchd() {
+        assert!(disable_needs_restart_for(
+            LoginItemBackend::LaunchdUser,
+            Some(ServiceState::Running)
+        ));
+        assert!(!disable_needs_restart_for(
+            LoginItemBackend::LaunchdUser,
+            Some(ServiceState::Idle)
+        ));
+        assert!(!disable_needs_restart_for(
+            LoginItemBackend::LaunchdUser,
+            Some(ServiceState::NotLoaded)
+        ));
+        assert!(!disable_needs_restart_for(
+            LoginItemBackend::LaunchdUser,
+            None
+        ));
+        assert!(!disable_needs_restart_for(
+            LoginItemBackend::SystemdUser,
+            Some(ServiceState::Running)
+        ));
+        assert_eq!(
+            plan_disable_allowing_running_bootout(
+                LoginItemBackend::LaunchdUser,
+                ServiceState::Running
+            ),
+            BootoutDisablePlan::BootoutRunning
+        );
+        assert_eq!(
+            plan_disable_allowing_running_bootout(
+                LoginItemBackend::LaunchdUser,
+                ServiceState::Idle
+            ),
+            BootoutDisablePlan::PlainDisable
+        );
+        assert_eq!(
+            plan_disable_allowing_running_bootout(
+                LoginItemBackend::SystemdUser,
+                ServiceState::Running
+            ),
+            BootoutDisablePlan::PlainDisable
+        );
     }
 
     #[test]

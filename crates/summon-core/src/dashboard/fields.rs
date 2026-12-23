@@ -1526,6 +1526,15 @@ pub const FIELDS: &[FieldDecl] = &[
         Restart,
         "r0a463864ab",
     ),
+    FieldDecl::new(
+        "upgrade.auto",
+        "upgrade.auto.label",
+        "advanced",
+        Bool,
+        G,
+        NextPoll,
+        "upgrade.auto.description",
+    ),
     // ── agent 概要 ──
     FieldDecl::new(
         "name",
@@ -1863,6 +1872,11 @@ mod tests {
             ("show_counts", &["menubar.show_counts"]),
             // 开机自启不在 config.yaml 里(autostart 单元),概览里只读显示。
             ("launch_at_login", &[]),
+            ("upgrade_auto", &["upgrade.auto"]),
+            (
+                "document_comments_enabled",
+                &["messaging.document_comments_enabled"],
+            ),
             ("cot_visible", &["messaging.cot_visible"]),
             ("hide_thinking", &["messaging.hide_thinking"]),
             ("cot_tool_details", &["messaging.cot_tool_details"]),
@@ -1870,7 +1884,7 @@ mod tests {
             ("idle_ttl_secs", &["messaging.idle_ttl_secs"]),
             ("idle_retire_secs", &["messaging.idle_retire_secs"]),
         ];
-        assert_eq!(mapping.len(), 9);
+        assert_eq!(mapping.len(), 11);
         for (menubar_key, keys) in mapping {
             for key in *keys {
                 let f = must(key);

@@ -17,6 +17,10 @@ pub(crate) struct MenubarSettings {
     pub sentinel: &'static str,
     pub show_counts: bool,
     pub launch_at_login: bool,
+    /// 关闭开机自启时是否需要先停再重启 daemon(macOS launchd 托管运行中为 true)。
+    pub launch_at_login_restart_required: bool,
+    pub upgrade_auto: bool,
+    pub document_comments_enabled: Layered<bool>,
     pub cot_visible: Layered<bool>,
     pub hide_thinking: Layered<bool>,
     pub cot_tool_details: Layered<bool>,
@@ -39,6 +43,8 @@ pub(crate) enum SettingKey {
     Sentinel,
     ShowCounts,
     LaunchAtLogin,
+    UpgradeAuto,
+    DocumentCommentsEnabled,
     CotVisible,
     HideThinking,
     CotToolDetails,
@@ -53,6 +59,8 @@ impl SettingKey {
             "sentinel" => Self::Sentinel,
             "show_counts" => Self::ShowCounts,
             "launch_at_login" => Self::LaunchAtLogin,
+            "upgrade_auto" => Self::UpgradeAuto,
+            "document_comments_enabled" => Self::DocumentCommentsEnabled,
             "cot_visible" => Self::CotVisible,
             "hide_thinking" => Self::HideThinking,
             "cot_tool_details" => Self::CotToolDetails,
@@ -70,6 +78,7 @@ pub(crate) enum SettingChange {
     Sentinel(SentinelMode),
     ShowCounts(bool),
     LaunchAtLogin(bool),
+    UpgradeAuto(bool),
     Messaging(MessagingKey, MessagingValue),
 }
 
@@ -82,6 +91,7 @@ pub(crate) enum SentinelMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MessagingKey {
+    DocumentCommentsEnabled,
     CotVisible,
     HideThinking,
     CotToolDetails,
@@ -99,6 +109,7 @@ pub(crate) enum MessagingValue {
 impl MessagingKey {
     fn field(self) -> &'static str {
         match self {
+            Self::DocumentCommentsEnabled => "document_comments_enabled",
             Self::CotVisible => "cot_visible",
             Self::HideThinking => "hide_thinking",
             Self::CotToolDetails => "cot_tool_details",
@@ -111,6 +122,7 @@ impl MessagingKey {
     /// 这一项在合并后的消息层里是什么值。`idle_retire_secs` 关 = 0。
     fn resolved(self, m: &Messaging) -> MessagingValue {
         match self {
+            Self::DocumentCommentsEnabled => MessagingValue::Flag(m.document_comments_enabled),
             Self::CotVisible => MessagingValue::Flag(m.cot_visible),
             Self::HideThinking => MessagingValue::Flag(m.hide_thinking),
             Self::CotToolDetails => MessagingValue::Flag(m.cot_tool_details),
@@ -124,6 +136,7 @@ impl MessagingKey {
 
     fn overridden_in(self, o: &MessagingOverride) -> bool {
         match self {
+            Self::DocumentCommentsEnabled => o.document_comments_enabled.is_some(),
             Self::CotVisible => o.cot_visible.is_some(),
             Self::HideThinking => o.hide_thinking.is_some(),
             Self::CotToolDetails => o.cot_tool_details.is_some(),
@@ -160,6 +173,10 @@ impl SettingChange {
             }),
             SettingKey::ShowCounts => Self::ShowCounts(flag()?),
             SettingKey::LaunchAtLogin => Self::LaunchAtLogin(flag()?),
+            SettingKey::UpgradeAuto => Self::UpgradeAuto(flag()?),
+            SettingKey::DocumentCommentsEnabled => {
+                messaging_flag(MessagingKey::DocumentCommentsEnabled)?
+            }
             SettingKey::CotVisible => messaging_flag(MessagingKey::CotVisible)?,
             SettingKey::HideThinking => messaging_flag(MessagingKey::HideThinking)?,
             SettingKey::CotToolDetails => messaging_flag(MessagingKey::CotToolDetails)?,
@@ -177,8 +194,13 @@ impl SettingChange {
     }
 }
 
-/// 读出 Menu Bar 设置区要显示的全部值。`launch_at_login` 由调用方读(它在自启状态文件里)。
-pub(crate) fn read(cfg: &Config, reg: &Registry, launch_at_login: bool) -> MenubarSettings {
+/// 读出 Menu Bar 设置区要显示的全部值。自启状态与托管重启动作判据由调用方传入。
+pub(crate) fn read(
+    cfg: &Config,
+    reg: &Registry,
+    launch_at_login: bool,
+    launch_at_login_restart_required: bool,
+) -> MenubarSettings {
     let mut global = builtin_messaging();
     global.apply(&cfg.messaging);
     let overridden_by = |key: MessagingKey| -> Vec<String> {
@@ -202,6 +224,12 @@ pub(crate) fn read(cfg: &Config, reg: &Registry, launch_at_login: bool) -> Menub
         sentinel: crate::observe::fleet_snapshot::sentinel_mode(&cfg.sentinel),
         show_counts: cfg.menubar.show_counts(),
         launch_at_login,
+        launch_at_login_restart_required,
+        upgrade_auto: cfg.upgrade.auto,
+        document_comments_enabled: layered(
+            global.document_comments_enabled,
+            MessagingKey::DocumentCommentsEnabled,
+        ),
         cot_visible: layered(global.cot_visible, MessagingKey::CotVisible),
         hide_thinking: layered(global.hide_thinking, MessagingKey::HideThinking),
         cot_tool_details: layered(global.cot_tool_details, MessagingKey::CotToolDetails),
@@ -238,6 +266,11 @@ pub(crate) fn apply_to_config(path: &Path, change: &SettingChange) -> anyhow::Re
             })
         }
         SettingChange::LaunchAtLogin(_) => bail!(summon_i18n::format!("r180279261a")),
+        SettingChange::UpgradeAuto(on) => {
+            set_section_key(path, "upgrade", "auto", &on.to_string(), |c| {
+                c.upgrade.auto == on
+            })
+        }
         SettingChange::Messaging(key, value) => {
             let literal = match value {
                 MessagingValue::Flag(on) => on.to_string(),
@@ -272,17 +305,27 @@ mod tests {
     fn reads_the_machine_layer_and_names_agents_that_override_it() {
         let cfg = config(
             "sentinel:\n  enabled: true\n  dry_run: true\nmenubar:\n  show_counts: false\n\
-             messaging:\n  cot_tool_details: true\n  idle_ttl_secs: 3600\n",
+             upgrade:\n  auto: true\n\
+             messaging:\n  document_comments_enabled: false\n  cot_tool_details: true\n  idle_ttl_secs: 3600\n",
         );
         let reg = registry(vec![
-            agent("name: a\nmessaging:\n  cot_tool_details: false\n"),
+            agent("name: a\nmessaging:\n  cot_tool_details: false\n  document_comments_enabled: true\n"),
             agent("name: b\n"),
             agent("name: c\nmessaging:\n  cot_tool_details: true\n  idle_retire_secs: 60\n"),
         ]);
-        let s = read(&cfg, &reg, true);
+        let s = read(&cfg, &reg, true, true);
         assert_eq!(s.sentinel, "dry-run");
         assert!(!s.show_counts);
         assert!(s.launch_at_login);
+        assert!(s.launch_at_login_restart_required);
+        assert!(s.upgrade_auto);
+        assert_eq!(
+            s.document_comments_enabled,
+            Layered {
+                value: false,
+                overridden_by: vec!["a".into()]
+            }
+        );
         assert_eq!(
             s.cot_tool_details,
             Layered {
@@ -331,29 +374,40 @@ mod tests {
         };
         set("sentinel", "dry-run");
         set("show_counts", "off");
+        set("upgrade_auto", "on");
+        set("document_comments_enabled", "off");
         set("hide_thinking", "on");
         set("idle_ttl_secs", "604800");
         set("idle_retire_secs", "3600");
         let cfg: Config = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let s = read(&cfg, &registry(Vec::new()), false);
+        let s = read(&cfg, &registry(Vec::new()), false, false);
         assert_eq!(s.sentinel, "dry-run");
         assert!(!s.show_counts);
+        assert!(s.upgrade_auto);
+        assert!(!s.document_comments_enabled.value);
         assert!(s.hide_thinking.value);
         assert_eq!(s.idle_ttl_secs.value, 604_800);
         assert_eq!(s.idle_retire_secs.value, 3600);
 
         set("sentinel", "on");
+        set("upgrade_auto", "off");
+        set("document_comments_enabled", "on");
         set("idle_retire_secs", "0");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# owner 的注释\npoll_ms: 400\n"), "{text}");
         let cfg: Config = serde_yaml::from_str(&text).unwrap();
-        let s = read(&cfg, &registry(Vec::new()), false);
+        let s = read(&cfg, &registry(Vec::new()), false, false);
         assert_eq!(s.sentinel, "on");
+        assert!(!s.upgrade_auto);
+        assert!(s.document_comments_enabled.value);
         assert_eq!(s.idle_retire_secs.value, 0);
 
         set("sentinel", "off");
         let cfg: Config = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(read(&cfg, &registry(Vec::new()), false).sentinel, "off");
+        assert_eq!(
+            read(&cfg, &registry(Vec::new()), false, false).sentinel,
+            "off"
+        );
     }
 
     #[test]
@@ -366,12 +420,14 @@ mod tests {
 
     #[test]
     fn json_contract_uses_the_cli_key_names() {
-        let s = read(&config(""), &registry(Vec::new()), false);
+        let s = read(&config(""), &registry(Vec::new()), false, true);
         let json = serde_json::to_value(&s).unwrap();
         for key in [
             "sentinel",
             "show_counts",
             "launch_at_login",
+            "upgrade_auto",
+            "document_comments_enabled",
             "cot_visible",
             "hide_thinking",
             "cot_tool_details",
@@ -383,6 +439,8 @@ mod tests {
             // 读出来的键都能原样拿去写。
             SettingKey::parse(key).unwrap();
         }
+        assert_eq!(json["launch_at_login_restart_required"], true);
         assert!(json["cot_visible"]["overridden_by"].is_array());
+        assert!(json["document_comments_enabled"]["overridden_by"].is_array());
     }
 }

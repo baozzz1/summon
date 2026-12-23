@@ -17,6 +17,9 @@ struct MenubarSettings: Decodable, Equatable, Sendable {
     let sentinel: String
     let showCounts: Bool
     let launchAtLogin: Bool
+    let launchAtLoginRestartRequired: Bool
+    let upgradeAuto: Bool
+    let documentCommentsEnabled: Layered<Bool>
     let cotVisible: Layered<Bool>
     let hideThinking: Layered<Bool>
     let cotToolDetails: Layered<Bool>
@@ -28,6 +31,9 @@ struct MenubarSettings: Decodable, Equatable, Sendable {
         case sentinel
         case showCounts = "show_counts"
         case launchAtLogin = "launch_at_login"
+        case launchAtLoginRestartRequired = "launch_at_login_restart_required"
+        case upgradeAuto = "upgrade_auto"
+        case documentCommentsEnabled = "document_comments_enabled"
         case cotVisible = "cot_visible"
         case hideThinking = "hide_thinking"
         case cotToolDetails = "cot_tool_details"
@@ -87,16 +93,20 @@ enum SettingsLayout {
             toggle(L10n.text("mea93d6a2"), key: "cot_tool_details", s?.cotToolDetails),
             toggle(L10n.text("m4387e5d3"), key: "badge_effort", s?.badgeEffort),
         ]
+        let automation = [
+            toggle(
+                L10n.text("m_auto_upgrade"), key: "upgrade_auto",
+                s.map { .init(value: $0.upgradeAuto, overriddenBy: []) }
+            ),
+            toggle(L10n.text("m_doc_comments"), key: "document_comments_enabled", s?.documentCommentsEnabled),
+        ]
         let menubar = [
             toggle(L10n.text("mc3ea5bf7"), key: "show_counts", s.map { .init(value: $0.showCounts, overriddenBy: []) }),
-            toggle(
-                L10n.text("m7f88308e"), key: "launch_at_login",
-                s.map { .init(value: $0.launchAtLogin, overriddenBy: []) }
-            ),
         ]
         return [
             SettingRow(id: "sentinel", label: L10n.text("m8ea9bd0d"), choices: sentinel),
             SettingRow(id: "feishu", label: L10n.text("m448eff16"), choices: feishu),
+            SettingRow(id: "automation", label: L10n.text("m_automation"), choices: automation),
             SettingRow(
                 id: "idle_retire",
                 label: presetLabel(L10n.text("m2b92a365"), s?.idleRetireSecs.value, autoExitPresets),

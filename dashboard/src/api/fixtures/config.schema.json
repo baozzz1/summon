@@ -1540,6 +1540,20 @@
         "write": "form"
       },
       {
+        "description": "新版发布满 min_age_hours 且整机连续空闲 idle_minutes 后自动换代；主版本变化不自动跟。",
+        "effect": "next_poll",
+        "group": "advanced",
+        "key": "upgrade.auto",
+        "kind": "bool",
+        "label": "自动升级",
+        "layers": [
+          "global"
+        ],
+        "preview": false,
+        "sensitive": false,
+        "write": "form"
+      },
+      {
         "description": "agent.yaml 中的 name，与飞书身份绑定；如需修改，请重新运行 summon bind。",
         "effect": "restart",
         "group": "agent_identity",

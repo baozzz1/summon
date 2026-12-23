@@ -49,8 +49,10 @@ struct UsageWindow: Decodable, Sendable {
         case missingUsageTurns = "missing_usage_turns"
     }
 
-    static let labels = [("24h", L10n.text("m324f17e9")), ("7d", L10n.text("m8a28e5fd")),
-                         ("30d", L10n.text("mea8721e4")), ("all", L10n.text("md81ae686"))]
+    static var labels: [(String, String)] {
+        [("24h", L10n.text("m324f17e9")), ("7d", L10n.text("m8a28e5fd")),
+         ("30d", L10n.text("mea8721e4")), ("all", L10n.text("md81ae686"))]
+    }
 
     var totalTokens: UInt64? {
         spend.map { $0.tokens.values.reduce(0, +) }
@@ -102,4 +104,17 @@ struct UsageSpend: Decodable, Sendable {
     let tokens: [String: UInt64]
     let cost: Cost
     let unpriced: Unpriced?
+}
+
+enum UsageSummary {
+    static func menuTitle(usage: UsageSnapshot?, error: String?) -> String {
+        if error != nil {
+            return L10n.text("m_usage_menu_status", [L10n.text("mca184496")])
+        }
+        guard let usage else {
+            return L10n.text("m_usage_menu_status", [L10n.text("mba3bbbe1")])
+        }
+        let amount = usage.windows.first { $0.key == "24h" }?.amount ?? L10n.text("m638d55f9")
+        return L10n.text("m_usage_menu_24h", [amount])
+    }
 }
