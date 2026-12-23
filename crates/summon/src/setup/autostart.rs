@@ -169,7 +169,7 @@ pub fn disable_bootout_running(stop_timeout: std::time::Duration) -> anyhow::Res
 
     if running.is_none() {
         let deadline = std::time::Instant::now() + stop_timeout;
-        while crate::runtime::daemon::daemon_lock_held().unwrap_or(false) {
+        while crate::runtime::daemon::daemon_lock_held().unwrap_or(true) {
             if std::time::Instant::now() >= deadline {
                 anyhow::bail!(summon_i18n::format!(
                     "autostart.bootout_wait_timeout",

@@ -2502,14 +2502,13 @@ fn menubar_cmd(cfg: &Config, action: MenubarAction) -> anyhow::Result<()> {
         } => {
             use crate::setup::menubar_settings::{apply_to_config, SettingChange, SettingKey};
             let parsed = SettingChange::parse(SettingKey::parse(&key)?, &value)?;
-            if restart && parsed != SettingChange::LaunchAtLogin(false) {
-                anyhow::bail!(summon_i18n::text!("menubar.set.restart_invalid"));
-            }
+            validate_menubar_set_restart(&parsed, restart)?;
             match parsed {
                 // 开机自启走 `summon autostart` 同一条路(含补存 PATH),保留现有的 keep_alive。
                 SettingChange::LaunchAtLogin(false) if restart => {
-                    let booted_out =
-                        crate::setup::autostart::disable_bootout_running(DAEMON_STOP_TIMEOUT)?;
+                    let booted_out = crate::setup::autostart::disable_bootout_running(
+                        DAEMON_RESTART_STOP_TIMEOUT,
+                    )?;
                     println!("{}", summon_i18n::format!("r0bd50d3402"));
                     if booted_out {
                         daemon_start()?;
@@ -2538,6 +2537,16 @@ fn menubar_cmd(cfg: &Config, action: MenubarAction) -> anyhow::Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_menubar_set_restart(
+    change: &crate::setup::menubar_settings::SettingChange,
+    restart: bool,
+) -> anyhow::Result<()> {
+    if restart && *change != crate::setup::menubar_settings::SettingChange::LaunchAtLogin(false) {
+        anyhow::bail!(summon_i18n::text!("menubar.set.restart_invalid"));
     }
     Ok(())
 }
@@ -7475,7 +7484,8 @@ mod tests {
     /// 开 sentinel 之前先补全它要的 lark-cli 身份(这份身份只有 sentinel 用):补不全就不开。
     #[test]
     fn enabling_sentinel_first_ensures_the_lark_cli_identity() {
-        let cli = include_str!("cli.rs");
+        let src = include_str!("cli.rs");
+        let cli = &src[..src.find("#[cfg(test)]\nmod tests {").expect("test module")];
         let set = &cli[cli
             .find("SentinelAction::Set { enabled, dry_run } => {")
             .unwrap()..];
@@ -7491,7 +7501,7 @@ mod tests {
             .expect("写 enabled 开关");
         assert!(ensure < write);
         // Menu Bar 设置区是另一个能开 sentinel 的入口,同一道检查。
-        let menubar = &cli[cli.find("MenubarAction::Set { key, value } => {").unwrap()..];
+        let menubar = &cli[cli.find("MenubarAction::Set {").unwrap()..];
         let check = menubar
             .find("ensure_sentinel_identity(cfg, false)?;")
             .expect("Menu Bar 开 sentinel 前也要检查 lark-cli 身份");
@@ -7950,6 +7960,15 @@ mod tests {
             }
             _ => panic!("应解析成 menubar set --restart"),
         }
+        use crate::setup::menubar_settings::{SettingChange, SettingKey};
+        let off = SettingChange::parse(SettingKey::LaunchAtLogin, "off").unwrap();
+        let on = SettingChange::parse(SettingKey::LaunchAtLogin, "on").unwrap();
+        let upgrade = SettingChange::parse(SettingKey::UpgradeAuto, "on").unwrap();
+        assert!(validate_menubar_set_restart(&off, true).is_ok());
+        assert!(validate_menubar_set_restart(&off, false).is_ok());
+        assert!(validate_menubar_set_restart(&on, true).is_err());
+        assert!(validate_menubar_set_restart(&upgrade, true).is_err());
+        assert!(validate_menubar_set_restart(&upgrade, false).is_ok());
     }
 
     /// Menu Bar 拼的就是这几个参数;默认是退出、遇到在跑的轮不动手。
