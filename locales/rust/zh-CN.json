@@ -1,4 +1,5 @@
 {
+  "reconnect.history": "读取机器人所在群的全部消息，用于断线后补拉群历史。未授权时群消息仍可通过长连接接收 @",
   "interaction.progress": "首张进度卡",
   "interaction.reply": "首条回复",
   "interaction.read": "最终回复到已读",
