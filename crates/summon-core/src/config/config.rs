@@ -990,8 +990,6 @@ fn default_headless_stall_secs() -> NonZeroU64 {
     NonZeroU64::new(1800).expect(summon_i18n::text!("r2051d621d2"))
 }
 
-/// `idle_retire_secs` 的兜底默认(1 天)。真相源仍是 `messaging.default.yaml`(86400);
-/// 供 `Messaging` 缺字段反序列化时保持与内置默认一致。
 /// 反序列化「键存在但值可为 `null`」的双层 `Option`:只要字段出现在 YAML 中就返回外层 `Some`,
 /// 使显式 `null` 落为 `Some(None)`、与字段缺失(`None`)可区分。
 fn deserialize_some_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -1002,6 +1000,8 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+/// `idle_retire_secs` 的兜底默认(1 天)。真相源仍是 `messaging.default.yaml`(86400);
+/// 供 `Messaging` 缺字段反序列化时保持与内置默认一致。
 fn default_idle_retire_secs() -> Option<u64> {
     Some(86400)
 }
@@ -1499,7 +1499,11 @@ pub struct MessagingOverride {
     /// 双层 Option:外层「是否显式写了该键」,内层「秒数或显式 `null`(=关)」。
     /// 借助 [`deserialize_some_option`],YAML 里显式写 `idle_retire_secs: null` 落 `Some(None)`
     /// (关闭),写 `0` 落 `Some(Some(0))`(同样由 `idle_retire()` 过滤为关),缺省落 `None`(继承)。
-    #[serde(default, deserialize_with = "deserialize_some_option")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some_option"
+    )]
     pub idle_retire_secs: Option<Option<u64>>,
     /// 单层 Option + **0 表示关**:缺省(`None`)继承默认 3300,`0` 走 `timer_idle_retire()` 过滤为关。
     pub timer_idle_retire_secs: Option<u64>,
@@ -2946,6 +2950,10 @@ sentinel:
         // idle_retire_secs 覆盖矩阵:缺省继承 86400、显式 null 与 0 均关闭、正整数覆盖。
         let omitted: MessagingOverride = serde_yaml::from_str("{}").unwrap();
         assert_eq!(omitted.idle_retire_secs, None);
+        let round_trip: MessagingOverride =
+            serde_yaml::from_str(&serde_yaml::to_string(&MessagingOverride::default()).unwrap())
+                .unwrap();
+        assert_eq!(round_trip.idle_retire_secs, None);
         let mut m = builtin_messaging();
         m.apply(&omitted);
         assert_eq!(m.idle_retire(), Some(Duration::from_secs(86400)));
