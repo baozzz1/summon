@@ -14911,7 +14911,7 @@ fn resume_pending_turn_with_sources(
         }
     };
     let driver = CliDriver::from_kind(agent.cli_kind());
-    let decision = summon_core::pending::resume_decision(driver, p.session_id.is_some());
+    let decision = p.decision_for(driver);
     use summon_core::pending::ResumeDecision;
     if matches!(decision, ResumeDecision::Drop) {
         log(&summon_i18n::format!("rf6146dbd28", agent.name));
@@ -22436,6 +22436,11 @@ mod tests {
     }
 
     #[test]
+    fn resumed_turn_traex_entry_sends_the_live_credential_to_the_provider() {
+        resumed_turn_provider_entry("traex", true);
+    }
+
+    #[test]
     fn resumed_turn_cursor_cold_entry_sends_live_credentials_and_primer() {
         resumed_turn_provider_entry("cursor", false);
     }
@@ -22468,7 +22473,8 @@ mod tests {
             marker = quote(&marker),
             release = quote(&release)
         );
-        let script = if cli == "codex" {
+        let is_app_server = matches!(cli, "codex" | "traex");
+        let script = if is_app_server {
             crate::test_support::write_fake_app_server(tmp.path(), &cases)
         } else {
             // 读写的文件都在脚本旁边:`provider-ready` 即 `marker`,`provider-release` 即 `release`。
@@ -22525,7 +22531,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"d
             .unwrap();
         pending.delivery_scope = scope.clone();
         pending.cli = cli.into();
-        pending.session_id = has_sid.then(|| if cli == "codex" { "th-1" } else { "sid-1" }.into());
+        pending.session_id = has_sid.then(|| if is_app_server { "th-1" } else { "sid-1" }.into());
         pending.partial = "fixture partial answer".into();
         let peers =
             crate::runtime::peers_store::PeersStore::new(tmp.path().join("peers").join(&scope));
@@ -22611,7 +22617,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"d
             let context = store
                 .load_by_turn_id(&live_id, now_unix_ms() as i64)
                 .unwrap();
-            let prompt = if cli == "codex" {
+            let prompt = if is_app_server {
                 let log =
                     std::fs::read_to_string(crate::test_support::fake_rpc_server_log(tmp.path()))
                         .unwrap();
