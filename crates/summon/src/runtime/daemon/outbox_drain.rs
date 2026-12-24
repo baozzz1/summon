@@ -2013,6 +2013,19 @@ fn reconcile_stale_bridge_identities(reg: &Registry, store: &crate::bridge::stor
     }
 }
 
+fn checkpoint_allows_exact_resume(
+    checkpoint: &summon_core::pending::PendingTurn,
+    agent: &Agent,
+    delivery_scope: &str,
+    chat_id: &str,
+    chat_type: &str,
+) -> bool {
+    let driver = summon_core::driver::CliDriver::from_kind(agent.cli_kind());
+    checkpoint.resumable_in_context(delivery_scope, &agent.name, chat_id, chat_type)
+        && checkpoint.cli == agent.cli_kind()
+        && checkpoint.decision_for(driver) != summon_core::pending::ResumeDecision::Drop
+}
+
 /// 起 outbox 消费者 drain 线程(detached,fire-and-forget)。启动先清一次过期归档,然后每
 /// `TICK_MS` 一 tick 投递到期事件,直到 `shutdown` 置位退出。整段错误只 log,绝不 panic/阻塞 daemon。
 /// 启动时入站 WAL 收尾。**每次启动都跑**,按**消息粒度**(`classify_inbox_recovery`)决定每条:
@@ -2027,19 +2040,6 @@ fn reconcile_stale_bridge_identities(reg: &Registry, store: &crate::bridge::stor
 ///
 /// 「恢复」按钮经 `InboxWal::read()` 回退 consumed/ 仍能取回原 Inbound 重注入。
 ///
-fn checkpoint_allows_exact_resume(
-    checkpoint: &summon_core::pending::PendingTurn,
-    agent: &Agent,
-    delivery_scope: &str,
-    chat_id: &str,
-    chat_type: &str,
-) -> bool {
-    let driver = summon_core::driver::CliDriver::from_kind(agent.cli_kind());
-    checkpoint.resumable_in_context(delivery_scope, &agent.name, chat_id, chat_type)
-        && checkpoint.cli == agent.cli_kind()
-        && checkpoint.decision_for(driver) != summon_core::pending::ResumeDecision::Drop
-}
-
 /// `clean_record` 是上一代的优雅停机记录:接管的新鲜度判据要它的 `stopped_at_secs`。
 /// 没有(硬崩 / 旧格式)则按 0 —— 锚点自动判过期,谁都不接管。
 pub(super) fn boot_recover_inbox(

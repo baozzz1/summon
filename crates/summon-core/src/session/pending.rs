@@ -107,9 +107,13 @@ impl PendingTurn {
                 .all(|(index, id)| !self.inbox_message_ids[..index].contains(id))
     }
 
-    /// 该 checkpoint 按所属 CLI 能力与 session_id 是否能自动续跑。
+    /// 该 checkpoint 按所属 CLI 能力与非空 session_id 是否能自动续跑。
     pub fn decision_for(&self, driver: CliDriver) -> ResumeDecision {
-        resume_decision(driver, self.session_id.is_some())
+        let has_sid = self
+            .session_id
+            .as_deref()
+            .is_some_and(|sid| !sid.trim().is_empty());
+        resume_decision(driver, has_sid)
     }
 }
 
@@ -309,6 +313,27 @@ mod tests {
         assert_eq!(
             resume_decision(CliDriver::Traex, false),
             ResumeDecision::Drop
+        );
+        let mut p = PendingTurn {
+            kind: PendingTurnKind::Chat,
+            delivery_scope: "app".into(),
+            agent_name: "coder".into(),
+            inbox_message_ids: vec!["om_1".into()],
+            resume_authorized: true,
+            chat_id: "oc_x".into(),
+            chat_type: "group".into(),
+            cli: "traex".into(),
+            prompt: "hi".into(),
+            session_id: Some("   ".into()),
+            partial: String::new(),
+        };
+        assert_eq!(p.decision_for(CliDriver::Traex), ResumeDecision::Drop);
+        p.session_id = Some(String::new());
+        assert_eq!(p.decision_for(CliDriver::Codex), ResumeDecision::Drop);
+        p.session_id = Some("th_1".into());
+        assert_eq!(
+            p.decision_for(CliDriver::Traex),
+            ResumeDecision::CodexResume
         );
     }
 
