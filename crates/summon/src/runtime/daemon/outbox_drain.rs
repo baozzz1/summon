@@ -2013,6 +2013,19 @@ fn reconcile_stale_bridge_identities(reg: &Registry, store: &crate::bridge::stor
     }
 }
 
+fn checkpoint_allows_exact_resume(
+    checkpoint: &summon_core::pending::PendingTurn,
+    agent: &Agent,
+    delivery_scope: &str,
+    chat_id: &str,
+    chat_type: &str,
+) -> bool {
+    let driver = summon_core::driver::CliDriver::from_kind(agent.cli_kind());
+    checkpoint.resumable_in_context(delivery_scope, &agent.name, chat_id, chat_type)
+        && checkpoint.cli == agent.cli_kind()
+        && checkpoint.decision_for(driver) != summon_core::pending::ResumeDecision::Drop
+}
+
 /// 起 outbox 消费者 drain 线程(detached,fire-and-forget)。启动先清一次过期归档,然后每
 /// `TICK_MS` 一 tick 投递到期事件,直到 `shutdown` 置位退出。整段错误只 log,绝不 panic/阻塞 daemon。
 /// 启动时入站 WAL 收尾。**每次启动都跑**,按**消息粒度**(`classify_inbox_recovery`)决定每条:
@@ -2113,12 +2126,13 @@ pub(super) fn boot_recover_inbox(
         let has_pending_json = pending.is_some();
         let has_exact_resume = match pending.as_ref() {
             Some(checkpoint)
-                if checkpoint.resumable_in_context(
+                if checkpoint_allows_exact_resume(
+                    checkpoint,
+                    agent,
                     &delivery_scope,
-                    &agent_name,
                     &chat_id,
                     &chat_type,
-                ) && checkpoint.cli == agent.cli_kind() =>
+                ) =>
             {
                 wal.resume_sources_match(
                     &agent_name,
@@ -4487,6 +4501,39 @@ mod tests {
         let d = classify_inbox_recovery(vec![rec("om_1", 1000, false)], false, false, false, true);
         assert_eq!(ids(&d.reinject), vec!["om_1"]);
         assert!(d.reattach.is_empty());
+    }
+
+    #[test]
+    fn exact_resume_gate_requires_non_drop_decision_for_traex_and_codex() {
+        for cli in ["traex", "codex"] {
+            let agent: Agent =
+                serde_yaml::from_str(&format!("name: worker\nruntime:\n  cli: {cli}\n")).unwrap();
+            let with_sid = summon_core::pending::PendingTurn {
+                kind: summon_core::pending::PendingTurnKind::Chat,
+                delivery_scope: "scope-1".into(),
+                agent_name: "worker".into(),
+                inbox_message_ids: vec!["om_1".into()],
+                resume_authorized: true,
+                chat_id: "oc_1".into(),
+                chat_type: "group".into(),
+                cli: cli.into(),
+                prompt: "run".into(),
+                session_id: Some("tid-1".into()),
+                partial: String::new(),
+            };
+            assert!(
+                checkpoint_allows_exact_resume(&with_sid, &agent, "scope-1", "oc_1", "group"),
+                "{cli} 带 session_id 应走自动续跑"
+            );
+            let without_sid = summon_core::pending::PendingTurn {
+                session_id: None,
+                ..with_sid
+            };
+            assert!(
+                !checkpoint_allows_exact_resume(&without_sid, &agent, "scope-1", "oc_1", "group"),
+                "{cli} 缺 session_id 会被 Drop，启动恢复必须退回人工恢复卡而非静默吞消息"
+            );
+        }
     }
 
     #[test]

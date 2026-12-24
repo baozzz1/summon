@@ -8657,6 +8657,60 @@ fn pending_chats_on_disk_lists_interrupted_chats_for_boot_resume() {
 }
 
 #[test]
+fn pending_chats_on_disk_lists_traex_checkpoint_for_boot_resume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut agent: Agent =
+        serde_yaml::from_str("name: traex-bot\nruntime:\n  cli: traex\n").unwrap();
+    agent.dir = tmp.path().join("agents").join(&agent.name);
+    std::fs::create_dir_all(&agent.dir).unwrap();
+    std::fs::create_dir_all(agent.state_dir()).unwrap();
+    let wal = crate::runtime::inbox_wal::InboxWal::new(tmp.path().join("inbox"));
+
+    let ok_tag = chat_tag("group", "oc_traex_ok");
+    let pending = summon_core::pending::PendingTurn {
+        kind: summon_core::pending::PendingTurnKind::Chat,
+        delivery_scope: "test-scope".into(),
+        agent_name: "traex-bot".into(),
+        inbox_message_ids: vec!["om_ok".into()],
+        resume_authorized: true,
+        chat_id: "oc_traex_ok".into(),
+        chat_type: "group".into(),
+        cli: "traex".into(),
+        prompt: "继续执行".into(),
+        session_id: Some("tid-traex-1".to_string()),
+        partial: String::new(),
+    };
+    crate::runtime::inflight::write_pending(&agent.state_dir(), &ok_tag, &pending).unwrap();
+    let inbound = Inbound {
+        anchor_message_id: None,
+        chat_id: "oc_traex_ok".into(),
+        chat_type: Some("group".into()),
+        text: "继续执行".into(),
+        sender: "ou_1".into(),
+        sender_union_id: String::new(),
+        sender_type: String::new(),
+        message_id: "om_ok".into(),
+        parent_id: None,
+        thread_id: None,
+        root_id: None,
+        mentions: Vec::new(),
+        resources: Vec::new(),
+        create_time_ms: 1,
+        replayed: false,
+        reattach: false,
+    };
+    wal.append("traex-bot", "test-scope", &inbound).unwrap();
+    wal.mark_started("traex-bot", "test-scope", "om_ok")
+        .unwrap();
+
+    assert_eq!(
+        pending_chats_on_disk(&agent, "test-scope", &wal),
+        vec![("oc_traex_ok".to_string(), "group".to_string())]
+    );
+    assert!(crate::runtime::inflight::pending_exists(&agent.state_dir(), &ok_tag).unwrap());
+}
+
+#[test]
 fn pending_scan_discards_old_or_legacy_scope_before_worker_spawn() {
     let tmp = tempfile::tempdir().unwrap();
     let mut agent: Agent = serde_yaml::from_str("name: nimbus").unwrap();
