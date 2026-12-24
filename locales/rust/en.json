@@ -159,7 +159,7 @@
   "r274de273ca": "Total comment drafting timeout; default 300 seconds; global or per-agent override",
   "r7a38b29bb8": "Enable document comment drafting and approved replies; configurable globally or per agent; disabling stops drafting and publishing",
   "r3396d10fbc": "Inject feed summary conventions into the agent primer (on by default; per-chat override allowed; trailing tags are still stripped)",
-  "r6ccc5ae717": "Reaction key → meaning map, used to render the emoji file",
+  "r6ccc5ae717": "Reaction key → meaning map (merges per key; empty string clears a key), used to render the emoji file",
   "re6d3665a2b": "The `!` interruption prefix has been removed; this key has no effect",
   "r55aece3019": "Run the user's statusLine command in Claude sessions started by summon (off by default; enabling it forwards statusLine data to the configured platform)",
   "r5c07b8b656": "Cursor personal quota query (badge “quota N%”): enabled (on by default, queries only sessions with quota display enabled), interval_secs (minimum interval per credential source, default 600), token_command (custom credentials; otherwise use cursor-agent login)",

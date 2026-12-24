@@ -159,7 +159,7 @@
   "r274de273ca": "评论起草总时限，默认300秒，支持全局和单agent覆盖",
   "r7a38b29bb8": "文档评论起草与审批回复开关；支持全局和单个 agent 配置，关闭时停止起草和发布",
   "r3396d10fbc": "是否给 agent 注入 feed 总结 PRIMER 段(默认开;可 per-chat 覆盖,回复末尾的标签照常摘除)",
-  "r6ccc5ae717": "表情 key → 中文含义映射,emoji 文件渲染用",
+  "r6ccc5ae717": "表情 key → 含义映射（按 key 增量合并，写空串清除该 key），emoji 文件渲染用",
   "re6d3665a2b": "`!` 前缀打断已整体删除;该键无效",
   "r55aece3019": "summon 起的 claude 会话里是否照常执行用户自己的 statusLine 命令(默认关;开=statusLine 会继续往它对接的平台透传数据)",
   "r5c07b8b656": "Cursor 个人额度查询(角标「quota N%」):enabled 总开关(默认开,实际只查打开了「额度显示」的会话)、interval_secs 同一凭据来源的最小间隔(默认 600)、token_command 自定义凭据来源(不写=读 cursor-agent 登录态)",

@@ -1255,7 +1255,15 @@ impl Messaging {
             self.reactions = v.clone();
         }
         if let Some(v) = &o.reaction_meanings {
-            self.reaction_meanings = v.clone();
+            // per-key merge(不整表替换):用户只需覆写单个表情含义,未写到的 key 继续继承内置表
+            // 并随二进制升级拿到修正;写空串可清除单个 key 的含义,避免渲染出空括号。
+            for (key, meaning) in v {
+                if meaning.trim().is_empty() {
+                    self.reaction_meanings.remove(key);
+                } else {
+                    self.reaction_meanings.insert(key.clone(), meaning.clone());
+                }
+            }
         }
         if let Some(v) = &o.default_reaction {
             self.default_reaction = v.clone();
@@ -2175,6 +2183,63 @@ sentinel:
             m.default_model_by_cli.get("claude").map(String::as_str),
             Some("claude-opus-5")
         );
+    }
+
+    #[test]
+    fn reaction_meanings_override_merges_per_key_and_empty_removes_key() {
+        let mut m = builtin_messaging();
+        let builtin_thumbsup = m
+            .reaction_meanings
+            .get("THUMBSUP")
+            .cloned()
+            .expect("内置默认应含 THUMBSUP");
+        assert!(m.reaction_meanings.contains_key("TOASTED"));
+
+        // 全局层只改 OK，其余内置含义必须保留。
+        let mut global_override = HashMap::new();
+        global_override.insert("OK".to_string(), "收到".to_string());
+        m.apply(&MessagingOverride {
+            reaction_meanings: Some(global_override),
+            ..Default::default()
+        });
+        assert_eq!(
+            m.reaction_meanings.get("OK").map(String::as_str),
+            Some("收到")
+        );
+        assert_eq!(
+            m.reaction_meanings.get("THUMBSUP").map(String::as_str),
+            Some(builtin_thumbsup.as_str()),
+            "只覆写单个 key 不应抹掉其他内置含义"
+        );
+
+        // agent 层叠加上层，同时允许空串清除单个 key。
+        let mut agent_override = HashMap::new();
+        agent_override.insert("THANKS".to_string(), "多谢".to_string());
+        agent_override.insert("TOASTED".to_string(), "   ".to_string());
+        m.apply(&MessagingOverride {
+            reaction_meanings: Some(agent_override),
+            ..Default::default()
+        });
+        assert_eq!(
+            m.reaction_meanings.get("OK").map(String::as_str),
+            Some("收到")
+        );
+        assert_eq!(
+            m.reaction_meanings.get("THANKS").map(String::as_str),
+            Some("多谢")
+        );
+        assert!(
+            !m.reaction_meanings.contains_key("TOASTED"),
+            "空串/纯空白应移除对应 key 的含义"
+        );
+
+        // 空 map 覆盖不清空既有含义。
+        let count_before = m.reaction_meanings.len();
+        m.apply(&MessagingOverride {
+            reaction_meanings: Some(HashMap::new()),
+            ..Default::default()
+        });
+        assert_eq!(m.reaction_meanings.len(), count_before);
     }
 
     #[test]

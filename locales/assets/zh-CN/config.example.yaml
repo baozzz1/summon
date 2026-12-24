@@ -6,7 +6,7 @@
 #   # 冷启只发一次的输出约定;{emoji_file} 运行时替换成本地 emoji 候选文件路径。
 #   system_prompt: "……{emoji_file}……"
 #   # 表情安全集:daemon 校验用。默认 = 飞书全大写安全集(约 100 个)。
-#   reactions: [OK, THUMBSUP, THANKS, DONE, THINKING, ERROR]
+#   reactions: [OK, THUMBSUP, THANKS, DONE, THINKING, Alarm]
 #   working_reaction: OnIt   # 收到消息即贴
 #   done_reaction: DONE      # 任务完成补
 #   prompt_template: "{source}:「{text}」"

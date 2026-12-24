@@ -263,7 +263,7 @@ Use exact chat IDs from `summon chat-id --turn-id <current credential>` in that 
 | document_comments_owner_mentions_enabled | false; allow owner document access for explicit mentions, global/agent |
 | document_comment_timeout_secs | 300 positive seconds; global/agent |
 | codex_platform_tools | false; native preview/react/send_image; new session required |
-| reactions / reaction_meanings | safe set and meanings from installed version; reactions guide |
+| reactions / reaction_meanings | safe set and meanings from installed version; reaction_meanings merges per key (omitted keys inherit built-ins; empty string clears a key); reactions guide |
 | default_reaction / working_reaction / done_reaction / interrupted_reaction | OK / OnIt / DONE / SILENT |
 | prompt_template | localized source/text template with source, who, text, chat placeholders |
 | session_exited | per-reason text overrides |
