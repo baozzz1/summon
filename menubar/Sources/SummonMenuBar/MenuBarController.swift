@@ -132,7 +132,7 @@ func quitMenuItem(target: AnyObject?) -> NSMenuItem {
 ///
 /// 1. 会话一栏:按 Leaked / Waiting / Working / Idle 分组,一个 (群, agent) 一行;全部空闲时附带无会话 agent 计数。
 /// 2. 文档评论(有才出现)。
-/// 3. daemon 行:运行时长 + 开机自启开关 + 起停按钮。
+/// 3. daemon 区:第一行运行时长(或错误),第二行开机自启开关 + 起停按钮。
 /// 4. 二级子菜单区:估算费用(标题带 24h 金额)、设置(胶囊行)、外部会话(有才出现)。
 /// 5. Dashboard…(daemon 在跑时)/ Refresh / Quit。
 ///
@@ -174,6 +174,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var optionKeyTimer: Timer?
     private var idleAgentsItem: NSMenuItem?
 
+    private var daemonStatusItem: NSMenuItem?
     private var daemonRowView: ChipRowView?
     private var daemonActionInFlight = false
     private var daemonDetail = ""
@@ -731,6 +732,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         commentItems.removeAll()
         sectionHeaders.removeAll()
         idleAgentsItem = nil
+        daemonStatusItem = nil
         daemonRowView = nil
         settingsMenuItem = nil
         settingRowViews.removeAll()
@@ -824,21 +826,15 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    /// daemon 行:左边是运行时长(动作进行中/刚完成时原地切为状态文案),右边是开机自启开关与起停动作。
+    /// daemon 区:第一行运行时长(或错误),第二行另起一排开机自启与起停胶囊(右侧留出进度提示)。
     private func addDaemonRow() {
-        let status = statusLine()
-        let label = DaemonRowLayout.label(statusLine: status, detail: daemonDetail)
-        let labelColumn = [
-            status,
-            label,
-            L10n.text("m_autostart_disabling"),
-        ].map(ChipLayout.labelWidth).max() ?? ChipLayout.labelWidth(label)
+        daemonStatusItem = addDisabled(statusLine())
         let chips = daemonRowChips()
         let view = ChipRowView(
-            label: label,
-            labelColumn: labelColumn,
+            label: "",
+            labelColumn: 0,
             chips: chips,
-            detail: ""
+            detail: daemonDetail
         ) { [weak self] index in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -852,6 +848,18 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+        let detailSamples = [
+            daemonDetail,
+            L10n.text("m75d0f146"),
+            L10n.text("m_autostart_enabling"),
+            L10n.text("m_autostart_disabling"),
+            L10n.text("m_autostart_on"),
+            L10n.text("m_autostart_off"),
+        ]
+        let reservedWidth = detailSamples
+            .map { ChipLayout.rowWidth(labelColumn: 0, chips: chips, detail: $0) }
+            .max() ?? view.frame.size.width
+        view.frame.size.width = max(view.frame.size.width, reservedWidth)
         daemonRowView = view
         let item = NSMenuItem()
         item.view = view
@@ -868,10 +876,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func configureDaemonRow() {
+        daemonStatusItem?.title = statusLine()
         daemonRowView?.configure(
-            label: DaemonRowLayout.label(statusLine: statusLine(), detail: daemonDetail),
+            label: "",
             chips: daemonRowChips(),
-            detail: ""
+            detail: daemonDetail
         )
     }
 

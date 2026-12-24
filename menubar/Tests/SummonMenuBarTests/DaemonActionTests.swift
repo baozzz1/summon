@@ -112,20 +112,21 @@ import Testing
 }
 
 @MainActor
-@Test func daemonRowShowsTransientDetailInLabelWithoutInflatingRowWidth() {
-    #expect(DaemonRowLayout.label(statusLine: "summon · up 18h 21m", detail: "") == "summon · up 18h 21m")
-    #expect(DaemonRowLayout.label(statusLine: "summon · up 18h 21m", detail: "Restarting…") == "Restarting…")
+@Test func daemonControlsRowAlignsFlushLeftAndStaysCompactWithCompactUptime() {
+    let uptimeHoursZh = LocaleState.render("md426ce3b", language: "zh-CN", args: ["18", "21"])
+    let uptimeDaysZh = LocaleState.render("mb5067bf8", language: "zh-CN", args: ["3", "2"])
+    #expect(LocaleState.render("m329c5782", language: "zh-CN", args: [uptimeHoursZh]) == "summon · 18h 21m")
+    #expect(LocaleState.render("m329c5782", language: "zh-CN", args: [uptimeDaysZh]) == "summon · 3d 2h")
 
-    let uptimeZh = LocaleState.render("md426ce3b", language: "zh-CN", args: ["18", "21"])
-    let statusZh = LocaleState.render("m329c5782", language: "zh-CN", args: [uptimeZh])
-    #expect(statusZh == "summon · 18h 21m")
     let disablingZh = LocaleState.render("m_autostart_disabling", language: "zh-CN", args: [])
     let chipsZh = [
         Chip(title: LocaleState.render("m7f88308e", language: "zh-CN", args: []), selected: true, enabled: true, toolTip: nil),
         Chip(title: LocaleState.render("m6b4c3354", language: "zh-CN", args: []), selected: false, enabled: true, toolTip: nil),
         Chip(title: LocaleState.render("m2c58de95", language: "zh-CN", args: []), selected: false, enabled: true, toolTip: nil),
     ]
-    let labelColumn = [statusZh, disablingZh].map(ChipLayout.labelWidth).max() ?? 0
-    let width = ChipLayout.rowWidth(labelColumn: labelColumn, chips: chipsZh, detail: "")
-    #expect(width < 360, "中文运行态 daemon 行宽应控制在 360pt 内,避免撑宽主菜单: \(width)")
+    let rects = ChipLayout.chipRects(chipsZh, labelColumn: 0, in: NSRect(x: 0, y: 0, width: 320, height: ChipLayout.height))
+    #expect(rects.first?.minX == MenuButtonView.leading, "无标签按钮行应与上下文字项左对齐")
+
+    let width = ChipLayout.rowWidth(labelColumn: 0, chips: chipsZh, detail: disablingZh)
+    #expect(width < 340, "独立按钮行含右侧状态提示仍应小于 340pt,不撑宽主菜单: \(width)")
 }
