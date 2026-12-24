@@ -217,7 +217,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 | `document_comments_owner_mentions_enabled` | `false`；owner 明确 @当前 bot 时允许使用用户文档权限，支持全局和单 agent 配置 |
 | `document_comment_timeout_secs` | `300`；单次评论起草总时限，正整数秒，支持全局和单 agent 配置 |
 | `codex_platform_tools` | `true`；Codex/Traex 原生注册 preview、react、send_image，需新建会话 |
-| `reactions` / `reaction_meanings` | 表情安全集及含义，按安装版本内置表；查 `summon guide reactions` |
+| `reactions` / `reaction_meanings` | 表情安全集及含义，按安装版本内置表；`reaction_meanings` 按 key 增量合并（未写 key 继承内置，写空串 `""` 清除该 key）；查 `summon guide reactions` |
 | `default_reaction` / `working_reaction` / `done_reaction` / `interrupted_reaction` | `OK` / `OnIt` / `DONE` / `SILENT` |
 | `prompt_template` | `{source}:「{text}」`；每轮消息模板，可用 `{source}`、`{who}`、`{text}`、`{chat}` |
 | `session_exited` | 按退出原因覆盖说明文案，字段见下文 |

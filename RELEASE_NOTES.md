@@ -10,6 +10,14 @@
 发版时把条目移到新的版本节，写明版本号和日期，再保留空的「未发布」节；发版步骤见 CLAUDE.md。
 每条说明用户能做什么或哪个问题得到修复；有配置开关、默认值变化、兼容限制时一并写明。 -->
 
+### 改进
+
+- `messaging.reaction_meanings` 改为按 key 增量合并（`builtin → config.yaml → agent.yaml`）：只覆写配置中出现的 key，未写到的 key 继续继承内置表与升级更新；将某个 key 设为 `""` 可清除其含义。
+
+### 修复
+
+- 修正内置飞书表情对照表（`locales/assets/{zh-CN,en}/messaging.default.yaml`）、表情速查手册与控制台退路字符中多处与飞书实际图标不符的中英文含义（如 `TOASTED` 为「衰」、`HUSKY` 为「翻白眼」、`JIAYI` 为「+1」、`ERROR` 为「呃 / 黑线」、`BLUSH` 为「呲牙笑」、`SCOWL` 为「发呆」、`ENOUGH` 为「笑哭」、`SMUG` 为「哼 / 撇嘴」、`RAINBOWPUKE` 为「彩虹」等）。
+
 ## 0.7.25 · 2026-12-24
 
 ### 改进

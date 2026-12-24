@@ -30,7 +30,7 @@
         "value": "FISTBUMP"
       },
       {
-        "label": "加油",
+        "label": "加一 / +1 / 附议",
         "value": "JIAYI"
       },
       {
@@ -42,11 +42,11 @@
         "value": "LGTM"
       },
       {
-        "label": "拍手",
+        "label": "欢呼 / 喝彩",
         "value": "CLAP"
       },
       {
-        "label": "表扬",
+        "label": "给力 / 点赞 / 表扬",
         "value": "PRAISE"
       },
       {
@@ -62,7 +62,7 @@
         "value": "SMILE"
       },
       {
-        "label": "害羞",
+        "label": "呲牙笑 / 咧嘴笑",
         "value": "BLUSH"
       },
       {
@@ -70,11 +70,11 @@
         "value": "LAUGH"
       },
       {
-        "label": "得意地笑",
+        "label": "坏笑 / 偷着乐",
         "value": "SMIRK"
       },
       {
-        "label": "笑死",
+        "label": "笑哭 / 笑死",
         "value": "LOL"
       },
       {
@@ -86,15 +86,15 @@
         "value": "JOYFUL"
       },
       {
-        "label": "轻笑",
+        "label": "偷笑 / 窃笑",
         "value": "CHUCKLE"
       },
       {
-        "label": "眨眼",
+        "label": "调皮 / 眨眼吐舌",
         "value": "WINK"
       },
       {
-        "label": "骄傲",
+        "label": "酷 / 得意 / 骄傲",
         "value": "PROUD"
       },
       {
@@ -110,7 +110,7 @@
         "value": "LOVE"
       },
       {
-        "label": "比心 / 喜欢",
+        "label": "爱心 / 喜欢",
         "value": "HEART"
       },
       {
@@ -126,15 +126,15 @@
         "value": "HUG"
       },
       {
-        "label": "安慰",
+        "label": "摸头 / 安慰",
         "value": "COMFORT"
       },
       {
-        "label": "痴迷",
+        "label": "色 / 花痴 / 痴迷",
         "value": "OBSESSED"
       },
       {
-        "label": "流口水",
+        "label": "花痴 / 爱慕（爱心眼）",
         "value": "DROOL"
       },
       {
@@ -150,27 +150,27 @@
         "value": "THINKING"
       },
       {
-        "label": "恶作剧",
+        "label": "坏笑 / 狡黠笑 / 恶作剧",
         "value": "TRICK"
       },
       {
-        "label": "不高兴",
+        "label": "发呆 / 呆住",
         "value": "SCOWL"
       },
       {
-        "label": "受够了",
+        "label": "笑哭 / 别逗了 / 笑死",
         "value": "ENOUGH"
       },
       {
-        "label": "什么？",
+        "label": "疑问 / 什么？",
         "value": "WHAT"
       },
       {
-        "label": "安静",
+        "label": "闭嘴 / 沉默",
         "value": "SILENT"
       },
       {
-        "label": "挥手",
+        "label": "挥手 / 再见",
         "value": "WAVE"
       },
       {
@@ -186,7 +186,7 @@
         "value": "CRY"
       },
       {
-        "label": "流泪",
+        "label": "破涕为笑 / 喜极而泣",
         "value": "TEARS"
       },
       {
@@ -198,7 +198,7 @@
         "value": "WHIMPER"
       },
       {
-        "label": "哭哭啼啼",
+        "label": "泪目 / 快哭了",
         "value": "BLUBBER"
       },
       {
@@ -218,7 +218,7 @@
         "value": "XBLUSH"
       },
       {
-        "label": "皱眉",
+        "label": "苦笑 / 尴尬笑",
         "value": "FROWN"
       },
       {
@@ -226,15 +226,15 @@
         "value": "DIZZY"
       },
       {
-        "label": "疯了",
+        "label": "抓狂 / 崩溃",
         "value": "CRAZY"
       },
       {
-        "label": "得意",
+        "label": "哼 / 撇嘴 / 不满",
         "value": "SMUG"
       },
       {
-        "label": "傲慢",
+        "label": "不爽 / 烦躁 / 怒视",
         "value": "HAUGHTY"
       },
       {
@@ -242,11 +242,11 @@
         "value": "LOOKDOWN"
       },
       {
-        "label": "无聊",
+        "label": "呆滞猫 / 无语 / 呆住",
         "value": "DULL"
       },
       {
-        "label": "看一眼",
+        "label": "斜眼看 / 暗中观察（狗）",
         "value": "GLANCE"
       },
       {
@@ -254,7 +254,7 @@
         "value": "ANGRY"
       },
       {
-        "label": "锤子",
+        "label": "敲打 / 挨锤",
         "value": "HAMMER"
       },
       {
@@ -306,39 +306,39 @@
         "value": "SPITBLOOD"
       },
       {
-        "label": "彩虹吐",
+        "label": "彩虹",
         "value": "RAINBOWPUKE"
       },
       {
-        "label": "被背叛",
+        "label": "气愤 / 怒视 / 被背叛",
         "value": "BETRAYED"
       },
       {
-        "label": "干杯",
+        "label": "衰 / 焦了 / 倒霉",
         "value": "TOASTED"
       },
       {
-        "label": "无辜笑",
+        "label": "傻笑 / 憨笑 / 天真笑",
         "value": "INNOCENTSMILE"
       },
       {
-        "label": "挑逗",
+        "label": "鬼脸 / 调皮 / 略略略",
         "value": "TEASE"
       },
       {
-        "label": "炫耀",
+        "label": "装酷 / 炫耀",
         "value": "SHOWOFF"
       },
       {
-        "label": "沙哑",
+        "label": "翻白眼 / 白眼",
         "value": "HUSKY"
       },
       {
-        "label": "有钱",
+        "label": "发财 / 见钱眼开",
         "value": "MONEY"
       },
       {
-        "label": "幸运",
+        "label": "福 / 好运",
         "value": "LUCK"
       },
       {
@@ -366,7 +366,7 @@
         "value": "GIFT"
       },
       {
-        "label": "啤酒",
+        "label": "啤酒 / 干杯",
         "value": "BEER"
       },
       {
@@ -414,7 +414,7 @@
         "value": "CLEAVER"
       },
       {
-        "label": "耳机",
+        "label": "戴耳机 / 客服",
         "value": "HEADSET"
       },
       {
@@ -422,7 +422,7 @@
         "value": "HEARTBROKEN"
       },
       {
-        "label": "出错 / 抱歉",
+        "label": "呃 / 黑线 / 汗颜",
         "value": "ERROR"
       },
       {
@@ -482,7 +482,7 @@
         "value": "Hundred"
       },
       {
-        "label": "敬礼 / 致敬",
+        "label": "抱拳 / 拱手 / 致敬",
         "value": "SALUTE"
       },
       {
@@ -514,7 +514,7 @@
         "value": "Coffee"
       },
       {
-        "label": "牛 / 很棒",
+        "label": "酷 / 很棒",
         "value": "AWESOMEN"
       },
       {
@@ -534,11 +534,11 @@
         "value": "Delighted"
       },
       {
-        "label": "吃东西 / 吃瓜",
+        "label": "干饭 / 吃饭",
         "value": "EatingFood"
       },
       {
-        "label": "满月脸",
+        "label": "满月脸 / 微笑凝视",
         "value": "FullMoonFace"
       },
       {
@@ -574,7 +574,7 @@
         "value": "EYESCLOSED"
       },
       {
-        "label": "棕色狗 / 狗狗",
+        "label": "狗头 / 斜眼狗",
         "value": "SLIGHT"
       },
       {
@@ -598,7 +598,7 @@
         "value": "BubbleTea"
       },
       {
-        "label": "鸡腿",
+        "label": "加鸡腿 / 鸡腿",
         "value": "Drumstick"
       },
       {
@@ -618,7 +618,7 @@
         "value": "StickyRiceBalls"
       },
       {
-        "label": "金币 / 财运",
+        "label": "发财 / 财运",
         "value": "FORTUNE"
       },
       {

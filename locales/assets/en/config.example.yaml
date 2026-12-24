@@ -8,7 +8,7 @@
 #   # Custom base primer; built-in protocol remains authoritative.
 #   system_prompt: "...{emoji_file}..."
 #   # Case-sensitive safe reaction set; see summon guide reactions.
-#   reactions: [OK, THUMBSUP, THANKS, DONE, THINKING, ERROR]
+#   reactions: [OK, THUMBSUP, THANKS, DONE, THINKING, Alarm]
 #   working_reaction: OnIt
 #   done_reaction: DONE
 #   prompt_template: "{source}: {text}"
