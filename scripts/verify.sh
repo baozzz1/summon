@@ -8,6 +8,7 @@ echo "[1/8] script tests"
 bash scripts/test-codesign.sh
 bash scripts/test-deploy-daemon-restore.sh
 python3 scripts/tests/test_check_public_content.py
+python3 scripts/tests/test_ci_scope.py
 bash scripts/tests/test-github-release-package.sh
 bash scripts/tests/test-github-release-on-main.sh
 python3 scripts/tests/test_github_release_manifest.py

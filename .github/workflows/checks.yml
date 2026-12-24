@@ -10,15 +10,49 @@ permissions:
   contents: read
 
 jobs:
-  source:
-    strategy:
-      fail-fast: false
-      matrix:
-        # macos-15 是 arm64,与发布工作流构建 macOS 包的 runner 相同。
-        os: [ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run_linux: ${{ steps.scope.outputs.run_linux }}
+      run_macos: ${{ steps.scope.outputs.run_macos }}
+    steps:
+      # 完整历史用于计算 PR 的 merge-base 改动列表，避免受 main 新提交干扰。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publication content & CI scope tests
+        run: |
+          python3 scripts/check-public-content.py
+          python3 scripts/tests/test_check_public_content.py
+          python3 scripts/tests/test_ci_scope.py
+      - name: Determine CI scope
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/ci_scope.py \
+            --event "$EVENT_NAME" \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --github-output "$GITHUB_OUTPUT"
+
+  source-linux:
+    name: source (ubuntu-latest)
+    needs: changes
+    # changes 失败时（如隐私检查命中）显式触发并立刻失败，防止分支保护把 skipped 视为通过。
+    if: ${{ (success() && needs.changes.outputs.run_linux == 'true') || (failure() && needs.changes.result == 'failure') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - name: Propagate changes failure
+        if: ${{ needs.changes.result != 'success' }}
+        run: |
+          echo "::error::changes job failed"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -30,14 +64,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       # 会话测试要起真的 tmux,Go 协议测试从 Rust 测试里调 `go test`;工作流文件的检查要 PyYAML。
       - name: Test dependencies
-        run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            brew install tmux
-            # runner 上的 python3 来自 Homebrew,受 PEP 668 保护,装进用户目录要显式放行。
-            python3 -m pip install --user --break-system-packages pyyaml
-          else
-            sudo apt-get update && sudo apt-get install -y tmux python3-yaml
-          fi
+        run: sudo apt-get update && sudo apt-get install -y tmux python3-yaml
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: sidecar/feishu-connector/go.mod
@@ -63,6 +90,64 @@ jobs:
         run: |
           bash scripts/test-codesign.sh
           bash scripts/test-deploy-daemon-restore.sh
+          python3 scripts/tests/test_ci_scope.py
+          bash scripts/tests/test-github-release-package.sh
+          bash scripts/tests/test-github-release-on-main.sh
+          python3 scripts/tests/test_github_release_manifest.py
+          python3 scripts/tests/test_github_release_pack.py
+          python3 scripts/tests/test_github_release_info.py
+          python3 scripts/tests/test_github_release_plan.py
+          python3 scripts/tests/test_github_release_publish.py
+          python3 scripts/tests/test_github_release_workflow.py
+          python3 scripts/tests/test_install_script.py
+
+  source-macos:
+    name: source (macos-15)
+    needs: changes
+    if: ${{ needs.changes.outputs.run_macos == 'true' }}
+    # macos-15 是 arm64,与发布工作流构建 macOS 包的 runner 相同。
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Publication content
+        run: |
+          python3 scripts/check-public-content.py
+          python3 scripts/tests/test_check_public_content.py
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Test dependencies
+        run: |
+          brew install tmux
+          # runner 上的 python3 来自 Homebrew,受 PEP 668 保护,装进用户目录要显式放行。
+          python3 -m pip install --user --break-system-packages pyyaml
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: sidecar/feishu-connector/go.mod
+          cache: false
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest
+      - name: Rust checks
+        run: |
+          cargo +stable fmt --all -- --check
+          cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+          cargo +stable nextest run --workspace --all-targets --locked --retries 2
+          cargo +stable build --release --locked
+      - name: Go sidecar
+        working-directory: sidecar/feishu-connector
+        run: |
+          go test ./...
+          go test -race ./...
+          go vet ./...
+          go build -trimpath -o ../../target/release/summon-sidecar .
+      - name: Script checks
+        run: |
+          bash scripts/test-codesign.sh
+          bash scripts/test-deploy-daemon-restore.sh
+          python3 scripts/tests/test_ci_scope.py
           bash scripts/tests/test-github-release-package.sh
           bash scripts/tests/test-github-release-on-main.sh
           python3 scripts/tests/test_github_release_manifest.py
@@ -73,12 +158,10 @@ jobs:
           python3 scripts/tests/test_github_release_workflow.py
           python3 scripts/tests/test_install_script.py
       - name: macOS Menu Bar
-        if: runner.os == 'macOS'
         run: |
           swift test --package-path menubar
           swift build --package-path menubar -c release
       # 发布工作流的临时签名钥匙串:用一次性的自签证书走导入、钉住中间证书、清理。会改用户钥匙串
       # 搜索列表(结束时恢复),只在 CI 的 runner 上跑。
       - name: Signing keychain
-        if: runner.os == 'macOS'
         run: bash scripts/tests/test-macos-keychain.sh

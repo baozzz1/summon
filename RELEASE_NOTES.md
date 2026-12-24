@@ -16,6 +16,7 @@
 
 - 支持 `traex` 会话在 daemon 优雅停机或升级重启被打断后自动续跑，并将启动恢复闸门与续跑决策收口到同一判断，避免空 `session_id` 检查点误触恢复。
 - 优化内置消息默认配置：Claude 模型候选改为 `opus` / `fable` / `sonnet`（默认 `opus`），`idle_ttl_secs` 设为 `3300`（55 分钟），`idle_retire_secs` 默认 `86400`（1 天），`idle_scan_secs` 默认 `60`，`tool_trail` 与 `codex_platform_tools` 默认开启。
+- 优化 PR 阶段 `checks` CI 范围：按改动涉及的平台代码决定是否触发 `ubuntu-latest` 与 `macos-15` 任务（纯文档改动仅跑隐私检查，纯跨平台/版本号升级 PR 跳过 `macos-15`，纯 macOS Menu Bar 或签名脚本 PR 跳过 `ubuntu-latest`；推送至 `main` 与手动触发仍双端全量运行）。
 - `messaging.reaction_meanings` 改为按 key 增量合并（`builtin → config.yaml → agent.yaml`）：只覆写配置中出现的 key，未写到的 key 继续继承内置表与升级更新；将某个 key 设为 `""` 可清除其含义。
 
 ### 修复
