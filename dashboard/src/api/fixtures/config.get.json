@@ -794,7 +794,7 @@
       },
       {
         "editable": true,
-        "effective": false,
+        "effective": true,
         "key": "messaging.tool_trail",
         "overridden_by": [],
         "source": "builtin",
@@ -826,7 +826,7 @@
       },
       {
         "editable": true,
-        "effective": 86400,
+        "effective": 3300,
         "key": "messaging.idle_ttl_secs",
         "overridden_by": [],
         "source": "builtin",
@@ -874,7 +874,7 @@
       },
       {
         "editable": true,
-        "effective": 300,
+        "effective": 60,
         "key": "messaging.idle_scan_secs",
         "overridden_by": [],
         "source": "builtin",
@@ -978,7 +978,7 @@
       },
       {
         "editable": true,
-        "effective": false,
+        "effective": true,
         "key": "messaging.codex_platform_tools",
         "overridden_by": [],
         "source": "builtin",

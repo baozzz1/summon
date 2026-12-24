@@ -774,14 +774,12 @@ pub struct Messaging {
     /// 无头轮真静默上限（正整数秒），在轮启动时冻结。
     #[serde(default = "default_headless_stall_secs")]
     pub headless_stall_secs: NonZeroU64,
-    /// 会话空闲多久**自动退出**(秒);`None` = 永不自动退出(内置默认)。
+    /// 会话空闲多久**自动退出**(秒);默认 `Some(86400)`(1 天),`Some(0)` 或 `None` 表示关闭。
     ///
     /// 退出语义是「退出续聊」——保留 resume 记录、只释放会话进程(claude 的 tmux / codex、
     /// cursor 跨轮存活的 RPC 会话),下条消息按原生 resume 接回上下文,不是重置。
-    /// **这是唯一由扫描线程发起的会话终止**,与 CLAUDE.md 第一红线「回收/空闲扫描从不擅杀」
-    /// 是 owner 2026-08-12 显式授权的例外,因此:
-    /// - 默认 `None`(fail-closed):不写这行的机器行为逐字节不变;
-    /// - 判据全部为真才动手,任一条证不了就跳过(见 `should_retire_idle_session`)。
+    /// 判据全部为真才动手,任一条证不了就跳过(见 `should_retire_idle_session`)。
+    #[serde(default = "default_idle_retire_secs")]
     pub idle_retire_secs: Option<u64>,
     /// **定时任务尾轮**会话空闲多久静默自动退出(秒);`0` = 关。
     ///
@@ -898,10 +896,10 @@ pub struct Messaging {
     /// 只管角标渲染:上下文照常采集,过重提醒卡(60% / 80%)与压缩 / 交接入口都不看它。
     #[serde(default = "default_true")]
     pub badge_ctx: bool,
-    /// 是否强制显示工具轨迹(三行状态栏:**默认 false**)。开 → 即使 thinking 可见(有明文)
-    /// 也渲染工具轨迹;关 → 现状(只有 thinking 不可见时才渲染,给看不到思考的模型补形状)。
-    /// 按 bot 配:agent.yaml 的 `messaging.tool_trail: true` 只影响该 agent。
-    #[serde(default)]
+    /// 是否强制显示工具轨迹(三行状态栏:**默认 true**)。开 → 即使 thinking 可见(有明文)
+    /// 也渲染工具轨迹;关 → 仅在 thinking 不可见时才渲染。
+    /// 按 bot 配:agent.yaml 的 `messaging.tool_trail: false` 只影响该 agent。
+    #[serde(default = "default_true")]
     pub tool_trail: bool,
     /// 会话控制面板上可一键切换的模型预设(扁平回退表;各 CLI 命名空间混在一起,优先用 `models_by_cli`)。
     #[serde(default)]
@@ -912,13 +910,11 @@ pub struct Messaging {
     #[serde(default)]
     pub models_by_cli: HashMap<String, Vec<String>>,
     /// codex/traex 的会话是否把 summon 的平台工具(preview / react / send_image)注册成
-    /// app-server dynamic tools,让模型直接调用。**出厂关**:这三个能力经 CLI 一直可用,
-    /// 打开只是换一条更顺手的通道,而其中两个直接往群里发东西、发出去撤不回来 —— 要不要
-    /// 默认开是 owner 的灰度决定,不是实现的默认值。
+    /// app-server dynamic tools,让模型直接调用。**默认开**。
     ///
     /// 工具定义只在 `thread/start` 注册(`thread/resume` 依赖 rollout 恢复),所以改了它
     /// **要新建会话**才生效:`/quit` 后接回的那条老 thread 上,工具该在的在、该没有的没有。
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub codex_platform_tools: bool,
     /// 按 CLI 种类钉选的**默认**模型(key=cli kind)。候选目录由 backend 自报后,这里是唯一
     /// 还需要人来定的一项:上游换默认模型时不该悄悄换掉主力,钉了就以钉的为准。
@@ -997,6 +993,10 @@ fn default_headless_stall_secs() -> NonZeroU64 {
 /// `timer_idle_retire_secs` 的兜底默认(55min)。真相源仍是 `messaging.default.yaml`(3300);
 /// 这里再兜一层是防某处对 `Messaging` 的部分反序列化把默认「静默变关」——默认开是 owner
 /// 2026-08-13 的显式授权,两处必须一致。
+fn default_idle_retire_secs() -> Option<u64> {
+    Some(86400)
+}
+
 fn default_timer_idle_retire_secs() -> u64 {
     3300
 }
@@ -2124,25 +2124,22 @@ sentinel:
     }
 
     #[test]
-    fn platform_tools_ship_disabled_and_stay_overridable() {
+    fn platform_tools_ship_enabled_and_stay_overridable() {
         let mut m = builtin_messaging();
-        assert!(
-            !m.codex_platform_tools,
-            "出厂必须是关的 —— 这三个工具里两个直接往群里发东西,「要不要默认开」是 owner 的灰度决定"
-        );
+        assert!(m.codex_platform_tools, "codex/traex 原生平台工具默认开");
 
         m.apply(&MessagingOverride {
-            codex_platform_tools: Some(true),
+            codex_platform_tools: Some(false),
             ..Default::default()
         });
         assert!(
-            m.codex_platform_tools,
+            !m.codex_platform_tools,
             "配置里写了就得生效,否则开关等于不存在"
         );
 
-        // 后一层没提这个键时,前一层的值要留着(全局开了、agent.yaml 没提 → 仍然开)。
+        // 后一层没提这个键时,前一层的值要留着(全局关了、agent.yaml 没提 → 仍然关)。
         m.apply(&MessagingOverride::default());
-        assert!(m.codex_platform_tools);
+        assert!(!m.codex_platform_tools);
     }
 
     #[test]
@@ -2544,7 +2541,10 @@ sentinel:
             !m.system_prompt_core.contains("OnIt") && !m.system_prompt_core.contains("DONE"),
             "工程自动维护生命周期表情，agent-facing prompt 不应再介绍对应表情键"
         );
-        assert_eq!(m.idle_ttl_secs, 86400);
+        assert_eq!(m.idle_ttl_secs, 3300);
+        assert_eq!(m.idle_scan_secs, 60);
+        assert_eq!(m.idle_retire_secs, Some(86400));
+        assert!(m.tool_trail);
     }
 
     #[test]
@@ -2934,10 +2934,7 @@ sentinel:
             m.models_for_cli("codex"),
             ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
         );
-        assert_eq!(
-            m.models_for_cli("claude"),
-            ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"]
-        );
+        assert_eq!(m.models_for_cli("claude"), ["opus", "fable", "sonnet"]);
         // cursor 只认 ACP 会话下发的目录,内置不给兜底:目录没拿到时要显出来,不拿猜的表顶上。
         assert!(!m.models_by_cli.contains_key("cursor"));
         assert!(m.models_for_cli("cursor").is_empty());

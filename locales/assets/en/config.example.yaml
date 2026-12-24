@@ -12,14 +12,15 @@
 #   working_reaction: OnIt
 #   done_reaction: DONE
 #   prompt_template: "{source}: {text}"
-#   idle_ttl_secs: 86400     # Idle reminder after this many seconds; 0 is immediate.
-#   idle_scan_secs: 300
+#   idle_ttl_secs: 3300      # Idle reminder after this many seconds (default 55m); 0 is immediate.
+#   idle_scan_secs: 60
+#   idle_retire_secs: 86400  # Idle auto-exit preserving resume (default 1d; 0 disables).
 #   # Per-CLI cold-start candidates. Native catalogs take priority when available;
 #   # Claude has no model catalog API and uses this list. IDs are CLI-specific.
 #   # Supplied CLI buckets merge; omitted buckets inherit built-in defaults.
 #   models_by_cli:
 #     claude:
-#       - claude-opus-5-5
+#       - opus
 #     cursor:
 #       - cursor-grok-4.5-high
 #     codex:
