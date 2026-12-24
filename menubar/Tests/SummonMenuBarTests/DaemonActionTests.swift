@@ -110,3 +110,22 @@ import Testing
     #expect(idle.contains("No session is running a turn"))
     #expect(idle.contains("tmux sessions (claude) are not affected"))
 }
+
+@MainActor
+@Test func daemonRowShowsTransientDetailInLabelWithoutInflatingRowWidth() {
+    #expect(DaemonRowLayout.label(statusLine: "summon · up 18h 21m", detail: "") == "summon · up 18h 21m")
+    #expect(DaemonRowLayout.label(statusLine: "summon · up 18h 21m", detail: "Restarting…") == "Restarting…")
+
+    let uptimeZh = LocaleState.render("md426ce3b", language: "zh-CN", args: ["18", "21"])
+    let statusZh = LocaleState.render("m329c5782", language: "zh-CN", args: [uptimeZh])
+    #expect(statusZh == "summon · 18h 21m")
+    let disablingZh = LocaleState.render("m_autostart_disabling", language: "zh-CN", args: [])
+    let chipsZh = [
+        Chip(title: LocaleState.render("m7f88308e", language: "zh-CN", args: []), selected: true, enabled: true, toolTip: nil),
+        Chip(title: LocaleState.render("m6b4c3354", language: "zh-CN", args: []), selected: false, enabled: true, toolTip: nil),
+        Chip(title: LocaleState.render("m2c58de95", language: "zh-CN", args: []), selected: false, enabled: true, toolTip: nil),
+    ]
+    let labelColumn = [statusZh, disablingZh].map(ChipLayout.labelWidth).max() ?? 0
+    let width = ChipLayout.rowWidth(labelColumn: labelColumn, chips: chipsZh, detail: "")
+    #expect(width < 360, "中文运行态 daemon 行宽应控制在 360pt 内,避免撑宽主菜单: \(width)")
+}

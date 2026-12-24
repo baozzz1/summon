@@ -101,6 +101,11 @@ enum DaemonRowAction: Equatable, Sendable {
 }
 
 enum DaemonRowLayout {
+    /// 进行中或刚完成的结果文案直接显示在标签位,不在胶囊右侧常驻预留空白列撑宽菜单。
+    static func label(statusLine: String, detail: String) -> String {
+        detail.isEmpty ? statusLine : detail
+    }
+
     static func actions(daemonRunning: Bool) -> [DaemonRowAction] {
         [.toggleLaunchAtLogin]
             + DaemonAction.allCases

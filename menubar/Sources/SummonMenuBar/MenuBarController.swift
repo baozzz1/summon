@@ -233,6 +233,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// —— 结构在显示前已定死,后到的数据不会重排它,也就不会有底部那块空白。
     func menuWillOpen(_ menu: NSMenu) {
         isMenuOpen = true
+        if !daemonActionInFlight {
+            daemonDetail = ""
+        }
         optionHeld = NSEvent.modifierFlags.contains(.option)
         rebuildMenu()
         startWatchingOptionKey()
@@ -821,16 +824,21 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    /// daemon 行:左边是运行时长(或错误),右边是开机自启开关与此刻可用的起停动作。
+    /// daemon 行:左边是运行时长(动作进行中/刚完成时原地切为状态文案),右边是开机自启开关与起停动作。
     private func addDaemonRow() {
-        let label = statusLine()
-        let labelColumn = ChipLayout.labelWidth(label)
+        let status = statusLine()
+        let label = DaemonRowLayout.label(statusLine: status, detail: daemonDetail)
+        let labelColumn = [
+            status,
+            label,
+            L10n.text("m_autostart_disabling"),
+        ].map(ChipLayout.labelWidth).max() ?? ChipLayout.labelWidth(label)
         let chips = daemonRowChips()
         let view = ChipRowView(
             label: label,
             labelColumn: labelColumn,
             chips: chips,
-            detail: daemonDetail
+            detail: ""
         ) { [weak self] index in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -844,18 +852,6 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-        let detailSamples = [
-            daemonDetail,
-            L10n.text("m75d0f146"),
-            L10n.text("m_autostart_enabling"),
-            L10n.text("m_autostart_disabling"),
-            L10n.text("m_autostart_on"),
-            L10n.text("m_autostart_off"),
-        ]
-        let reservedWidth = detailSamples
-            .map { ChipLayout.rowWidth(labelColumn: labelColumn, chips: chips, detail: $0) }
-            .max() ?? view.frame.size.width
-        view.frame.size.width = max(view.frame.size.width, reservedWidth)
         daemonRowView = view
         let item = NSMenuItem()
         item.view = view
@@ -873,9 +869,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func configureDaemonRow() {
         daemonRowView?.configure(
-            label: statusLine(),
+            label: DaemonRowLayout.label(statusLine: statusLine(), detail: daemonDetail),
             chips: daemonRowChips(),
-            detail: daemonDetail
+            detail: ""
         )
     }
 
