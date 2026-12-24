@@ -7433,7 +7433,11 @@ fn effective_idle_anchor_advances_with_subagent_activity() {
 #[test]
 fn idle_retire_treats_zero_as_disabled() {
     let mut m = summon_core::config::builtin_messaging();
-    assert_eq!(m.idle_retire(), None, "内置默认必须是关");
+    assert_eq!(
+        m.idle_retire(),
+        Some(Duration::from_secs(86400)),
+        "内置默认 1 天自动退出续聊"
+    );
     m.idle_retire_secs = Some(0);
     assert_eq!(m.idle_retire(), None);
     m.idle_retire_secs = Some(86400);

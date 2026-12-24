@@ -456,11 +456,11 @@ working_reaction: OnIt
 done_reaction: DONE
 interrupted_reaction: SILENT
 prompt_template: '{source}: “{text}”'
-idle_ttl_secs: 86400
-idle_scan_secs: 300
+idle_ttl_secs: 3300
+idle_scan_secs: 60
 headless_stall_secs: 1800
 background_continuation_max_secs: 3600
-idle_retire_secs: null
+idle_retire_secs: 86400
 timer_idle_retire_secs: 3300
 timer_idle_retire_reset: false
 steer_cli_session: true
@@ -477,18 +477,19 @@ badge_effort: true
 badge_cli: true
 badge_model: true
 badge_ctx: true
+tool_trail: true
 models: []
 models_by_cli:
   claude:
-  - claude-opus-5-5
-  - claude-fable-5-2
-  - claude-sonnet-5-5
+  - opus
+  - fable
+  - sonnet
   codex:
   - gpt-5.6-sol
   - gpt-5.6-terra
   - gpt-5.6-luna
   - gpt-5.5
-codex_platform_tools: false
+codex_platform_tools: true
 default_model_by_cli: {}
 efforts:
 - low

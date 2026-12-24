@@ -105,16 +105,16 @@ one-shot mode (Claude / Codex / Traex); Cursor and agy do not support document c
 
 ## Idle and retirement
 
-- `messaging.idle_ttl_secs`: 86400 (one day) before reminder card. Increase when
+- `messaging.idle_ttl_secs`: 3300 (55 minutes) before reminder card. Increase when
   reminders are intrusive; API-billed agents may use 31536000 (one year). **0 means
   immediate reminders, not disabled** (idle > ttl).
-- `messaging.idle_retire_secs`: off by default. Exit idle sessions while preserving
-  resume context for next message. Enable, for example 86400, to reduce memory use.
+- `messaging.idle_retire_secs`: 86400 (one day); **0 disables**. Exit idle sessions
+  while preserving resume context for next message.
 - `messaging.timer_idle_retire_secs`: 3300 (55 minutes); **0 disables**. Scheduled
   tail turns exit silently after this idle duration without reminder cards.
 - `messaging.timer_idle_retire_reset`: false. If true, scheduled retirement closes
   automatic resume; next trigger starts fresh, with /resume restoring the last session.
-- `messaging.idle_scan_secs`: 300 seconds. Exited/archived sessions receive no reminders.
+- `messaging.idle_scan_secs`: 60 seconds. Exited/archived sessions receive no reminders.
 
 ## During turns
 
@@ -137,7 +137,7 @@ one-shot mode (Claude / Codex / Traex); Cursor and agy do not support document c
   thinking remains; short tool descriptions still appear as thinking text. With
   hide_thinking on and tool details off, status, spoken progress, boundaries, and
   interruption notes remain; CoT itself stays enabled.
-- `tool_trail`: false. Force the short tool trajectory even when thinking is visible.
+- `tool_trail`: true. Force the short tool trajectory even when thinking is visible.
 - `background_continuation_max_secs`: 3600; **0 disables**. Maximum wait for background
   commands/subagents before forced settlement. Increase if tasks routinely exceed an hour.
 
@@ -262,7 +262,7 @@ Use exact chat IDs from `summon chat-id --turn-id <current credential>` in that 
 | document_comments_non_owner_enabled | false; respond to non-owner document comments, global/agent |
 | document_comments_owner_mentions_enabled | false; allow owner document access for explicit mentions, global/agent |
 | document_comment_timeout_secs | 300 positive seconds; global/agent |
-| codex_platform_tools | false; native preview/react/send_image; new session required |
+| codex_platform_tools | true; native preview/react/send_image; new session required |
 | reactions / reaction_meanings | safe set and meanings from installed version; reaction_meanings merges per key (omitted keys inherit built-ins; empty string clears a key); reactions guide |
 | default_reaction / working_reaction / done_reaction / interrupted_reaction | OK / OnIt / DONE / SILENT |
 | prompt_template | localized source/text template with source, who, text, chat placeholders |

@@ -774,14 +774,12 @@ pub struct Messaging {
     /// 无头轮真静默上限（正整数秒），在轮启动时冻结。
     #[serde(default = "default_headless_stall_secs")]
     pub headless_stall_secs: NonZeroU64,
-    /// 会话空闲多久**自动退出**(秒);`None` = 永不自动退出(内置默认)。
+    /// 会话空闲多久**自动退出**(秒);默认 `Some(86400)`(1 天),`Some(0)` 或 `None` 表示关闭。
     ///
     /// 退出语义是「退出续聊」——保留 resume 记录、只释放会话进程(claude 的 tmux / codex、
     /// cursor 跨轮存活的 RPC 会话),下条消息按原生 resume 接回上下文,不是重置。
-    /// **这是唯一由扫描线程发起的会话终止**,与 CLAUDE.md 第一红线「回收/空闲扫描从不擅杀」
-    /// 是 owner 2026-08-12 显式授权的例外,因此:
-    /// - 默认 `None`(fail-closed):不写这行的机器行为逐字节不变;
-    /// - 判据全部为真才动手,任一条证不了就跳过(见 `should_retire_idle_session`)。
+    /// 判据全部为真才动手,任一条证不了就跳过(见 `should_retire_idle_session`)。
+    #[serde(default = "default_idle_retire_secs")]
     pub idle_retire_secs: Option<u64>,
     /// **定时任务尾轮**会话空闲多久静默自动退出(秒);`0` = 关。
     ///
@@ -898,10 +896,10 @@ pub struct Messaging {
     /// 只管角标渲染:上下文照常采集,过重提醒卡(60% / 80%)与压缩 / 交接入口都不看它。
     #[serde(default = "default_true")]
     pub badge_ctx: bool,
-    /// 是否强制显示工具轨迹(三行状态栏:**默认 false**)。开 → 即使 thinking 可见(有明文)
-    /// 也渲染工具轨迹;关 → 现状(只有 thinking 不可见时才渲染,给看不到思考的模型补形状)。
-    /// 按 bot 配:agent.yaml 的 `messaging.tool_trail: true` 只影响该 agent。
-    #[serde(default)]
+    /// 是否强制显示工具轨迹(三行状态栏:**默认 true**)。开 → 即使 thinking 可见(有明文)
+    /// 也渲染工具轨迹;关 → 仅在 thinking 不可见时才渲染。
+    /// 按 bot 配:agent.yaml 的 `messaging.tool_trail: false` 只影响该 agent。
+    #[serde(default = "default_true")]
     pub tool_trail: bool,
     /// 会话控制面板上可一键切换的模型预设(扁平回退表;各 CLI 命名空间混在一起,优先用 `models_by_cli`)。
     #[serde(default)]
@@ -912,13 +910,11 @@ pub struct Messaging {
     #[serde(default)]
     pub models_by_cli: HashMap<String, Vec<String>>,
     /// codex/traex 的会话是否把 summon 的平台工具(preview / react / send_image)注册成
-    /// app-server dynamic tools,让模型直接调用。**出厂关**:这三个能力经 CLI 一直可用,
-    /// 打开只是换一条更顺手的通道,而其中两个直接往群里发东西、发出去撤不回来 —— 要不要
-    /// 默认开是 owner 的灰度决定,不是实现的默认值。
+    /// app-server dynamic tools,让模型直接调用。**默认开**。
     ///
     /// 工具定义只在 `thread/start` 注册(`thread/resume` 依赖 rollout 恢复),所以改了它
     /// **要新建会话**才生效:`/quit` 后接回的那条老 thread 上,工具该在的在、该没有的没有。
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub codex_platform_tools: bool,
     /// 按 CLI 种类钉选的**默认**模型(key=cli kind)。候选目录由 backend 自报后,这里是唯一
     /// 还需要人来定的一项:上游换默认模型时不该悄悄换掉主力,钉了就以钉的为准。
@@ -994,9 +990,24 @@ fn default_headless_stall_secs() -> NonZeroU64 {
     NonZeroU64::new(1800).expect(summon_i18n::text!("r2051d621d2"))
 }
 
+/// 反序列化「键存在但值可为 `null`」的双层 `Option`:只要字段出现在 YAML 中就返回外层 `Some`,
+/// 使显式 `null` 落为 `Some(None)`、与字段缺失(`None`)可区分。
+fn deserialize_some_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// `idle_retire_secs` 的兜底默认(1 天)。真相源仍是 `messaging.default.yaml`(86400);
+/// 供 `Messaging` 缺字段反序列化时保持与内置默认一致。
+fn default_idle_retire_secs() -> Option<u64> {
+    Some(86400)
+}
+
 /// `timer_idle_retire_secs` 的兜底默认(55min)。真相源仍是 `messaging.default.yaml`(3300);
-/// 这里再兜一层是防某处对 `Messaging` 的部分反序列化把默认「静默变关」——默认开是 owner
-/// 2026-08-13 的显式授权,两处必须一致。
+/// 这里再兜一层是防某处对 `Messaging` 的部分反序列化把默认「静默变关」——两处必须一致。
 fn default_timer_idle_retire_secs() -> u64 {
     3300
 }
@@ -1286,8 +1297,8 @@ impl Messaging {
         if let Some(v) = o.idle_ttl_secs {
             self.idle_ttl_secs = v;
         }
-        // 覆盖只在**显式写了**这行时生效(内层 Option 也是 Some);写了才等于 owner 在这台机器上
-        // 显式开启自动退出。没写 → 保持内置的「关」。
+        // 覆盖只在**显式写了**这行时生效:缺省(outer None)保留上层值(内置默认 86400);
+        // 显式写 `0` 或 `null`(outer Some(None))均关闭自动退出。
         if let Some(v) = o.idle_retire_secs {
             self.idle_retire_secs = v;
         }
@@ -1493,13 +1504,16 @@ pub struct MessagingOverride {
     pub prompt_template: Option<String>,
     pub idle_ttl_secs: Option<u64>,
     pub headless_stall_secs: Option<NonZeroU64>,
-    /// 双层 Option:外层「这台机器写没写这行」,内层「写的是数还是显式 null(=关)」。
-    /// 少一层就没法表达「显式关掉」,只能靠 0 这种魔数,而 0 在这里另有含义(见 `idle_retire`)。
+    /// 双层 Option:外层「是否显式写了该键」,内层「秒数或显式 `null`(=关)」。
+    /// 借助 [`deserialize_some_option`],YAML 里显式写 `idle_retire_secs: null` 落 `Some(None)`
+    /// (关闭),写 `0` 落 `Some(Some(0))`(同样由 `idle_retire()` 过滤为关),缺省落 `None`(继承)。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some_option"
+    )]
     pub idle_retire_secs: Option<Option<u64>>,
-    /// 单层 Option + **0 表示关**(不学 `idle_retire_secs` 的双层 Option):该字段默认**开**
-    /// (3300),需要一个能落到「关」的显式写法;而 YAML 的 `null` 经 serde 双层 Option 实际
-    /// 落 outer `None`(= 没写),表达不了「显式关」。`0` 走 `timer_idle_retire()` 的过滤,
-    /// 语义干净且解析无歧义。
+    /// 单层 Option + **0 表示关**:缺省(`None`)继承默认 3300,`0` 走 `timer_idle_retire()` 过滤为关。
     pub timer_idle_retire_secs: Option<u64>,
     /// 定时会话空闲归档是否重置。`None` = 没写,跟内置默认(false)。
     pub timer_idle_retire_reset: Option<bool>,
@@ -2132,25 +2146,22 @@ sentinel:
     }
 
     #[test]
-    fn platform_tools_ship_disabled_and_stay_overridable() {
+    fn platform_tools_ship_enabled_and_stay_overridable() {
         let mut m = builtin_messaging();
-        assert!(
-            !m.codex_platform_tools,
-            "出厂必须是关的 —— 这三个工具里两个直接往群里发东西,「要不要默认开」是 owner 的灰度决定"
-        );
+        assert!(m.codex_platform_tools, "codex/traex 原生平台工具默认开");
 
         m.apply(&MessagingOverride {
-            codex_platform_tools: Some(true),
+            codex_platform_tools: Some(false),
             ..Default::default()
         });
         assert!(
-            m.codex_platform_tools,
+            !m.codex_platform_tools,
             "配置里写了就得生效,否则开关等于不存在"
         );
 
-        // 后一层没提这个键时,前一层的值要留着(全局开了、agent.yaml 没提 → 仍然开)。
+        // 后一层没提这个键时,前一层的值要留着(全局关了、agent.yaml 没提 → 仍然关)。
         m.apply(&MessagingOverride::default());
-        assert!(m.codex_platform_tools);
+        assert!(!m.codex_platform_tools);
     }
 
     #[test]
@@ -2609,7 +2620,10 @@ sentinel:
             !m.system_prompt_core.contains("OnIt") && !m.system_prompt_core.contains("DONE"),
             "工程自动维护生命周期表情，agent-facing prompt 不应再介绍对应表情键"
         );
-        assert_eq!(m.idle_ttl_secs, 86400);
+        assert_eq!(m.idle_ttl_secs, 3300);
+        assert_eq!(m.idle_scan_secs, 60);
+        assert_eq!(m.idle_retire_secs, Some(86400));
+        assert!(m.tool_trail);
     }
 
     #[test]
@@ -2974,15 +2988,68 @@ sentinel:
     #[test]
     fn global_messaging_override_merges_onto_builtin() {
         let c: Config =
-            serde_yaml::from_str("messaging:\n  working_reaction: HEART\n  idle_scan_secs: 60")
+            serde_yaml::from_str("messaging:\n  working_reaction: HEART\n  idle_scan_secs: 120")
                 .unwrap();
         assert_eq!(c.messaging.working_reaction.as_deref(), Some("HEART"));
         let mut m = builtin_messaging();
         m.apply(&c.messaging);
         assert_eq!(m.working_reaction, "HEART"); // 覆盖
         assert_eq!(m.done_reaction, "DONE"); // 未指定 → builtin
-        assert_eq!(m.idle_scan_secs, 60);
+        assert_eq!(m.idle_scan_secs, 120);
         assert!(!m.reactions.is_empty()); // 未指定 → builtin 全集
+    }
+
+    #[test]
+    fn messaging_serde_defaults_and_overrides_for_idle_retire_and_tool_trail() {
+        // 缺字段反序列化 Messaging 时,三个带 serde default 的字段仍落回内置默认。
+        let mut raw: serde_yaml::Mapping =
+            serde_yaml::from_str(summon_i18n::include_text!("messaging.default.yaml")).unwrap();
+        for key in ["idle_retire_secs", "tool_trail", "codex_platform_tools"] {
+            raw.remove(serde_yaml::Value::String(key.to_string()));
+        }
+        let partial: Messaging = serde_yaml::from_value(serde_yaml::Value::Mapping(raw)).unwrap();
+        assert_eq!(partial.idle_retire_secs, Some(86400));
+        assert!(partial.tool_trail);
+        assert!(partial.codex_platform_tools);
+
+        // idle_retire_secs 覆盖矩阵:缺省继承 86400、显式 null 与 0 均关闭、正整数覆盖。
+        let omitted: MessagingOverride = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(omitted.idle_retire_secs, None);
+        let round_trip: MessagingOverride =
+            serde_yaml::from_str(&serde_yaml::to_string(&MessagingOverride::default()).unwrap())
+                .unwrap();
+        assert_eq!(round_trip.idle_retire_secs, None);
+        let mut m = builtin_messaging();
+        m.apply(&omitted);
+        assert_eq!(m.idle_retire(), Some(Duration::from_secs(86400)));
+
+        let explicit_null: MessagingOverride =
+            serde_yaml::from_str("idle_retire_secs: null\n").unwrap();
+        assert_eq!(explicit_null.idle_retire_secs, Some(None));
+        let mut m = builtin_messaging();
+        m.apply(&explicit_null);
+        assert_eq!(m.idle_retire(), None);
+
+        let explicit_zero: MessagingOverride =
+            serde_yaml::from_str("idle_retire_secs: 0\n").unwrap();
+        assert_eq!(explicit_zero.idle_retire_secs, Some(Some(0)));
+        let mut m = builtin_messaging();
+        m.apply(&explicit_zero);
+        assert_eq!(m.idle_retire(), None);
+
+        let custom: MessagingOverride = serde_yaml::from_str("idle_retire_secs: 3600\n").unwrap();
+        let mut m = builtin_messaging();
+        m.apply(&custom);
+        assert_eq!(m.idle_retire(), Some(Duration::from_secs(3600)));
+
+        // tool_trail 默认 true,可被覆盖为 false 并在空覆盖下保持 false。
+        let disable_trail: MessagingOverride = serde_yaml::from_str("tool_trail: false\n").unwrap();
+        let mut m = builtin_messaging();
+        assert!(m.tool_trail);
+        m.apply(&disable_trail);
+        assert!(!m.tool_trail);
+        m.apply(&MessagingOverride::default());
+        assert!(!m.tool_trail);
     }
 
     #[test]
@@ -2999,10 +3066,7 @@ sentinel:
             m.models_for_cli("codex"),
             ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
         );
-        assert_eq!(
-            m.models_for_cli("claude"),
-            ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"]
-        );
+        assert_eq!(m.models_for_cli("claude"), ["opus", "fable", "sonnet"]);
         // cursor 只认 ACP 会话下发的目录,内置不给兜底:目录没拿到时要显出来,不拿猜的表顶上。
         assert!(!m.models_by_cli.contains_key("cursor"));
         assert!(m.models_for_cli("cursor").is_empty());

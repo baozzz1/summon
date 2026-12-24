@@ -526,8 +526,8 @@ prompt_template: "{source}:「{text}」"
 # 会话空闲多久发提示卡片(秒);dispatcher 空闲扫描节拍(秒)。
 # 各捕获模式一视同仁:claude 的 tmux、codex/cursor 的常驻 RPC 与 cursor/agy 的无头 CLI Session
 # 卡上的退出/保活语义相同(compact 在无头 CLI 上如实回执不支持)。
-idle_ttl_secs: 86400
-idle_scan_secs: 300
+idle_ttl_secs: 3300
+idle_scan_secs: 60
 # 无头轮真静默上限（正整数秒）。全局或agent覆盖，下一轮生效。
 headless_stall_secs: 1800
 
@@ -536,20 +536,17 @@ headless_stall_secs: 1800
 # 永久挂起。0 = 关(不续跑)。只对 claude/Transcript 生效。
 background_continuation_max_secs: 3600
 
-# 会话空闲多久**自动退出**(秒)。null = 关(内置默认),不写这行的机器行为逐字节不变。
+# 会话空闲多久**自动退出**(秒)。默认 86400(1 天);写 0 显式关闭。
 #
 # 退出语义是「退出续聊」:保留 resume 记录、只释放会话进程(claude 的 tmux / codex、cursor
 # 跨轮存活的 RPC 会话 / cursor、agy 的无头 CLI Session),下条消息按 CLI 原生 resume 接回上下文 —— 不是重置,不丢对话。
 # 动机是 claude 每个会话常驻 600-900MB,挂一周的群会把内存吃干,而它们的上下文其实躺在
 # 盘上、随时接得回来。
 #
-# 这是**唯一由扫描线程发起的会话终止**,与「回收/空闲扫描从不擅杀 tmux」那条红线是 owner
-# 2026-08-12 显式授权的例外。因此判据一条都不能省(见 `should_retire_idle_session`):
+# 判据一条都不能省(见 `should_retire_idle_session`):
 # 会话确实还在、resume 开着、盘上有 session id、此刻没有活跃 turn/subagent。
 # 任一条证不了 → 跳过,等下一轮扫描再说。宁可多留一个会话,不可拆错一个。
-#
-# 建议值 86400(1 天)。要开在 config.yaml 的 messaging: 下写 idle_retire_secs: 86400。
-idle_retire_secs: null
+idle_retire_secs: 86400
 
 # **定时任务尾轮**的静默自动退出(秒)。**默认开:3300(55min)** —— owner 2026-08-13 显式授权
 # 的默认值(本仓「回收类机制默认关」惯例的一次显式例外)。
@@ -634,6 +631,8 @@ badge_effort: true
 badge_cli: true
 badge_model: true
 badge_ctx: true
+# 是否强制显示工具轨迹(三行状态栏,默认开):有明文 thinking 的模型也在卡片上显示最近几步工具调用。
+tool_trail: true
 
 # 扁平模型回退表:**只**给没有 models_by_cli 桶的 CLI 用(未知 CLI)。各 CLI 模型命名空间
 # 互不通用(同一 Opus 5,claude 里叫 claude-opus-5、cursor 里叫 claude-opus-5-high),
@@ -662,12 +661,11 @@ models: []
 # `summon agents model` 设。
 models_by_cli:
   claude:
-    # `claude --model` 收全名或别名(opus/fable/sonnet=各家族最新)。这里用全名:agent.yaml 里
-    # 一眼看得出实际跑的是哪代,别名随版本漂移反而读不出来。
-    # claude 没有列模型的接口,所以这张表是它候选的唯一来源,新模型要手工添。
-    - claude-opus-5-5
-    - claude-fable-5-2
-    - claude-sonnet-5-5
+    # `claude --model` 收别名(opus/fable/sonnet=各家族最新)或具体模型 id。
+    # 默认选首位 `opus`,不锁定具体代数,随 CLI 升级平滑跟随各家族最新版本。
+    - opus
+    - fable
+    - sonnet
   codex:
     # `codex -m` 收的 slug。冷启窗口用,抓到 `model/list` 的目录后就以目录为准。
     - gpt-5.6-sol
@@ -685,16 +683,11 @@ models_by_cli:
   # 需要固定候选时在 `~/.summon/config.yaml` 的 `messaging.models_by_cli.agy` 里配。
 
 # codex/traex 的会话是否把 summon 的平台工具(preview / react / send_image)注册成
-# app-server dynamic tools,让模型在工具列表里直接调用。
-#
-# **出厂关。** 这三个能力经 CLI 一直可用(PRIMER 里就教了),打开只是换一条更顺手的通道:
-# 不用拼 shell、不用带轮凭证,而且模型连 chat_id 都指定不了,目标一律取自当前轮。
-# 关着的理由不是它不安全,是「要不要默认开」属于灰度决定 —— 其中两个工具直接往群里发东西,
-# 发出去撤不回来,这个默认值该由人来定。
+# app-server dynamic tools,让模型在工具列表里直接调用。默认开。
 #
 # 工具定义只在 `thread/start` 注册(`thread/resume` 依赖 rollout 恢复,不重传实验字段),
 # 所以改了它**要新建会话**才生效:`/quit` 接回的是同一条 thread,工具的有无跟着那条 thread 走。
-codex_platform_tools: false
+codex_platform_tools: true
 
 # 按 CLI 钉选的**默认**模型 —— onboard/bind 的 `--model` 缺省值。
 #

@@ -234,7 +234,7 @@ pub struct TurnProgress {
     /// 也当 redacted 处理(置 `redacted_thinking`、留时长痕),让经网关接入的模型表现等同 claude 自家
     /// 模型(无明文思考 + 工具轨迹)。由 IO 层灌进来;本 crate 不读配置。
     hide_thinking: bool,
-    /// 配置驱动的「强制显示工具轨迹」(`messaging.tool_trail`,默认 false)。开 → 即使 thinking
+    /// 配置驱动的「强制显示工具轨迹」(`messaging.tool_trail`,默认 true)。开 → 即使 thinking
     /// 可见(有明文)也渲染工具轨迹;关 → 只有 thinking 不可见时才渲染(给看不到思考的模型补形状)。
     /// 由 IO 层灌进来;本 crate 不读配置。
     tool_trail: bool,
