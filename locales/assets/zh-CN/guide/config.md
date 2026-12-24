@@ -77,17 +77,17 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 
 ## 空闲与回收(最常被问)
 
-- `messaging.idle_ttl_secs`(默认 86400 = 1 天)—— 会话空闲多久发「空闲提醒卡」。
+- `messaging.idle_ttl_secs`(默认 3300 = 55 分钟)—— 会话空闲多久发「空闲提醒卡」。
   **用户被提醒卡打扰时建议调大**;走 API 计费的 agent 可直接配到一年(31536000)。
   注意:**写 0 不是关,是立刻发卡**(判定是 `空闲时长 > ttl`)。
-- `messaging.idle_retire_secs`(默认关)—— 空闲多久自动退出会话(退出续聊,留 resume 记录,
-  下次消息接回上下文)。**用户想省内存/嫌挂着的会话多时建议开**(如 86400 = 1 天)。
+- `messaging.idle_retire_secs`(默认 86400 = 1 天,**写 0 关**)—— 空闲多久自动退出会话(退出续聊,留 resume 记录,
+  下次消息接回上下文)。
 - `messaging.timer_idle_retire_secs`(默认 3300 = 55 分钟,**写 0 关**)—— 定时任务尾轮的
   静默退出:定时任务跑完后这么久没新消息,不发提醒卡直接退出。**用户觉得定时任务会话
   退场太吵/太安静时调它**。
 
 - `messaging.timer_idle_retire_reset`（默认 `false`）—— 定时尾轮退出后是否关闭自动续聊入口；`true` 时下次触发新建会话，`/resume` 可恢复最近结束的会话。
-- `messaging.idle_scan_secs`（默认 300 秒）—— 空闲扫描间隔。已退出或归档的会话不发送空闲提醒。
+- `messaging.idle_scan_secs`（默认 60 秒）—— 空闲扫描间隔。已退出或归档的会话不发送空闲提醒。
 
 ## 轮内行为
 
@@ -106,8 +106,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
   只有思考正文,工具的一句话说明照常作为思考正文显示。**用户想看工具在跑什么时建议开**。
   `hide_thinking` 开且 `cot_tool_details` 关时,CoT 里没有思考和工具内容,只剩运行状态、
   过程中说的话与分段/中断提示(「收到追加消息」「曾中断」等),CoT 照常开。
-- `messaging.tool_trail`(默认关)—— 强制显示工具轨迹(三行状态栏),即使思考可见也渲染。
-  **用户想同时看到思考和执行动作时建议开**。
+- `messaging.tool_trail`(默认开)—— 强制显示工具轨迹(三行状态栏),即使思考可见也渲染;不需要时可设为 `false`。
 - `messaging.background_continuation_max_secs`(默认 3600,**写 0 关**)—— 你起了后台任务
   (后台命令、后台子 agent)时,轮会等任务通知多久再强制收尾。**用户的后台任务经常超过 1 小时
   被截断时调大**。
@@ -217,7 +216,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 | `document_comments_non_owner_enabled` | `false`；响应非 owner 文档评论，支持全局和单 bot 配置 |
 | `document_comments_owner_mentions_enabled` | `false`；owner 明确 @当前 bot 时允许使用用户文档权限，支持全局和单 agent 配置 |
 | `document_comment_timeout_secs` | `300`；单次评论起草总时限，正整数秒，支持全局和单 agent 配置 |
-| `codex_platform_tools` | `false`；Codex/Traex 原生注册 preview、react、send_image，需新建会话 |
+| `codex_platform_tools` | `true`；Codex/Traex 原生注册 preview、react、send_image，需新建会话 |
 | `reactions` / `reaction_meanings` | 表情安全集及含义，按安装版本内置表；查 `summon guide reactions` |
 | `default_reaction` / `working_reaction` / `done_reaction` / `interrupted_reaction` | `OK` / `OnIt` / `DONE` / `SILENT` |
 | `prompt_template` | `{source}:「{text}」`；每轮消息模板，可用 `{source}`、`{who}`、`{text}`、`{chat}` |

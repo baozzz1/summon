@@ -335,7 +335,7 @@ mod tests {
         );
         assert_eq!(s.idle_ttl_secs.value, 3600);
         assert!(s.idle_ttl_secs.overridden_by.is_empty());
-        assert_eq!(s.idle_retire_secs.value, 0, "没配 = 关");
+        assert_eq!(s.idle_retire_secs.value, 86400, "没配取默认 1 天");
         assert_eq!(s.idle_retire_secs.overridden_by, vec!["c".to_string()]);
         // 没写的项取内置默认。
         assert!(s.cot_visible.value);

@@ -10,8 +10,9 @@
 #   working_reaction: OnIt   # 收到消息即贴
 #   done_reaction: DONE      # 任务完成补
 #   prompt_template: "{source}:「{text}」"
-#   idle_ttl_secs: 86400     # 会话空闲多久发提示卡片(秒)
-#   idle_scan_secs: 300      # 空闲扫描节拍(秒)
+#   idle_ttl_secs: 3300      # 会话空闲多久发提示卡片(秒,默认 55 分钟)
+#   idle_scan_secs: 60       # 空闲扫描节拍(秒)
+#   idle_retire_secs: 86400  # 会话空闲自动退出续聊(秒,默认 1 天;写 0 关)
 #   # 会话控制面板的模型候选,**按 CLI 分桶**。面板候选正常走各 backend 自报的目录
 #   # (cursor 的 availableModels / cursor-agent models、codex/traex 的 model/list、agy 的 agy models),这张表只在目录还没抓到的
 #   # 冷启窗口顶上;claude 没有列模型的接口,它的候选只有这张表。
@@ -21,7 +22,7 @@
 #   # claude 会话内 /model 就地切、无头下一条消息生效。
 #   models_by_cli:
 #     claude:
-#       - claude-opus-5-5
+#       - opus
 #     cursor:
 #       - cursor-grok-4.5-high
 #     codex:
