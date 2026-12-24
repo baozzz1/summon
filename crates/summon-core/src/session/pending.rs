@@ -66,7 +66,7 @@ pub struct PendingTurn {
     /// Worker 种类下无意义(不用于路由),保留为兼容字段。
     #[serde(default)]
     pub chat_type: String,
-    /// 跑这一轮的 CLI kind 字符串(`cursor` / `codex`),与 `resume_store` 的 cli guard 同义。
+    /// 跑这一轮的 CLI kind 字符串(`cursor` / `codex` / `traex`),与 `resume_store` 的 cli guard 同义。
     pub cli: String,
     /// 被打断那轮喂进 CLI 的 prompt(信封后的正文;冷启轮可能含 PRIMER 前缀,这里只存正文即可,
     /// 重跑时由上层按冷启/resume 决定要不要再前置 PRIMER)。
@@ -106,6 +106,11 @@ impl PendingTurn {
                 .enumerate()
                 .all(|(index, id)| !self.inbox_message_ids[..index].contains(id))
     }
+
+    /// 该 checkpoint 按所属 CLI 能力与 session_id 是否能自动续跑。
+    pub fn decision_for(&self, driver: CliDriver) -> ResumeDecision {
+        resume_decision(driver, self.session_id.is_some())
+    }
 }
 
 fn default_kind() -> PendingTurnKind {
@@ -116,8 +121,8 @@ fn default_kind() -> PendingTurnKind {
 /// `followup`/上层做,这里只决定 resume 还是冷启、要不要重喂 partial)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeDecision {
-    /// codex:CLI 自己保留了打断上下文(`<turn_aborted>` + 部分输出),直接 `resume <thread_id>`
-    /// 重发原 prompt 即可,**不必**重喂 partial。要求有 thread_id(codex 第 1 行就给)。
+    /// codex / traex:CLI 自己保留了打断上下文与部分输出,直接 `thread/resume`
+    /// 重发原 prompt 即可,**不必**重喂 partial。要求有 thread_id。
     CodexResume,
     /// cursor:有 sid → resume 轮,但 CLI **不保留**打断内容,summon 必须把原 prompt(+ partial)
     /// 重喂进去(`restate=true`)。
@@ -151,9 +156,8 @@ impl ResumeDecision {
 
 /// 纯决策:给定 CLI 与是否拿到了 sid,决定如何重跑被打断的一轮。
 ///
-/// - codex:有 sid(=thread_id)→ `CodexResume`;无 sid → codex 第 1 行就给 thread_id,理论上
-///   不该缺,缺了说明打断早到 thread.started 之前 → 退化为 `Drop`(无 resume 锚点,codex 冷启重跑
-///   会丢上下文且本设计不为 codex 做冷启重喂——交给上层「上轮被中断」提示)。
+/// - codex / traex:有 sid(=thread_id)→ `CodexResume`;无 sid → 退化为 `Drop`(无 resume 锚点,
+///   不走冷启重喂,交给上层恢复卡处理)。
 /// - cursor:有 sid → `CursorResume`(resume + 重喂);无 sid → `CursorColdStart`(冷启 + 重喂)。
 /// - 其他:`Drop`。
 pub fn resume_decision(cli: CliDriver, has_session_id: bool) -> ResumeDecision {
@@ -292,6 +296,18 @@ mod tests {
         // thread_id 第 1 行就来,缺了说明打断早到 thread.started 之前:无 resume 锚点 → Drop。
         assert_eq!(
             resume_decision(CliDriver::Codex, false),
+            ResumeDecision::Drop
+        );
+    }
+
+    #[test]
+    fn traex_with_sid_resumes_without_restate_and_without_sid_drops() {
+        let d = resume_decision(CliDriver::Traex, true);
+        assert_eq!(d, ResumeDecision::CodexResume);
+        assert!(d.is_resume());
+        assert!(!d.restates_original(), "traex 自己保留上下文,不重喂");
+        assert_eq!(
+            resume_decision(CliDriver::Traex, false),
             ResumeDecision::Drop
         );
     }
