@@ -1416,12 +1416,10 @@ pub(super) fn pending_chats_on_disk(
         let Some(p) = crate::runtime::inflight::read_pending(&agent.state_dir(), &tag) else {
             continue;
         };
-        let driver = summon_core::driver::CliDriver::from_kind(agent.cli_kind());
         let checkpoint_matches =
             p.resumable_in_context(delivery_scope, &agent.name, &p.chat_id, &p.chat_type)
                 && chat_tag(&p.chat_type, &p.chat_id) == tag
-                && p.cli == agent.cli_kind()
-                && p.decision_for(driver) != summon_core::pending::ResumeDecision::Drop;
+                && p.cli == agent.cli_kind();
         let sources_match = if checkpoint_matches {
             inbox_wal.resume_sources_match(
                 &agent.name,
