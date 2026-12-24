@@ -86,15 +86,18 @@ mod tests {
     }
 
     #[test]
-    fn codex_omits_restate_only_appended() {
+    fn codex_and_traex_omit_restate_and_carry_interrupt_note() {
         let app = vec!["改成数到 100".to_string()];
-        let s = merge_followup(CliDriver::Codex, &turn("数到 40", "1 2 3", &app));
-        assert!(s.contains("改成数到 100"), "应含追加正文");
-        assert!(
-            !s.contains("数到 40"),
-            "codex 不重述原 prompt(CLI 自留上下文)"
-        );
-        assert!(!s.contains("1 2 3"), "codex 不重喂部分回答");
+        for cli in [CliDriver::Codex, CliDriver::Traex] {
+            let s = merge_followup(cli, &turn("数到 40", "1 2 3", &app));
+            assert!(s.contains("改成数到 100"), "{cli:?} 应含追加正文");
+            assert!(s.contains("打断"), "{cli:?} 应带打断说明");
+            assert!(
+                !s.contains("数到 40"),
+                "{cli:?} 不重述原 prompt(CLI 自留上下文)"
+            );
+            assert!(!s.contains("1 2 3"), "{cli:?} 不重喂部分回答");
+        }
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub enum TextStreamMode {
 /// 被打断轮次的追问合成与 pending 恢复语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterruptedTurnPolicy {
-    /// CLI 自身保留被打断上下文（如 Codex `<turn_aborted>`、Claude tmux 内存），
+    /// CLI 自身保留被打断上下文（如 Codex / Traex 的原生 rollout、Claude tmux 内存），
     /// 只需发「上轮已中断 + 追加正文」。
     RetainedByCli {
         /// 是否支持无头 `pending.json` 恢复（有 session_id 才可续接，否则 Drop）。
@@ -182,7 +182,9 @@ const TRAEX_CAPS: DriverCapabilities = DriverCapabilities {
     text_stream_mode: TextStreamMode::MixedSnapshots,
     merge_unmarked_stream: false,
     merge_unmarked_reply: false,
-    interrupted_turn: InterruptedTurnPolicy::AppendOnlyNoResume,
+    interrupted_turn: InterruptedTurnPolicy::RetainedByCli {
+        headless_resume_with_sid: true,
+    },
     default_inherit_timing: CliDefaultInheritTiming::ThreadPersisted,
     model_catalog: ModelCatalogSource::AppServer,
 };
@@ -370,6 +372,11 @@ mod tests {
                 );
             }
         }
+
+        assert_eq!(
+            CliDriver::Traex.capabilities().interrupted_turn,
+            CliDriver::Codex.capabilities().interrupted_turn
+        );
 
         // Other 走 fail-closed，拒绝所有键。
         assert!(CliDriver::Other.is_foreign_credential_env("CUSTOM_PROXY_URL"));
