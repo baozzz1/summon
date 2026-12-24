@@ -1,4 +1,4 @@
-import{a as e,r as t,t as n}from"./i18n-C_PNgWbU.js";import{L as r,N as i,P as a,V as o,w as s}from"./router-BSKAlw3F.js";import{t as c}from"./live-B8NwihaV.js";import{d as l}from"./page-J4hEspJd.js";import{a as u}from"./field-row-Bg-CIZ3Y.js";function d(e){let t=e.text.split(`
+import{a as e,r as t,t as n}from"./i18n-C_PNgWbU.js";import{L as r,N as i,P as a,V as o,w as s}from"./router-BSKAlw3F.js";import{t as c}from"./live-B8NwihaV.js";import{d as l}from"./page-J4hEspJd.js";import{a as u}from"./field-row-DcrU2Gp1.js";function d(e){let t=e.text.split(`
 `).length,n=new Set((e.errors??[]).map(e=>e.line).filter(e=>typeof e==`number`)),i=[];for(let e=1;e<=t;e++)i.push(r`<span class=${n.has(e)?`err`:``}>${e}</span>${e<t?`
 `:``}`);return r`<div class="yaml">
     <pre class="yaml-gutter" aria-hidden="true">${i}</pre>

@@ -15,7 +15,7 @@ The system maintains working/completed lifecycle reactions automatically. Your r
 | Like / appreciation | `HEART` |
 | Surprise / impressive | `WOW` |
 | Celebration / happiness | `PARTY` |
-| Error / apology | `ERROR` |
+| Sigh / apology | `Sigh` |
 | Thanks | `THANKS` |
 | Listening / attention | `SMILE` |
 

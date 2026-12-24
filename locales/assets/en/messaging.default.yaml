@@ -277,23 +277,23 @@ reaction_meanings:
   FINGERHEART: Finger heart
   APPLAUSE: Applause
   FISTBUMP: Fist bump
-  JIAYI: Keep going
+  JIAYI: "+1 / me too / agree"
   DONE: Done / complete
   LGTM: Looks good
-  CLAP: Clap
-  PRAISE: Praise
+  CLAP: Cheer / hooray
+  PRAISE: Awesome / praise / kudos
   STRIVE: Strive
   YEAH: Yeah
   SMILE: Smile
-  BLUSH: Shy
+  BLUSH: Big grin / toothy smile
   LAUGH: Laugh
-  SMIRK: Smirk
-  LOL: Laughing out loud
+  SMIRK: Smirk / sly smile
+  LOL: Laughing to tears / LOL
   FACEPALM: Facepalm
   JOYFUL: Happy
-  CHUCKLE: Chuckle
-  WINK: Wink
-  PROUD: Proud
+  CHUCKLE: Chuckle / snicker
+  WINK: Playful wink / tongue out
+  PROUD: Cool / proud
   WITTY: Witty
   SMART: Smart
   LOVE: Love
@@ -301,39 +301,39 @@ reaction_meanings:
   KISS: Kiss
   SMOOCH: Blown kiss
   HUG: Hug
-  COMFORT: Comfort
-  OBSESSED: Obsessed
-  DROOL: Drool
+  COMFORT: Head pat / comfort
+  OBSESSED: Heart-eyes / obsessed
+  DROOL: Heart-eyes kiss / infatuated
   WOW: Surprised / impressive
   SHOCKED: Shocked
   THINKING: Thinking / let me think
-  TRICK: Prank
-  SCOWL: Unhappy
-  ENOUGH: Enough
-  WHAT: What?
-  SILENT: Quiet
-  WAVE: Wave
+  TRICK: Mischievous grin / prank
+  SCOWL: Blank stare / dazed / spacing out
+  ENOUGH: Laughing hard / stop it (hilarious)
+  WHAT: Confused / what?
+  SILENT: Zipped mouth / silent
+  WAVE: Wave / goodbye
   SHHH: Shh
   SOB: Sob
   CRY: Cry
-  TEARS: Tears
+  TEARS: Tears of joy / smiling through tears
   WAIL: Wail
   WHIMPER: Whimper
-  BLUBBER: Blubber
+  BLUBBER: Teary-eyed / choked up
   WRONGED: Feeling wronged
   EMBARRASSED: Embarrassed
   SHY: Shy
   XBLUSH: Blushing
-  FROWN: Frown
+  FROWN: Wry smile / awkward frown
   DIZZY: Dizzy
-  CRAZY: Crazy
-  SMUG: Smug
-  HAUGHTY: Haughty
+  CRAZY: Frustrated / freaking out
+  SMUG: Hmph / pouting / annoyed
+  HAUGHTY: Irritated / annoyed
   LOOKDOWN: Disdain
-  DULL: Bored
-  GLANCE: Glance
+  DULL: Deadpan cat / blank stare
+  GLANCE: Side-eye glare (dog) / watching closely
   ANGRY: Angry
-  HAMMER: Hammer
+  HAMMER: Bonk / hit on head
   SLAP: Slap
   TERROR: Terror
   PETRIFIED: Petrified
@@ -346,22 +346,22 @@ reaction_meanings:
   PUKE: Vomit
   NOSEPICK: Nose picking
   SPITBLOOD: Spitting blood
-  RAINBOWPUKE: Rainbow vomit
-  BETRAYED: Betrayed
-  TOASTED: Cheers
-  INNOCENTSMILE: Innocent smile
-  TEASE: Tease
-  SHOWOFF: Show off
-  HUSKY: Husky
-  MONEY: Money
-  LUCK: Luck
+  RAINBOWPUKE: Rainbow
+  BETRAYED: Resentful / angry glare / betrayed
+  TOASTED: Doomed / burnt out / unlucky
+  INNOCENTSMILE: Goofy smile / silly grin
+  TEASE: Cheeky face / teasing
+  SHOWOFF: Showing off / cool shades
+  HUSKY: Eye roll / rolling eyes
+  MONEY: Money-eyed / rich
+  LUCK: Good fortune (Fu) / luck
   REDPACKET: Red envelope
   PARTY: Celebrate / party
   FIREWORKS: Fireworks
   FIRECRACKER: Firecrackers
   CAKE: Cake
   GIFT: Gift
-  BEER: Beer
+  BEER: Beer / cheers
   ROSE: Rose
   LIPS: Lips
   CUCUMBER: Cucumber
@@ -373,9 +373,9 @@ reaction_meanings:
   SKULL: Skull
   POOP: Poop
   CLEAVER: Cleaver
-  HEADSET: Headset
+  HEADSET: Wearing headset / support
   HEARTBROKEN: Heartbroken
-  ERROR: Error / sorry
+  ERROR: Errr / awkward / sweat lines
   MeMeMe: Raise hand / I will
   OnIt: On it / working
   OneSecond: One moment
@@ -390,7 +390,7 @@ reaction_meanings:
   GoGoGo: Go / keep going
   Trophy: Trophy / milestone
   Hundred: Perfect score
-  SALUTE: Salute / respect
+  SALUTE: Fist-and-palm salute / respect
   HIGHFIVE: High five
   SHAKE: Handshake / deal
   'Yes': Yes / agree
@@ -398,13 +398,13 @@ reaction_meanings:
   Pin: Pin / highlight
   Loudspeaker: Announcement
   Coffee: Coffee / break
-  AWESOMEN: Awesome
+  AWESOMEN: Cool / awesome
   BeamingFace: Grin
   ClownFace: Clown
   ColdSweat: Cold sweat
   Delighted: Delighted
-  EatingFood: Eating / watching drama
-  FullMoonFace: Full moon face
+  EatingFood: Eating / meal time
+  FullMoonFace: Full moon face / deadpan stare
   Partying: Party / celebration
   SaluteFace: Salute / respect
   ThanksFace: Folded hands / thanks
@@ -413,18 +413,18 @@ reaction_meanings:
   VRHeadset: VR / virtual reality
   YouAreTheBest: Flowers / you are the best
   EYESCLOSED: See-no-evil monkey / cannot watch
-  SLIGHT: Brown dog
+  SLIGHT: Skeptical dog / doge
   TONGUE: Tongue-out dog / corgi
   RoarForYou: Cheering tiger
   JubilantRabbit: Festive rabbit
   HappyDragon: Festive dragon
   BubbleTea: Bubble tea
-  Drumstick: Drumstick
+  Drumstick: Drumstick / well deserved
   Lemon: Lemon / envious
   Pepper: Pepper / spicy
   Mooncake: Mooncake / Mid-Autumn
   StickyRiceBalls: Rice balls / Lantern Festival
-  FORTUNE: Coins / fortune
+  FORTUNE: Fortune / gold coins
   MoonRabbit: Moon rabbit
   Pumpkin: Pumpkin / Halloween
   Snowman: Snowman / winter
