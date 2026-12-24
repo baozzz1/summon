@@ -43,15 +43,15 @@ jobs:
   source-linux:
     name: source (ubuntu-latest)
     needs: changes
-    # changes 失败时（如隐私检查命中）显式触发并立刻失败，防止分支保护把 skipped 视为通过。
-    if: ${{ (success() && needs.changes.outputs.run_linux == 'true') || (failure() && needs.changes.result == 'failure') }}
+    # changes 未成功（失败、取消或跳过）时显式触发并立刻失败，防止分支保护把 skipped 视为通过。
+    if: ${{ always() && (needs.changes.result != 'success' || (!cancelled() && needs.changes.outputs.run_linux == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Propagate changes failure
-        if: ${{ needs.changes.result != 'success' }}
+        if: ${{ always() && needs.changes.result != 'success' }}
         run: |
-          echo "::error::changes job failed"
+          echo "::error::changes job did not succeed (result=${{ needs.changes.result }})"
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

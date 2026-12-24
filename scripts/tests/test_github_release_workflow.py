@@ -209,7 +209,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(linux['name'], 'source (ubuntu-latest)')
         self.assertEqual(linux['runs-on'], 'ubuntu-latest')
         self.assertEqual(linux['needs'], 'changes')
-        self.assertIn("needs.changes.result == 'failure'", str(linux.get('if', '')))
+        self.assertIn("always()", str(linux.get('if', '')))
+        self.assertIn("needs.changes.result != 'success'", str(linux.get('if', '')))
+        first_step = steps(linux)[0]
+        self.assertIn("always()", str(first_step.get('if', '')))
+        self.assertIn("needs.changes.result != 'success'", str(first_step.get('if', '')))
 
         self.assertEqual(macos['name'], 'source (macos-15)')
         self.assertEqual(macos['runs-on'], 'macos-15')

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -57,6 +58,15 @@ class ClassifyPathTests(unittest.TestCase):
         linux, macos, _ = ci_scope.classify_path('menubar/Icons/summon-claw.svg')
         self.assertEqual((linux, macos), (True, True))
 
+    def test_shared_golden_fixtures_run_both_platforms(self):
+        for path in (
+            'tests/fixtures/fleet-status.golden.json',
+            'tests/fixtures/menubar-usage.golden.json',
+            'tests/fixtures/menubar-usage-priced.golden.json',
+        ):
+            linux, macos, _ = ci_scope.classify_path(path)
+            self.assertEqual((linux, macos), (True, True), path)
+
     def test_macos_only_scripts_run_macos_only(self):
         for path in (
             'scripts/github-release/macos-keychain.sh',
@@ -86,13 +96,18 @@ class ClassifyPathTests(unittest.TestCase):
         )
         self.assertEqual((linux, macos), (True, False))
 
-    def test_rust_with_target_os_or_macos_module_or_build_rs_runs_both(self):
-        linux, macos, _ = ci_scope.classify_path(
-            'crates/summon/src/foo.rs',
-            old_text='fn f() {}\n',
-            new_text='#[cfg(target_os = "macos")]\nfn f() {}\n',
-        )
-        self.assertEqual((linux, macos), (True, True))
+    def test_rust_with_target_cfg_or_macos_contract_module_or_unreadable_runs_both(self):
+        for snippet in (
+            '#[cfg(target_os = "macos")]\nfn f() {}\n',
+            '#[cfg(target_arch = "aarch64")]\nfn f() {}\n',
+            '#[cfg(target_vendor = "apple")]\nfn f() {}\n',
+        ):
+            linux, macos, _ = ci_scope.classify_path(
+                'crates/summon/src/foo.rs',
+                old_text='fn f() {}\n',
+                new_text=snippet,
+            )
+            self.assertEqual((linux, macos), (True, True), snippet)
 
         linux, macos, _ = ci_scope.classify_path(
             'crates/summon/src/foo.rs',
@@ -101,9 +116,18 @@ class ClassifyPathTests(unittest.TestCase):
         )
         self.assertEqual((linux, macos), (True, True))
 
+        # Both old_text and new_text missing must fail-safe to both platforms
+        self.assertEqual(
+            ci_scope.classify_path('crates/summon/src/foo.rs', None, None)[:2],
+            (True, True),
+        )
+
         for path in (
             'crates/summon/src/setup/launchd.rs',
             'crates/summon/src/setup/menubar_settings.rs',
+            'crates/summon-core/src/observe/fleet.rs',
+            'crates/summon/src/observe/fleet_snapshot.rs',
+            'crates/summon/src/observe/external_sessions.rs',
             'crates/summon/build.rs',
         ):
             linux, macos, _ = ci_scope.classify_path(path, 'fn x() {}', 'fn x() {}')
@@ -114,9 +138,10 @@ class ClassifyPathTests(unittest.TestCase):
         new_toml_ver = '[package]\nname = "summon"\nversion = "0.7.26"\n\n[dependencies]\nanyhow = "1"\n'
         new_toml_dep = '[package]\nname = "summon"\nversion = "0.7.26"\n\n[dependencies]\nanyhow = "1.0.99"\n'
 
+        expected_ver = (True, False) if ci_scope.tomllib is not None else (True, True)
         self.assertEqual(
             ci_scope.classify_path('crates/summon/Cargo.toml', old_toml, new_toml_ver)[:2],
-            (True, False),
+            expected_ver,
         )
         self.assertEqual(
             ci_scope.classify_path('crates/summon/Cargo.toml', old_toml, new_toml_dep)[:2],
@@ -133,12 +158,22 @@ class ClassifyPathTests(unittest.TestCase):
 
         self.assertEqual(
             ci_scope.classify_path('Cargo.lock', old_lock, new_lock_ver)[:2],
-            (True, False),
+            expected_ver,
         )
         self.assertEqual(
             ci_scope.classify_path('Cargo.lock', old_lock, new_lock_dep)[:2],
             (True, True),
         )
+
+        with mock.patch.object(ci_scope, 'tomllib', None):
+            self.assertEqual(
+                ci_scope.classify_path('crates/summon/Cargo.toml', old_toml, new_toml_ver)[:2],
+                (True, True),
+            )
+            self.assertEqual(
+                ci_scope.classify_path('Cargo.lock', old_lock, new_lock_ver)[:2],
+                (True, True),
+            )
 
     def test_sidecar_go_classification(self):
         self.assertEqual(
@@ -150,21 +185,25 @@ class ClassifyPathTests(unittest.TestCase):
             (True, False),
         )
         self.assertEqual(
-            ci_scope.classify_path(
-                'sidecar/feishu-connector/main.go',
-                'package main\n',
-                'package main\nimport "runtime"\nvar _ = runtime.GOOS\n',
-            )[:2],
+            ci_scope.classify_path('sidecar/feishu-connector/main.go', None, None)[:2],
             (True, True),
         )
-        self.assertEqual(
-            ci_scope.classify_path('sidecar/feishu-connector/foo_darwin.go', '', '')[:2],
-            (True, True),
-        )
-        self.assertEqual(
-            ci_scope.classify_path('sidecar/feishu-connector/go.mod')[:2],
-            (True, True),
-        )
+        for snippet in (
+            'package main\nimport "runtime"\nvar _ = runtime.GOOS\n',
+            'package main\nimport "runtime"\nvar _ = runtime.GOARCH\n',
+            '//go:build darwin\npackage main\n',
+        ):
+            self.assertEqual(
+                ci_scope.classify_path('sidecar/feishu-connector/main.go', 'package main\n', snippet)[:2],
+                (True, True),
+                snippet,
+            )
+        for path in (
+            'sidecar/feishu-connector/foo_darwin.go',
+            'sidecar/feishu-connector/foo_arm64.go',
+            'sidecar/feishu-connector/go.mod',
+        ):
+            self.assertEqual(ci_scope.classify_path(path, '', '')[:2], (True, True), path)
 
     def test_workflows_shared_scripts_and_unknown_paths_fail_safe_both(self):
         for path in (
@@ -187,15 +226,17 @@ class DecideScopeGitTests(unittest.TestCase):
         linux, macos, _ = ci_scope.decide_scope('pull_request', ROOT, None, None)
         self.assertEqual((linux, macos), (True, True))
 
-    def test_merge_base_diff_ignores_unrelated_main_commits(self):
+    def test_merge_base_diff_and_non_ascii_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             git(repo, 'init', '-b', 'main')
             git(repo, 'config', 'user.email', 'test@example.com')
             git(repo, 'config', 'user.name', 'Test')
+            git(repo, 'config', 'core.quotePath', 'true')
 
-            (repo / 'crates/summon').mkdir(parents=True)
+            (repo / 'crates/summon/src').mkdir(parents=True)
             (repo / 'menubar/Sources').mkdir(parents=True)
+            (repo / 'docs').mkdir(parents=True)
             (repo / 'crates/summon/Cargo.toml').write_text(
                 '[package]\nname = "summon"\nversion = "0.7.25"\n', encoding='utf-8'
             )
@@ -229,8 +270,9 @@ class DecideScopeGitTests(unittest.TestCase):
             git(repo, 'commit', '-m', 'unrelated main macos edit')
             main_head = git(repo, 'rev-parse', 'HEAD')
 
+            expected_ver = (True, False) if ci_scope.tomllib is not None else (True, True)
             linux, macos, _ = ci_scope.decide_scope('pull_request', repo, main_head, pr_head)
-            self.assertEqual((linux, macos), (True, False))
+            self.assertEqual((linux, macos), expected_ver)
 
             # PR 2: pure menubar PR -> macOS only
             git(repo, 'checkout', '-b', 'menubar-pr', main_head)
@@ -241,11 +283,11 @@ class DecideScopeGitTests(unittest.TestCase):
             linux, macos, _ = ci_scope.decide_scope('pull_request', repo, main_head, mb_head)
             self.assertEqual((linux, macos), (False, True))
 
-            # PR 3: docs-only PR -> skip both
+            # PR 3: non-ASCII docs path with core.quotePath=true must still classify as docs
             git(repo, 'checkout', '-b', 'docs-pr', main_head)
-            (repo / 'RELEASE_NOTES.md').write_text('# Notes\ntypo\n', encoding='utf-8')
+            (repo / 'docs/说明文档.md').write_text('中文文档\n', encoding='utf-8')
             git(repo, 'add', '.')
-            git(repo, 'commit', '-m', 'docs edit')
+            git(repo, 'commit', '-m', 'non-ascii docs edit')
             docs_head = git(repo, 'rev-parse', 'HEAD')
             linux, macos, _ = ci_scope.decide_scope('pull_request', repo, main_head, docs_head)
             self.assertEqual((linux, macos), (False, False))

@@ -5,8 +5,8 @@
 pull_request 事件通过比较 base 与 head 的 merge-base 改动列表分类：
 - 仅文档/说明/技能等非构建文件：两边跳过重型构建（前置 changes job 仍跑隐私扫描）。
 - 仅 macOS 专属代码（menubar/ 除 Icons、macOS 签名与钥匙串脚本）：只跑 macos-15。
-- 仅跨平台无 OS 条件编译的 Rust/Go/locales/dashboard，或纯 workspace 版本号升级（发版 PR）：只跑 ubuntu-latest。
-- 含 target_os 条件编译的 Rust 文件、macOS 专属 Rust 模块、依赖变更、workflow/通用脚本或未知路径：双端都跑（fail-safe）。
+- 仅跨平台无条件编译的 Rust/Go/locales/dashboard，或纯 workspace 版本号升级（发版 PR）：只跑 ubuntu-latest。
+- 含目标平台/架构条件编译的 Rust/Go 文件、macOS 专属或 Rust↔Swift 契约模块、tests/fixtures/、依赖变更、workflow/通用脚本或不可读/未知路径：双端都跑（fail-safe）。
 """
 
 from __future__ import annotations
@@ -43,27 +43,31 @@ MACOS_ONLY_EXACT = {
     'scripts/electron.entitlements.plist',
 }
 
-# 即使文件里不直接出现 target_os，也属于 macOS 专属/强相关的 Rust 模块。
+# 即使文件里不直接出现 target_* 条件编译，也属于 macOS 专属或 Rust↔Swift 跨语言契约的模块。
 MACOS_RUST_MODULES = {
     'crates/summon/src/setup/launchd.rs',
     'crates/summon/src/setup/autostart.rs',
     'crates/summon/src/setup/menubar.rs',
     'crates/summon/src/setup/menubar_settings.rs',
     'crates/summon/src/cli/menubar_usage.rs',
+    'crates/summon/src/observe/external_sessions.rs',
+    'crates/summon/src/observe/fleet_snapshot.rs',
     'crates/summon/src/runtime/menubar_session.rs',
     'crates/summon/src/runtime/responsibility.rs',
     'crates/summon/tests/exec_disclaimed.rs',
     'crates/summon-core/src/config/autostart.rs',
     'crates/summon-core/src/config/menubar.rs',
+    'crates/summon-core/src/observe/fleet.rs',
 }
 
 WORKSPACE_CRATES = {'summon', 'summon-core', 'summon-i18n'}
 LINUX_ONLY_PREFIXES = ('locales/', 'dashboard/', 'tests/', '.config/')
 LINUX_ONLY_EXACT = {'rustfmt.toml'}
 
-RUST_TARGET_OS_RE = re.compile(r'\btarget_os\b')
-GO_OS_RE = re.compile(r'\bruntime\.GOOS\b|^\s*//\s*(?:go:build|\+build)\b', re.M)
-GO_OS_FILENAME_RE = re.compile(r'_(?:darwin|linux)(?:_test)?\.go$')
+# macos-15 同时是 checks.yml 唯一的 arm64 runner，平台和架构条件编译均需触发双端。
+RUST_PLATFORM_CFG_RE = re.compile(r'\btarget_(?:os|arch|vendor|env|abi)\b')
+GO_PLATFORM_RE = re.compile(r'\bruntime\.GO(?:OS|ARCH)\b|^\s*//\s*(?:go:build|\+build)\b', re.M)
+GO_PLATFORM_FILENAME_RE = re.compile(r'_(?:darwin|linux|arm64|amd64)(?:_test)?\.go$')
 
 
 def git_output(repo: Path, args: list[str]) -> str | None:
@@ -71,6 +75,8 @@ def git_output(repo: Path, args: list[str]) -> str | None:
         ['git', '-C', str(repo), *args],
         capture_output=True,
         text=True,
+        encoding='utf-8',
+        errors='replace',
         check=False,
     )
     if proc.returncode != 0:
@@ -154,6 +160,10 @@ def classify_path(
             return (True, True, 'menubar icons (checked by Rust + Swift)')
         return (False, True, 'macos menubar')
 
+    if path.startswith('tests/fixtures/'):
+        # Rust 与 Swift Menu Bar 共享 tests/fixtures/*.golden.json 跨语言契约。
+        return (True, True, 'shared cross-language test fixtures')
+
     if path in LINUX_ONLY_EXACT or path.startswith(LINUX_ONLY_PREFIXES):
         return (True, False, 'cross-platform assets/tests/config')
 
@@ -174,19 +184,25 @@ def classify_path(
         if path.endswith('/build.rs') or path == 'crates/build.rs':
             return (True, True, 'Rust build script')
         if path in MACOS_RUST_MODULES:
-            return (True, True, 'macOS-specific Rust module')
+            return (True, True, 'macOS-specific or Swift-contract Rust module')
         if path.endswith('.rs'):
-            if text_matches_any(RUST_TARGET_OS_RE, old_text, new_text):
-                return (True, True, 'Rust file with target_os cfg')
+            if old_text is None and new_text is None:
+                return (True, True, 'unreadable Rust source (fail-safe)')
+            if text_matches_any(RUST_PLATFORM_CFG_RE, old_text, new_text):
+                return (True, True, 'Rust file with target_* cfg')
             return (True, False, 'platform-agnostic Rust source')
         return (True, True, 'non-rs file under crates/')
 
     if path.startswith('sidecar/'):
         if path.endswith('/go.mod') or path.endswith('/go.sum'):
             return (True, True, 'Go module dependency change')
-        if GO_OS_FILENAME_RE.search(path) or text_matches_any(GO_OS_RE, old_text, new_text):
-            return (True, True, 'OS-specific Go source')
+        if GO_PLATFORM_FILENAME_RE.search(path):
+            return (True, True, 'platform-specific Go filename')
         if path.endswith('.go'):
+            if old_text is None and new_text is None:
+                return (True, True, 'unreadable Go source (fail-safe)')
+            if text_matches_any(GO_PLATFORM_RE, old_text, new_text):
+                return (True, True, 'platform-specific Go source')
             return (True, False, 'platform-agnostic Go source')
         return (True, True, 'non-go file under sidecar/')
 
@@ -213,11 +229,12 @@ def decide_scope(
         return (True, True, ['git merge-base failed: fail-safe dual-platform'])
     merge_base = merge_base_out.strip()
 
-    diff_out = git_output(repo, ['diff', '--no-renames', '--name-only', merge_base, head_sha])
+    # -z 禁用 core.quotePath 八进制转义，保证非 ASCII / 特殊字符路径原样解析。
+    diff_out = git_output(repo, ['diff', '-z', '--no-renames', '--name-only', merge_base, head_sha])
     if diff_out is None:
         return (True, True, ['git diff failed: fail-safe dual-platform'])
 
-    files = [line for line in diff_out.splitlines() if line.strip()]
+    files = [entry for entry in diff_out.split('\0') if entry]
     if not files:
         return (False, False, ['no changed files'])
 
