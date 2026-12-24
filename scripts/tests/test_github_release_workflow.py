@@ -192,12 +192,40 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('${{ github.repository }}', self.release_text)
 
     def test_checks_run_on_linux_and_the_release_macos_runner(self):
-        source = self.checks['jobs']['source']
-        self.assertEqual(source['strategy']['matrix']['os'], ['ubuntu-latest', 'macos-15'])
-        text = run_text(source)
+        jobs = self.checks['jobs']
+        self.assertEqual(set(jobs), {'changes', 'source-linux', 'source-macos'})
+
+        changes = jobs['changes']
+        self.assertEqual(changes['runs-on'], 'ubuntu-latest')
+        self.assertEqual(set(changes['outputs']), {'run_linux', 'run_macos'})
+        changes_text = run_text(changes)
+        self.assertIn('scripts/check-public-content.py', changes_text)
+        self.assertIn('scripts/tests/test_check_public_content.py', changes_text)
+        self.assertIn('scripts/tests/test_ci_scope.py', changes_text)
+        self.assertIn('scripts/ci_scope.py', changes_text)
+
+        linux = jobs['source-linux']
+        macos = jobs['source-macos']
+        self.assertEqual(linux['name'], 'source (ubuntu-latest)')
+        self.assertEqual(linux['runs-on'], 'ubuntu-latest')
+        self.assertEqual(linux['needs'], 'changes')
+        self.assertIn("always()", str(linux.get('if', '')))
+        self.assertIn("needs.changes.result != 'success'", str(linux.get('if', '')))
+        first_step = steps(linux)[0]
+        self.assertIn("always()", str(first_step.get('if', '')))
+        self.assertIn("needs.changes.result != 'success'", str(first_step.get('if', '')))
+
+        self.assertEqual(macos['name'], 'source (macos-15)')
+        self.assertEqual(macos['runs-on'], 'macos-15')
+        self.assertEqual(macos['needs'], 'changes')
+
+        linux_text = run_text(linux)
+        macos_text = run_text(macos)
         for script in sorted((ROOT / 'scripts/tests').glob('test*')):
-            self.assertIn(f'scripts/tests/{script.name}', text, script.name)
-        self.assertIn('swift test --package-path menubar', text)
+            self.assertIn(f'scripts/tests/{script.name}', macos_text, script.name)
+            if script.name != 'test-macos-keychain.sh':
+                self.assertIn(f'scripts/tests/{script.name}', linux_text, script.name)
+        self.assertIn('swift test --package-path menubar', macos_text)
 
 
 if __name__ == '__main__':

@@ -47,8 +47,8 @@ python3 scripts/check-public-content.py
 提交前检查暂存区内容、隐私扫描结果、许可证及第三方署名。
 提交消息只描述最终行为。
 
-`main` 只经 PR 合入：在分支上开发，推到 GitHub 开 PR。`checks` 工作流的 Linux 与 macOS
-两个 job 都通过、review 批准后，由作者（包括 agent）自行合入。不直接推送或强推 `main`。
+`main` 只经 PR 合入：在分支上开发，推到 GitHub 开 PR。`checks` 工作流按 PR 改动范围触发对应的 Linux / macOS job（合入 `main` 后双端全量运行），
+检查通过、review 批准后，由作者（包括 agent）自行合入。不直接推送或强推 `main`。
 
 ## 发版
 
