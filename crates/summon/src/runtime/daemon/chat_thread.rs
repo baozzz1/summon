@@ -5066,7 +5066,7 @@ pub(super) struct CodexTurnHandlers {
 /// 平台工具/审批处理器的装配点:一次算出三个,`handle_task` 直接用返回值。
 ///
 /// 判据都在这里:没有已发布的轮就没有可自证的凭证;通道由 [`ChatCodexToolHandler::new`] 把关;
-/// `platform_tools` 是灰度开关(`messaging.codex_platform_tools`,出厂关)。
+/// `platform_tools` 来自 `messaging.codex_platform_tools`(默认开)。
 ///
 /// **原生提问卡与审批卡都只挂飞书发起的轮**:两者用的是同一张 `ChatAsk` 卡,而定时轮那头
 /// 没有人在等着答 —— 提问卡会把轮挂死,审批卡更久(等待上限 55 分钟,期间这条 chat 的后续

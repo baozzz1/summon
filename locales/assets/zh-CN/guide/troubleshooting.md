@@ -61,12 +61,12 @@ summon 起的 agent CLI 及其工具（脚本、编译出的小程序）申请�
 
 以下入口可以自动退出会话：
 
-- `idle_retire_secs` 到点(默认关)—— 退出续聊,下条消息接回上下文,群里有退出回执;
+- `idle_retire_secs` 到点(默认开,86400 秒 / 1 天)—— 退出续聊,下条消息接回上下文,群里有退出回执;
 - `timer_idle_retire_secs` 到点(默认开,55 分钟)—— 定时任务尾轮静默退场,不发回执。
 
 - agent 本轮调用 `summon session end`，正常完成后退出，原回复末尾显示退出状态与归档按钮。
 
-不想空闲自动退就把对应字段关掉(注意 `timer_idle_retire_secs: 0` 才是关)。两者都不分捕获模式,
+不想空闲自动退就把对应字段设为 `0`（`idle_retire_secs` 也接受显式 `null`）。两者都不分捕获模式,
 claude 与 codex/cursor/agy 同一条通路。
 
 ## 你(agent)被 summon 打断了

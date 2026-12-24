@@ -990,13 +990,24 @@ fn default_headless_stall_secs() -> NonZeroU64 {
     NonZeroU64::new(1800).expect(summon_i18n::text!("r2051d621d2"))
 }
 
-/// `timer_idle_retire_secs` 的兜底默认(55min)。真相源仍是 `messaging.default.yaml`(3300);
-/// 这里再兜一层是防某处对 `Messaging` 的部分反序列化把默认「静默变关」——默认开是 owner
-/// 2026-08-13 的显式授权,两处必须一致。
+/// `idle_retire_secs` 的兜底默认(1 天)。真相源仍是 `messaging.default.yaml`(86400);
+/// 供 `Messaging` 缺字段反序列化时保持与内置默认一致。
+/// 反序列化「键存在但值可为 `null`」的双层 `Option`:只要字段出现在 YAML 中就返回外层 `Some`,
+/// 使显式 `null` 落为 `Some(None)`、与字段缺失(`None`)可区分。
+fn deserialize_some_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 fn default_idle_retire_secs() -> Option<u64> {
     Some(86400)
 }
 
+/// `timer_idle_retire_secs` 的兜底默认(55min)。真相源仍是 `messaging.default.yaml`(3300);
+/// 这里再兜一层是防某处对 `Messaging` 的部分反序列化把默认「静默变关」——两处必须一致。
 fn default_timer_idle_retire_secs() -> u64 {
     3300
 }
@@ -1278,8 +1289,8 @@ impl Messaging {
         if let Some(v) = o.idle_ttl_secs {
             self.idle_ttl_secs = v;
         }
-        // 覆盖只在**显式写了**这行时生效(内层 Option 也是 Some);写了才等于 owner 在这台机器上
-        // 显式开启自动退出。没写 → 保持内置的「关」。
+        // 覆盖只在**显式写了**这行时生效:缺省(outer None)保留上层值(内置默认 86400);
+        // 显式写 `0` 或 `null`(outer Some(None))均关闭自动退出。
         if let Some(v) = o.idle_retire_secs {
             self.idle_retire_secs = v;
         }
@@ -1485,13 +1496,12 @@ pub struct MessagingOverride {
     pub prompt_template: Option<String>,
     pub idle_ttl_secs: Option<u64>,
     pub headless_stall_secs: Option<NonZeroU64>,
-    /// 双层 Option:外层「这台机器写没写这行」,内层「写的是数还是显式 null(=关)」。
-    /// 少一层就没法表达「显式关掉」,只能靠 0 这种魔数,而 0 在这里另有含义(见 `idle_retire`)。
+    /// 双层 Option:外层「是否显式写了该键」,内层「秒数或显式 `null`(=关)」。
+    /// 借助 [`deserialize_some_option`],YAML 里显式写 `idle_retire_secs: null` 落 `Some(None)`
+    /// (关闭),写 `0` 落 `Some(Some(0))`(同样由 `idle_retire()` 过滤为关),缺省落 `None`(继承)。
+    #[serde(default, deserialize_with = "deserialize_some_option")]
     pub idle_retire_secs: Option<Option<u64>>,
-    /// 单层 Option + **0 表示关**(不学 `idle_retire_secs` 的双层 Option):该字段默认**开**
-    /// (3300),需要一个能落到「关」的显式写法;而 YAML 的 `null` 经 serde 双层 Option 实际
-    /// 落 outer `None`(= 没写),表达不了「显式关」。`0` 走 `timer_idle_retire()` 的过滤,
-    /// 语义干净且解析无歧义。
+    /// 单层 Option + **0 表示关**:缺省(`None`)继承默认 3300,`0` 走 `timer_idle_retire()` 过滤为关。
     pub timer_idle_retire_secs: Option<u64>,
     /// 定时会话空闲归档是否重置。`None` = 没写,跟内置默认(false)。
     pub timer_idle_retire_reset: Option<bool>,
@@ -2909,15 +2919,64 @@ sentinel:
     #[test]
     fn global_messaging_override_merges_onto_builtin() {
         let c: Config =
-            serde_yaml::from_str("messaging:\n  working_reaction: HEART\n  idle_scan_secs: 60")
+            serde_yaml::from_str("messaging:\n  working_reaction: HEART\n  idle_scan_secs: 120")
                 .unwrap();
         assert_eq!(c.messaging.working_reaction.as_deref(), Some("HEART"));
         let mut m = builtin_messaging();
         m.apply(&c.messaging);
         assert_eq!(m.working_reaction, "HEART"); // 覆盖
         assert_eq!(m.done_reaction, "DONE"); // 未指定 → builtin
-        assert_eq!(m.idle_scan_secs, 60);
+        assert_eq!(m.idle_scan_secs, 120);
         assert!(!m.reactions.is_empty()); // 未指定 → builtin 全集
+    }
+
+    #[test]
+    fn messaging_serde_defaults_and_overrides_for_idle_retire_and_tool_trail() {
+        // 缺字段反序列化 Messaging 时,三个带 serde default 的字段仍落回内置默认。
+        let mut raw: serde_yaml::Mapping =
+            serde_yaml::from_str(summon_i18n::include_text!("messaging.default.yaml")).unwrap();
+        for key in ["idle_retire_secs", "tool_trail", "codex_platform_tools"] {
+            raw.remove(serde_yaml::Value::String(key.to_string()));
+        }
+        let partial: Messaging = serde_yaml::from_value(serde_yaml::Value::Mapping(raw)).unwrap();
+        assert_eq!(partial.idle_retire_secs, Some(86400));
+        assert!(partial.tool_trail);
+        assert!(partial.codex_platform_tools);
+
+        // idle_retire_secs 覆盖矩阵:缺省继承 86400、显式 null 与 0 均关闭、正整数覆盖。
+        let omitted: MessagingOverride = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(omitted.idle_retire_secs, None);
+        let mut m = builtin_messaging();
+        m.apply(&omitted);
+        assert_eq!(m.idle_retire(), Some(Duration::from_secs(86400)));
+
+        let explicit_null: MessagingOverride =
+            serde_yaml::from_str("idle_retire_secs: null\n").unwrap();
+        assert_eq!(explicit_null.idle_retire_secs, Some(None));
+        let mut m = builtin_messaging();
+        m.apply(&explicit_null);
+        assert_eq!(m.idle_retire(), None);
+
+        let explicit_zero: MessagingOverride =
+            serde_yaml::from_str("idle_retire_secs: 0\n").unwrap();
+        assert_eq!(explicit_zero.idle_retire_secs, Some(Some(0)));
+        let mut m = builtin_messaging();
+        m.apply(&explicit_zero);
+        assert_eq!(m.idle_retire(), None);
+
+        let custom: MessagingOverride = serde_yaml::from_str("idle_retire_secs: 3600\n").unwrap();
+        let mut m = builtin_messaging();
+        m.apply(&custom);
+        assert_eq!(m.idle_retire(), Some(Duration::from_secs(3600)));
+
+        // tool_trail 默认 true,可被覆盖为 false 并在空覆盖下保持 false。
+        let disable_trail: MessagingOverride = serde_yaml::from_str("tool_trail: false\n").unwrap();
+        let mut m = builtin_messaging();
+        assert!(m.tool_trail);
+        m.apply(&disable_trail);
+        assert!(!m.tool_trail);
+        m.apply(&MessagingOverride::default());
+        assert!(!m.tool_trail);
     }
 
     #[test]

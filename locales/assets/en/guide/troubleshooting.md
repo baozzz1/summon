@@ -57,11 +57,11 @@ appears under that entry in System Settings > Privacy & Security, not under summ
 
 ## Session exited by itself
 
-- idle_retire_secs (off by default): exit and resume next message, with a group receipt.
+- idle_retire_secs (on by default, 86400s / 1 day): exit and resume next message, with a group receipt.
 - timer_idle_retire_secs (on by default, 55 minutes): silent exit after a scheduled tail turn.
 - Agent called summon session end: normal completion exits and adds a note/archive button to its reply.
 
-Disable the relevant setting if undesired; timer_idle_retire_secs requires 0 to disable.
+Disable the relevant setting by setting it to 0 (idle_retire_secs also accepts explicit null).
 Claude and Codex/Cursor/agy share these rules.
 
 ## Agent interrupted
