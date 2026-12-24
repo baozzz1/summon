@@ -40,9 +40,14 @@ enum ChipLayout {
         return chips.map { chipWidth($0.title) }.reduce(0, +) + CGFloat(chips.count - 1) * gap
     }
 
+    /// 标签列宽为 0 时(纯按钮行),胶囊直接从标准左内边距起排,与上下文字项左对齐。
+    static func chipsOriginX(labelColumn: CGFloat) -> CGFloat {
+        MenuButtonView.leading + (labelColumn > 0 ? labelColumn + labelGap : 0)
+    }
+
     /// 胶囊从标签列之后起排,一行内左对齐;几行共用同一个标签列宽,胶囊就上下对齐成列。
     static func chipRects(_ chips: [Chip], labelColumn: CGFloat, in bounds: NSRect) -> [NSRect] {
-        var x = MenuButtonView.leading + labelColumn + labelGap
+        var x = chipsOriginX(labelColumn: labelColumn)
         return chips.map { chip in
             let width = chipWidth(chip.title)
             defer { x += width + gap }
@@ -59,8 +64,7 @@ enum ChipLayout {
         let detailWidth = detail.isEmpty
             ? 0
             : ceil((detail as NSString).size(withAttributes: [.font: font]).width) + labelGap
-        return MenuButtonView.leading + labelColumn + labelGap + chipsWidth(chips) + detailWidth
-            + trailing
+        return chipsOriginX(labelColumn: labelColumn) + chipsWidth(chips) + detailWidth + trailing
     }
 }
 
@@ -121,25 +125,27 @@ final class ChipRowView: NSView {
     // MARK: - 绘制
 
     override func draw(_ dirtyRect: NSRect) {
-        // 标签只占标签列:菜单开着时它可能变长(错误信息、带出手改的数值),截断末尾,不压到胶囊上。
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        let labelText = NSAttributedString(string: label, attributes: [
-            .font: ChipLayout.labelFont,
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: paragraph,
-        ])
-        let labelHeight = ceil(labelText.size().height)
-        labelText.draw(
-            with: NSRect(
-                x: MenuButtonView.leading,
-                y: (bounds.height - labelHeight) / 2,
-                width: labelColumn,
-                height: labelHeight
-            ),
-            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-            context: nil
-        )
+        if labelColumn > 0, !label.isEmpty {
+            // 标签只占标签列:菜单开着时它可能变长(错误信息、带出手改的数值),截断末尾,不压到胶囊上。
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let labelText = NSAttributedString(string: label, attributes: [
+                .font: ChipLayout.labelFont,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph,
+            ])
+            let labelHeight = ceil(labelText.size().height)
+            labelText.draw(
+                with: NSRect(
+                    x: MenuButtonView.leading,
+                    y: (bounds.height - labelHeight) / 2,
+                    width: labelColumn,
+                    height: labelHeight
+                ),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                context: nil
+            )
+        }
         let rects = ChipLayout.chipRects(chips, labelColumn: labelColumn, in: bounds)
         for (index, (chip, rect)) in zip(chips, rects).enumerated() {
             drawChip(chip, in: rect, hovered: hovered == index)
