@@ -45,6 +45,38 @@ impl HookState {
     }
 }
 
+/// 正处在 hook 阶段的会话:(agent, 会话标签)。这时还没有「正在跑的轮」记录,空闲扫描据它知道
+/// 会话并不空闲。
+static RUNNING: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn running() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<(String, String)>> {
+    RUNNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 登记一个会话进入 hook 阶段,析构时注销。
+pub(super) struct Running((String, String));
+
+impl Running {
+    pub(super) fn enter(agent: &str, tag: &str) -> Self {
+        let key = (agent.to_string(), tag.to_string());
+        running().insert(key.clone());
+        Self(key)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        running().remove(&self.0);
+    }
+}
+
+pub(super) fn is_running(agent: &str, tag: &str) -> bool {
+    running().contains(&(agent.to_string(), tag.to_string()))
+}
+
 impl ChatTask {
     /// 给 hook 看的正文。
     fn hook_prompt(&self) -> &str {
@@ -111,6 +143,11 @@ enum HookStop {
 
 /// 这条消息的文字会不会交给模型。会被静默丢弃或拒绝的消息、只在 summon 本地生效的命令不算。
 fn reaches_model(agent: &Agent, task: &ChatTask, chat_id: &str) -> bool {
+    // 正文全是 summon 写的(不带备注的 `/handoff`),也没有引用和附件:没有要看的内容。
+    if task.hook_prompt().trim().is_empty() && task.parent_id.is_none() && task.resources.is_empty()
+    {
+        return false;
+    }
     if task.kind.uses_provider_slash_syntax() && task.is_group && !task.addressed {
         return false;
     }
@@ -146,8 +183,32 @@ fn hook_matches(hook: &BeforePromptHook, prompt: &str, quote: Option<&HookQuote>
         })
 }
 
+/// 遥控中的群把消息打进 cmux 窗口,那里跑不了 hook。跑不了就是失败,同样按 `on_failure` 处理。
+pub(super) fn blocks_remote(agent: &Agent, prompt: &str) -> bool {
+    agent
+        .before_prompt_hooks()
+        .iter()
+        .any(|hook| hook.on_failure == OnFailure::Block && hook_matches(hook, prompt, None))
+}
+
+/// 盘上当前的配置。chat 线程要等手上这一轮结束才换上新配置,而 hook 保存后就该管住下一条消息。
+/// 读不出时沿用手上这份。
+fn latest(agent: &Agent) -> Agent {
+    agent.reread().unwrap_or_else(|| agent.clone())
+}
+
 /// 有没有 hook 要先看这条消息。引用没取过就取一次,会联网。
 pub(super) fn needs_hook(
+    agent: &Agent,
+    fc: &FeishuClient,
+    task: &ChatTask,
+    chat_id: &str,
+    chat_type: &str,
+) -> bool {
+    any_hook_matches(&latest(agent), fc, task, chat_id, chat_type)
+}
+
+fn any_hook_matches(
     agent: &Agent,
     fc: &FeishuClient,
     task: &ChatTask,
@@ -164,10 +225,19 @@ pub(super) fn needs_hook(
         .any(|hook| hook_matches(hook, task.hook_prompt(), context.quote.as_ref()))
 }
 
-/// 同上,取回的引用与附件和「要看」的结论都留在 `task` 上。
-///
-/// 轮内追加也用它判:命中的消息不并进正在跑的那一轮。
+/// 同上,给轮内追加用:命中的消息不并进正在跑的那一轮。
 pub(super) fn awaits_hook(
+    agent: &Agent,
+    fc: &FeishuClient,
+    task: &mut ChatTask,
+    chat_id: &str,
+    chat_type: &str,
+) -> bool {
+    task.hook.required || require_hook(&latest(agent), fc, task, chat_id, chat_type)
+}
+
+/// 取回的引用与附件和「要看」的结论都留在 `task` 上。
+fn require_hook(
     agent: &Agent,
     fc: &FeishuClient,
     task: &mut ChatTask,
@@ -183,7 +253,7 @@ pub(super) fn awaits_hook(
     if task.hook.inbound.is_none() {
         task.hook.inbound = Some(fetch_inbound_context(agent, fc, task, chat_id, chat_type));
     }
-    task.hook.required = needs_hook(agent, fc, task, chat_id, chat_type);
+    task.hook.required = any_hook_matches(agent, fc, task, chat_id, chat_type);
     task.hook.required
 }
 
@@ -202,12 +272,17 @@ pub(super) fn run_before_prompt(
     cot_followers: &super::cot_follower::CotFollowers,
 ) -> HookStage {
     // 接管轮不注入新 prompt,上一代已经跑过 hook;它万一要重投,在重投点另判(见 `FollowupCtx`)。
-    if task.reattach || !awaits_hook(agent, fc, task, chat_id, chat_type) {
+    if task.reattach {
+        return HookStage::Continue;
+    }
+    let agent = &latest(agent);
+    if !require_hook(agent, fc, task, chat_id, chat_type) {
         return HookStage::Continue;
     }
     if prompt_hook::stopping() {
         return HookStage::Leave;
     }
+    let _running = Running::enter(&agent.name, &chat_tag(chat_type, chat_id));
     let who = resolve_task_who(fc, chat_id, task);
     // 队列的看法与轮内完全一致(打断、退出、`/new`、撤回),只是不接受追加。
     let queue = FollowupCtx {

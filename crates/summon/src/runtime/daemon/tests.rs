@@ -9391,6 +9391,39 @@ fn closed_idle_sessions_emit_neither_prompts_nor_retire_intents_until_reopened()
     }
 }
 
+/// hook 还在跑的会话不算空闲:不退出、不发提醒;终端里的会话没了也先不拆,等 hook 放行后重建。
+#[test]
+fn idle_scan_leaves_a_chat_alone_while_its_hook_runs() {
+    let (mut agent, _tmp) = crate::test_support::agent_dir("claude", "");
+    agent.runtime.as_mut().unwrap().resume = Some(true);
+    let mut messaging = builtin_messaging_for_test();
+    messaging.idle_retire_secs = Some(1);
+    let stale = SystemTime::now() - messaging.idle_ttl() - Duration::from_secs(10);
+    let session = format!("soul-hook-idle-{}", uuid::Uuid::new_v4().simple());
+    let (mut handle, rx) = idle_closed_handle(&session, stale);
+    handle.tmux_seen_live = true;
+    let mut chats = HashMap::from([("hook-idle".into(), handle)]);
+    let migrated = ensure_idle_prompt_marker_migration(&agent).unwrap();
+    let (self_tx, self_rx) = channel();
+    let fc = FeishuClient::new("feishu.cn", String::new(), String::new(), true);
+    let tag = chat_tag("p2p", "hook-idle");
+
+    let running = super::before_prompt::Running::enter(&agent.name, &tag);
+    assert!(super::dispatcher::chat_has_running_work(&agent, &tag));
+    run_idle_scan(&mut chats, &agent, &messaging, &self_tx, &fc, &migrated);
+    assert!(rx.try_recv().is_err());
+    assert!(self_rx.try_recv().is_err());
+    assert!(!chats["hook-idle"].idle_prompted);
+
+    drop(running);
+    run_idle_scan(&mut chats, &agent, &messaging, &self_tx, &fc, &migrated);
+    assert!(matches!(rx.try_recv(), Ok(ThreadMsg::SilentExit)));
+    assert!(matches!(
+        self_rx.try_recv(),
+        Ok(DispatchMsg::ChatExited { .. })
+    ));
+}
+
 #[test]
 fn empty_orphan_batches_leave_workers_activity_and_idle_markers_untouched() {
     for existing in [false, true] {

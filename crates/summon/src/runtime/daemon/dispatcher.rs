@@ -248,6 +248,7 @@ pub(super) fn should_retire_idle_session(
 pub(super) fn chat_has_running_work(agent: &Agent, tag: &str) -> bool {
     crate::runtime::current_turn_store::CurrentTurnStore::for_agent(&agent.state_dir())
         .has_turn_record(tag)
+        || super::before_prompt::is_running(&agent.name, tag)
         || crate::runtime::background_holder::BackgroundHolderStore::for_agent(&agent.state_dir())
             .has_any(tag)
 }
@@ -409,6 +410,11 @@ pub(super) fn run_idle_scan(
     let mut timer_quiet: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut killed_externally: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
     for (chat_id, h) in chats.iter_mut() {
+        // `before_prompt` hook 在跑:它放行后马上就要开一轮,会话还在不在、空闲多久都等它跑完再看。
+        if super::before_prompt::is_running(&agent.name, &chat_tag(&h.chat_type, chat_id)) {
+            h.turn_was_active = true;
+            continue;
+        }
         // 主 Agent 让出本轮后，后台任务还在跑的会话同样算在跑(拆掉它就是杀掉后台任务)。
         // 先按会话现状清掉已经不在跑的，会话不在了的一并清掉。
         if transcript {
@@ -564,7 +570,9 @@ pub(super) fn run_idle_scan(
             ttl,
             h.idle_prompted,
             // 与回收判定同源:主轮在跑就不发提醒卡(owner 2026-08-17:连续输出 55min 仍发提醒)。
-            turns.has_turn_record(&tag) || holders.has_any(&tag),
+            turns.has_turn_record(&tag)
+                || holders.has_any(&tag)
+                || super::before_prompt::is_running(&agent.name, &tag),
             probe.map(|p| p.active).unwrap_or(false),
         ) {
             // 空闲提醒只问当前会话如何处理,不复用带模型/工作目录的 session 面板。
@@ -1904,23 +1912,41 @@ fn rewrite_handoff(
         return (text, kind, None);
     }
     match summon_core::handoff::handoff_command(raw, mentions, bot_open_id) {
-        Some(command) => {
-            use summon_core::handoff::HandoffAfter;
-            let after = match command.target.as_ref() {
-                Some(target) => HandoffAfter::Peer(target.name.as_str()),
-                None if summon_core::handoff::agent_compacts_in_place(agent) => {
-                    HandoffAfter::CompactInPlace
-                }
-                None => HandoffAfter::NewSession,
-            };
-            (
-                summon_core::handoff::instruction(after, &command.note),
-                ChatTaskKind::Conversation,
-                Some(command),
-            )
-        }
+        Some(command) => (
+            summon_core::handoff::instruction(handoff_after(&command, agent), &command.note),
+            ChatTaskKind::Conversation,
+            Some(command),
+        ),
         None => (text, kind, None),
     }
+}
+
+/// 写完交接后由谁接着做。
+fn handoff_after<'a>(
+    command: &'a summon_core::handoff::HandoffCommand,
+    agent: &Agent,
+) -> summon_core::handoff::HandoffAfter<'a> {
+    use summon_core::handoff::HandoffAfter;
+    match command.target.as_ref() {
+        Some(target) => HandoffAfter::Peer(target.name.as_str()),
+        None if summon_core::handoff::agent_compacts_in_place(agent) => {
+            HandoffAfter::CompactInPlace
+        }
+        None => HandoffAfter::NewSession,
+    }
+}
+
+/// 写交接的指令里只有备注是人写的,`before_prompt` hook 只看这一段。
+fn handoff_hook_state(
+    handoff: Option<&summon_core::handoff::HandoffCommand>,
+    agent: &Agent,
+) -> super::before_prompt::HookState {
+    handoff.map_or_else(Default::default, |command| {
+        super::before_prompt::HookState::authored(summon_core::handoff::note_range(
+            handoff_after(command, agent),
+            &command.note,
+        ))
+    })
 }
 
 /// `/queue <内容>` 不转发给 agent:改写成以 `<内容>` 起头的普通对话,只是标上排队、不参与轮内
@@ -2557,6 +2583,15 @@ fn handle_remote_inbound(
             }
         }
         InboundPlan::Submit(lines) => {
+            if super::before_prompt::blocks_remote(agent, &lines.join("\n")) {
+                log(&summon_i18n::format!(
+                    "hooks.log.remote_blocked",
+                    agent = agent.name,
+                    message = msg.message_id
+                ));
+                reply(summon_i18n::text!("hooks.remote_blocked"));
+                return;
+            }
             let job = || runtime::RemoteJob {
                 message_id: msg.message_id.clone(),
                 anchor: msg.anchor_message_id.clone(),
@@ -5034,6 +5069,7 @@ pub(super) fn agent_dispatcher_with_stores(
                     fresh_context: fresh_requested,
                     fresh_requested,
                     queued,
+                    hook: handoff_hook_state(handoff.as_ref(), &agent),
                     // 写交接那一轮的正文是 summon 构造的指令,不进卡片底注。
                     hide_context_hint: handoff.is_some(),
                     handoff,
@@ -5057,7 +5093,6 @@ pub(super) fn agent_dispatcher_with_stores(
                     resources: msg.resources,
                     co_mentioned,
                     reattach: msg.reattach,
-                    hook: Default::default(),
                     messaging: effective.clone(),
                 };
                 let mid = task.message_id.clone();
@@ -12143,6 +12178,83 @@ mod chat_exit_settle_tests {
             ),
             "Bridge state 不可读时主动群出站必须 fail-closed"
         );
+    }
+
+    /// 遥控中的群跑不了 hook:命中的消息不送进 cmux 并说明原因,`allow` 与没命中的照常。
+    #[test]
+    fn a_remote_bound_group_does_not_bypass_a_blocking_hook() {
+        let refused = |hook: &str, lines: &[&str]| {
+            let (agent, _tmp) = crate::test_support::agent_dir(
+                "claude",
+                &format!("hooks:\n  before_prompt:\n    - {hook}\n"),
+            );
+            let binding = summon_core::remote::RemoteBinding {
+                schema_version: summon_core::remote::REMOTE_BINDING_SCHEMA_VERSION,
+                agent: agent.name.clone(),
+                scope: "scope".into(),
+                chat_id: "oc_group".into(),
+                chat_type: "group".into(),
+                session_id: "sid-1".into(),
+                session_name: "n".into(),
+                surface_id: "S".into(),
+                workspace_id: "W".into(),
+                pid: 42,
+                pid_start_seconds: 1000,
+                transcript_path: "/t.jsonl".into(),
+                actor_open_id: "ou".into(),
+                created_at_ms: 1,
+                // 已结束的绑定:放行的那几例到这里就停,不会真去找 cmux。
+                ended: Some("测试".into()),
+            };
+            let store = crate::remote::store::RemoteStore::for_agent(&agent);
+            store.save(&binding).unwrap();
+            let msg = Inbound {
+                anchor_message_id: None,
+                chat_id: "oc_group".into(),
+                chat_type: Some("group".into()),
+                text: lines.join("\n"),
+                sender: "ou_x".into(),
+                sender_union_id: String::new(),
+                sender_type: "user".into(),
+                message_id: "om_remote".into(),
+                parent_id: None,
+                thread_id: None,
+                root_id: None,
+                mentions: Vec::new(),
+                resources: Vec::new(),
+                create_time_ms: 1,
+                replayed: false,
+                reattach: false,
+            };
+            let fc = Arc::new(FeishuClient::new(
+                "feishu.cn",
+                String::new(),
+                String::new(),
+                true,
+            ));
+            let lines = lines.iter().map(|line| line.to_string()).collect();
+            handle_remote_inbound(
+                &agent,
+                &fc,
+                &store,
+                &msg,
+                &binding,
+                crate::remote::inbound::InboundPlan::Submit(lines),
+            );
+            std::fs::read_to_string(
+                agent
+                    .state_dir()
+                    .join("threads")
+                    .join(chat_tag("group", "oc_group"))
+                    .join("outbound.ndjson"),
+            )
+            .unwrap_or_default()
+            .contains("before_prompt")
+        };
+        assert!(refused("command: x", &["你好"]));
+        assert!(refused("{command: x, matcher: 工单}", &["看下", "工单 1"]));
+        assert!(!refused("{command: x, matcher: 工单}", &["你好"]));
+        assert!(!refused("{command: x, on_failure: allow}", &["你好"]));
     }
 
     #[test]

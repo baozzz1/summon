@@ -374,6 +374,57 @@ fn replaced_text_is_never_parsed_as_a_command() {
     }
 }
 
+/// 不带备注的 `/handoff` 只有 summon 写的指令,没有要看的;带了备注就只看备注。
+#[test]
+fn a_handoff_shows_the_hook_only_the_note() {
+    use summon_core::handoff::{instruction, note_range, HandoffAfter};
+    let feishu = Feishu::start("");
+    let (agent, _tmp) = agent(&[(&format!("cat > seen.json; {ALLOW}"), "")]);
+    for (note, expected) in [("", None), ("把 MR 合了", Some("把 MR 合了"))] {
+        let after = HandoffAfter::NewSession;
+        let mut handoff = task("om_1", &instruction(after, note));
+        handoff.hook = HookState::authored(note_range(after, note));
+        let before = handoff.text.clone();
+        Chat::new().run(&agent, &feishu.client, &mut handoff);
+        assert_eq!(handoff.text, before);
+        assert_eq!(ran(&agent, "seen.json"), expected.is_some());
+        if let Some(expected) = expected {
+            let seen: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(agent.dir.join("seen.json")).unwrap())
+                    .unwrap();
+            assert_eq!(seen["prompt"], expected);
+        }
+    }
+}
+
+/// chat 线程手上的配置要等这一轮结束才换;刚保存的 hook 仍要管住下一条消息,包括轮内追加的。
+#[test]
+fn a_hook_saved_moments_ago_already_covers_the_next_message() {
+    let feishu = Feishu::start("");
+    let (stale, _tmp) = crate::test_support::agent_dir("claude", "");
+    let command = format!("touch ran; {ALLOW}");
+    let manifest = std::fs::read_to_string(stale.manifest_path()).unwrap();
+    std::fs::write(
+        stale.manifest_path(),
+        format!("{manifest}\n{}", hooks_yaml(&[(&command, "")])),
+    )
+    .unwrap();
+    assert!(stale.before_prompt_hooks().is_empty());
+    let mut followup = task("om_1", "你好");
+    assert!(awaits_hook(
+        &stale,
+        &feishu.client,
+        &mut followup,
+        "ou_x",
+        "p2p"
+    ));
+    assert_eq!(
+        Chat::new().run(&stale, &feishu.client, &mut followup),
+        HookStage::Continue
+    );
+    assert!(ran(&stale, "ran"));
+}
+
 /// 等 hook 时到达的打断立即生效,其余消息按原序留在队列里。
 #[test]
 fn an_interrupt_stops_the_hook_and_keeps_the_queue_in_order() {
@@ -715,7 +766,11 @@ esac
     let manifest = serde_yaml::to_string(&serde_json::json!({
         "name": agent.name,
         "runtime": {"cli": "cursor", "cli_cmd": model, "working_dir": tmp.path()},
-        "hooks": {"before_prompt": [{"command": "./gate.sh"}]},
+        "hooks": {"before_prompt": [{
+            "command": "./gate.sh",
+            // 停机那一例里,后一条消息没有 hook 要看。
+            "matcher": if case == "shutdown" { "等很久" } else { "" },
+        }]},
     }))
     .unwrap();
     std::fs::write(agent.manifest_path(), &manifest).unwrap();
@@ -727,12 +782,27 @@ esac
     let wal = InboxWal::new(run_dir().join("inbox"));
     let (tx, rx) = channel();
     let texts: &[&str] = match case.as_str() {
-        "decisions" => &["普通消息", "需要改写的原文", "直接回答我", "会出错的消息"],
-        "shutdown" => &["要等很久"],
+        "decisions" => &[
+            "普通消息",
+            "需要改写的原文",
+            "直接回答我",
+            "会出错的消息",
+            "/handoff 直接回答我",
+        ],
+        "shutdown" => &["要等很久", "后面的消息"],
         other => panic!("{other}"),
     };
     for (index, text) in texts.iter().enumerate() {
-        let task = task(&format!("om_loop_{index}"), text);
+        let mut task = task(&format!("om_loop_{index}"), text);
+        if let Some(note) = text.strip_prefix("/handoff ") {
+            let after = summon_core::handoff::HandoffAfter::NewSession;
+            task.text = summon_core::handoff::instruction(after, note);
+            task.hook = HookState::authored(summon_core::handoff::note_range(after, note));
+            task.handoff = Some(summon_core::handoff::HandoffCommand {
+                target: None,
+                note: note.into(),
+            });
+        }
         wal.append(
             &agent.name,
             "scope",
@@ -819,8 +889,11 @@ esac
     let pending = wal.scan_pending_strict().unwrap();
     if case == "shutdown" {
         assert!(prompts.is_empty(), "没等到裁决的消息不能进模型");
-        assert_eq!(pending.len(), 1, "留给下一代");
-        assert!(!pending[0].started, "没标记开跑,下一代才会自动重来");
+        assert_eq!(pending.len(), 2, "后面那条不能越过它先跑,一起留给下一代");
+        assert!(
+            pending.iter().all(|record| !record.started),
+            "没标记开跑,下一代才会自动重来"
+        );
     } else {
         assert_eq!(prompts.len(), 2, "{prompts:?}");
         assert!(prompts[0].contains("普通消息"));
@@ -828,7 +901,7 @@ esac
         for text in ["直接回答我", "会出错的消息"] {
             assert!(!model_log.contains(text), "{text} 不该进模型");
         }
-        assert!(pending.is_empty(), "四条都已销账");
+        assert!(pending.is_empty(), "都已销账");
         let bodies: Vec<String> = feishu
             .calls()
             .into_iter()
@@ -837,6 +910,10 @@ esac
         for text in ["模型的回答", "hook 的回答", "退出码 3"] {
             assert!(bodies.iter().any(|body| body.contains(text)), "{text}");
         }
+        assert!(
+            !bodies.iter().any(|body| body.contains("交接没写成")),
+            "hook 已经答掉的交接不再报一次失败"
+        );
     }
     println!("LOOP_OK:{case}");
 }

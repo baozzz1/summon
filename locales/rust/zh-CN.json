@@ -7199,5 +7199,7 @@
   "hooks.log.notice_failed": "[{agent}] before_prompt 等待提示发送失败:{error}",
   "hooks.log.reply_failed": "[{agent}] before_prompt 收尾消息发送失败,转入补发队列(消息 {message}):{error}",
   "hooks.log.remember_failed": "[{agent}] 记录 before_prompt 直接回复失败:{error}",
-  "hooks.config.local_only": "能在本机执行命令，只能在本机的文件里改"
+  "hooks.config.local_only": "能在本机执行命令，只能在本机的文件里改",
+  "hooks.remote_blocked": "这条消息没有送进 cmux 会话:本群正在遥控,before_prompt hook 在这里不能运行。解除遥控(`/reset`)后重发,或请维护者把这条 hook 的 `on_failure` 设为 `allow`。",
+  "hooks.log.remote_blocked": "[{agent}] 遥控群的消息 {message} 命中 before_prompt hook,未送进 cmux 会话"
 }

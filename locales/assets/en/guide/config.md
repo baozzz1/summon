@@ -310,7 +310,7 @@ to authorized Feishu operators. Policy applies on next startup/resume.
 
 ## Run a command before a message reaches the model (`hooks.before_prompt`)
 
-Top level of agent.yaml, per agent, identical for every backend. Takes effect from the next message.
+Top level of agent.yaml, per agent, identical for every backend. Takes effect from the next message, including one added to a running turn.
 
 ```yaml
 hooks:
@@ -339,7 +339,7 @@ It must exit with code 0 and write one JSON object to stdout:
 
 - `{"decision":"allow"}`: continue unchanged.
 - `{"decision":"replace","prompt":"..."}`: `prompt` replaces the text, quote and attachments. It is plain text and never parsed as a command.
-- `{"decision":"reply","text":"..."}`: send `text` to the chat without using the model.
+- `{"decision":"reply","text":"..."}`: send `text` to the chat without using the model. `@name` in it does not become a mention.
 
 Rules:
 
@@ -347,14 +347,17 @@ Rules:
 - A timeout, nonzero exit, invalid output or output over 1 MiB is a failure and follows `on_failure`.
 - Everything passed to the model is covered: messages, scheduled tasks, event follow-ups, `/goal <objective>`.
   Commands handled by summon, such as `/reset` and `/stop`, are not. Neither are answers to `summon ask` and
-  menus, document comments, or text typed directly in the terminal.
-- Later messages in the same chat wait. `/stop`, `/new`, ending the session or recalling the message ends the
-  command and its child processes at once.
+  menus, document comments, the note after `/introduce`, or text typed directly in the terminal.
+- Hooks cannot run in a group that remote-controls a cmux session. This counts as a failure: a message matching a
+  hook with `on_failure: block` is not sent to cmux, and the user is told why.
+- Later messages in the same chat wait. `/stop`, `/new <content>`, ending the session or recalling the message ends
+  the command and its child processes at once. Bare `/new` and `/reset` wait for it to finish.
 - A message sent during a running turn that matches a hook is not merged into that turn; it runs as the next one.
 - A daemon restart can run the command again for the same message; deduplicate by `message_id`.
 - The command receives only system variables such as `PATH`, `HOME` and proxies, and no Feishu credentials.
-- A misspelled field or invalid value prevents the whole agent.yaml from loading: running sessions keep the last
-  valid version, and the agent does not come online after a daemon restart. Check with `summon doctor`.
+- A misspelled field or invalid value prevents the whole agent.yaml from loading: the agent refuses new messages with
+  a notice until the file is fixed, and refused messages must be resent. If the daemon restarts before the fix, the
+  agent stays offline. Check with `summon doctor`.
 - Editable only on this machine; a dashboard signed in through Feishu cannot change it.
 - stderr goes to `~/.summon/state/<alias>/hooks/<chat>.stderr`, overwritten on each run. The decision type and duration are in the daemon log.
 

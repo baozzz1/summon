@@ -262,7 +262,7 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 
 ## 消息交给模型之前运行命令（`hooks.before_prompt`）
 
-写在 `agent.yaml` 顶层，按 agent 生效，所有 backend 行为一致。保存后下一条消息生效。
+写在 `agent.yaml` 顶层，按 agent 生效，所有 backend 行为一致。保存后从下一条消息开始生效，包括当前轮运行中追加的消息。
 
 ```yaml
 hooks:
@@ -291,20 +291,23 @@ hooks:
 
 - `{"decision":"allow"}`：原样继续。
 - `{"decision":"replace","prompt":"..."}`：用 `prompt` 换掉正文、引用和附件。它只当普通文本，不会被当成命令。
-- `{"decision":"reply","text":"..."}`：把 `text` 直接发回会话，不经过模型。
+- `{"decision":"reply","text":"..."}`：把 `text` 直接发回会话，不经过模型。其中的 `@名字` 不会变成提及。
 
 规则：
 
 - 多条 hook 按书写顺序运行，后一条看到前一条替换后的内容；遇到 `reply` 或拦截就停止。
 - 超时、非 0 退出、输出不合格式或超过 1 MiB 都算失败，按 `on_failure` 处理。
 - 普通消息、定时任务、事件续接、`/goal <目标>` 等会交给模型的内容都经过；`/reset`、`/stop` 等由 summon
-  处理的命令不经过。对 `summon ask` 和选择菜单的回答、文档评论、终端里直接输入的内容也不经过。
-- 运行期间同一会话的后续消息排队。`/stop`、`/new`、退出会话、撤回消息会立即结束命令及其子进程。
+  处理的命令不经过。对 `summon ask` 和选择菜单的回答、文档评论、`/introduce` 附带的说明、终端里直接输入的内容
+  也不经过。
+- 正在遥控 cmux 会话的群运行不了 hook，按失败处理：命中 `on_failure: block` 的消息不送进 cmux，并告诉用户原因。
+- 运行期间同一会话的后续消息排队。`/stop`、`/new <内容>`、退出会话、撤回消息会立即结束命令及其子进程；
+  不带内容的 `/new` 和 `/reset` 排队等它结束。
 - 当前轮运行中追加的消息命中 hook 时，不并入当前轮，排到下一轮。
 - daemon 重启可能让同一条消息的命令再运行一次，请按 `message_id` 去重。
 - 命令只拿到 `PATH`、`HOME`、代理等系统环境变量，没有飞书凭据。
-- 字段名或取值写错时，整份 `agent.yaml` 不会加载：运行中的会话沿用上一份有效配置，daemon 重启后这个 agent
-  不会上线。改完用 `summon doctor` 检查。
+- 字段名或取值写错时，整份 `agent.yaml` 不会加载：这个 agent 拒收新消息并在会话里提示，改对后自动恢复，
+  被拒收的消息要重发；改对之前重启 daemon，它不会上线。改完用 `summon doctor` 检查。
 - 只能在本机改。从飞书登录的控制台不能改这一项。
 - 命令的 stderr 写到 `~/.summon/state/<alias>/hooks/<会话>.stderr`，每次运行覆盖；裁决种类和用时见 daemon 日志。
 

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Deserializer};
 
-/// 时限缺省值与上限(秒)。上限低于空闲提醒的默认阈值(55 分钟),hook 还在跑时会话不会被判空闲。
+/// 时限缺省值与上限(秒)。运行期间同一会话的后续消息都在排队,卡死的命令不能一直占着。
 pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
 pub const MAX_TIMEOUT_SECS: u64 = 1800;
 

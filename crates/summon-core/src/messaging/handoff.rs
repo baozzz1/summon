@@ -126,6 +126,13 @@ pub fn instruction(after: HandoffAfter<'_>, note: &str) -> String {
     summon_i18n::format!("r8aafc879f3")
 }
 
+/// 备注在 [`instruction`] 里的位置。备注前面的文字与备注无关,换成占位字符就能定出起点。
+pub fn note_range(after: HandoffAfter<'_>, note: &str) -> std::ops::Range<usize> {
+    const MARK: &str = "\u{E000}";
+    let start = instruction(after, MARK).find(MARK).unwrap_or_default();
+    start..start + note.trim().len()
+}
+
 /// 接手那一轮的第一条消息。`from` 是交出工作的 agent 的显示名(交给别的 agent 时才有)。
 pub fn followup(path: &str, note: &str, from: Option<&str>) -> String {
     let note = note.trim();
@@ -150,6 +157,26 @@ mod tests {
             key: key.into(),
             name: name.into(),
             kind: kind.into(),
+        }
+    }
+
+    #[test]
+    fn the_note_range_points_at_the_note_even_when_the_wording_repeats_it() {
+        for after in [
+            HandoffAfter::Peer("星光"),
+            HandoffAfter::CompactInPlace,
+            HandoffAfter::NewSession,
+        ] {
+            for note in ["把 MR 合了", " 交接 ", "交接文件"] {
+                let text = instruction(after, note);
+                let range = note_range(after, note);
+                assert_eq!(&text[range.clone()], note.trim());
+                assert_eq!(
+                    format!("{}\u{E000}{}", &text[..range.start], &text[range.end..]),
+                    instruction(after, "\u{E000}")
+                );
+            }
+            assert!(note_range(after, "").is_empty());
         }
     }
 

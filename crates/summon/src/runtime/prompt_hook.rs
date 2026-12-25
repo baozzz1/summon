@@ -150,6 +150,10 @@ pub(crate) fn run<S>(
     mut tick: impl FnMut(Duration) -> Option<S>,
 ) -> HookRun<S> {
     let _active = Active::enter();
+    // 先登记再问一次:停机要么等得到这一条,要么在这里就被拦下,不会漏掉刚要启动的命令。
+    if let Some(stop) = tick(Duration::ZERO) {
+        return HookRun::Stopped(stop);
+    }
     let Ok((mut child, mut output)) = spawn(hook, input, cwd, stderr_file) else {
         return HookRun::Failed(HookFailure::Start);
     };
@@ -163,6 +167,14 @@ pub(crate) fn run<S>(
                 stop_group(&mut child);
                 return HookRun::Failed(HookFailure::Exit(None));
             }
+        }
+        // 停不下来的输出不等它跑到时限,免得把磁盘写满。
+        if output
+            .metadata()
+            .is_ok_and(|file| file.len() > MAX_OUTPUT_BYTES)
+        {
+            stop_group(&mut child);
+            return HookRun::Failed(HookFailure::OversizedOutput);
         }
         if started.elapsed() >= timeout {
             stop_group(&mut child);
@@ -297,6 +309,28 @@ pub(crate) mod tests {
         run(hook, &input(prompt), dir, &dir.join("logs/stderr"), |_| {
             None
         })
+    }
+
+    /// 停不下来的输出当场结束,不等到时限;调用方已经要停时根本不启动。
+    #[test]
+    fn runaway_output_and_an_early_stop_do_not_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            run_in(dir.path(), &hook("yes"), "你好"),
+            HookRun::Failed(HookFailure::OversizedOutput)
+        );
+        assert!(started.elapsed() < Duration::from_secs(15));
+
+        let stopped = run(
+            &hook("touch ran"),
+            &input("你好"),
+            dir.path(),
+            &dir.path().join("logs/stderr"),
+            |_| Some("停机"),
+        );
+        assert_eq!(stopped, HookRun::Stopped("停机"));
+        assert!(!dir.path().join("ran").exists());
     }
 
     #[test]

@@ -2493,6 +2493,8 @@ pub(super) fn chat_thread_run(
     // 上一次真正刷上去的子代理行。只有内容**变了**才发请求 —— 否则每个 tick 都 PATCH 一次,
     // 既吵又白费配额。
     let mut last_pushed_tail: Option<Vec<String>> = None;
+    // 停机时有一条消息停在 hook 上、没有开跑。
+    let mut left_for_restart = false;
     // 串行处理:一条消息(Task / Control / Compact)走完才取下一条;无 mid-turn 抽干。
     // recv 返回 Err(所有 sender 关闭)→ 退线程。
     // 串行主循环改成**带超时**的收取:超时不是异常,而是「这段时间没有新消息」的正常信号 ——
@@ -2558,6 +2560,8 @@ pub(super) fn chat_thread_run(
             continue;
         };
         match tmsg {
+            // 后面的消息不能越过停在 hook 上的那条先跑,一起留给下一代。
+            ThreadMsg::Task(_) if left_for_restart => continue,
             ThreadMsg::Task(task) => {
                 // 撤回检查:如果该消息已被用户撤回,跳过不处理。仅影响排队中消息——
                 // 正在跑的轮不受影响(消息已"到消费的时候了")。
@@ -2682,11 +2686,17 @@ pub(super) fn chat_thread_run(
                     cot_followers,
                 ) {
                     super::before_prompt::HookStage::Continue => None,
-                    super::before_prompt::HookStage::Finish(end) => Some(end),
+                    super::before_prompt::HookStage::Finish(end) => {
+                        // 交接指令没交给模型,轮末不再去找它写的交接文件。
+                        task.handoff = None;
+                        Some(end)
+                    }
                     stage => {
                         if stage == super::before_prompt::HookStage::Recalled {
                             wal.clear_recalled(&agent.name, &task.message_id);
                             wal.mark_consumed(&agent.name, &task.message_id);
+                        } else {
+                            left_for_restart = true;
                         }
                         crate::runtime::claude_usage::abandon_turn(
                             &agent,

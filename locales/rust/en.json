@@ -7199,5 +7199,7 @@
   "hooks.log.notice_failed": "[{agent}] failed to send the before_prompt status message: {error}",
   "hooks.log.reply_failed": "[{agent}] failed to send the before_prompt result, queued for retry (message {message}): {error}",
   "hooks.log.remember_failed": "[{agent}] failed to record a before_prompt reply: {error}",
-  "hooks.config.local_only": "Runs commands on this machine, so it can only be changed in the local file"
+  "hooks.config.local_only": "Runs commands on this machine, so it can only be changed in the local file",
+  "hooks.remote_blocked": "This message was not sent to the cmux session: this group is under remote control, where before_prompt hooks cannot run. End remote control with `/reset` and resend, or ask the maintainer to set `on_failure: allow` on that hook.",
+  "hooks.log.remote_blocked": "[{agent}] message {message} in a remote-controlled group matched a before_prompt hook and was not sent to the cmux session"
 }
