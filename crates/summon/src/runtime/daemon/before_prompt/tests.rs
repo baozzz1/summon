@@ -649,3 +649,194 @@ fn the_chat_loop_runs_hooks_before_the_durable_start() {
         "判断要在重投之前"
     );
 }
+
+const LOOP_CASE: &str = "SUMMON_TEST_BEFORE_PROMPT_LOOP";
+
+/// 主循环用的是 HOME 下的入站 WAL,停机标志又是进程级的:放进独立 HOME 的子进程里跑。
+fn run_chat_loop_in_subprocess(case: &str) {
+    let home = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "runtime::daemon::before_prompt::tests::chat_loop_worker",
+            "--nocapture",
+        ])
+        .env("HOME", home.path())
+        .env(LOOP_CASE, case)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(&format!("LOOP_OK:{case}")),
+        "{case}\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_chat_loop_applies_every_decision_end_to_end() {
+    run_chat_loop_in_subprocess("decisions");
+}
+
+#[test]
+fn a_shutdown_during_the_hook_leaves_the_message_for_the_next_daemon() {
+    run_chat_loop_in_subprocess("shutdown");
+}
+
+/// 子进程里的那一半:真实的 chat 主循环 + 真实入站 WAL + 假 ACP 模型 + 假飞书。
+#[test]
+fn chat_loop_worker() {
+    let Ok(case) = std::env::var(LOOP_CASE) else {
+        return;
+    };
+    let _guard = crate::test_support::process_test_guard();
+    let (mut agent, tmp) = crate::test_support::agent_dir("cursor", "");
+    let model = crate::test_support::write_fake_acp_server(
+        tmp.path(),
+        r#"
+    *'session/new'*) printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessionId":"sess-hook"}}' ;;
+    *'session/prompt'*) printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-hook","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"模型的回答"}}}}';
+        printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"stopReason":"end_turn"}}' ;;
+"#,
+    );
+    crate::test_support::write_test_executable(
+        &agent.dir.join("gate.sh"),
+        r#"#!/bin/sh
+input=$(cat)
+case "$input" in
+  *需要改写*) echo '{"decision":"replace","prompt":"改写后的正文"}' ;;
+  *直接回答*) echo '{"decision":"reply","text":"hook 的回答"}' ;;
+  *会出错*) exit 3 ;;
+  *等很久*) touch waiting; sleep 300 ;;
+  *) echo '{"decision":"allow"}' ;;
+esac
+"#,
+    );
+    let manifest = serde_yaml::to_string(&serde_json::json!({
+        "name": agent.name,
+        "runtime": {"cli": "cursor", "cli_cmd": model, "working_dir": tmp.path()},
+        "hooks": {"before_prompt": [{"command": "./gate.sh"}]},
+    }))
+    .unwrap();
+    std::fs::write(agent.manifest_path(), &manifest).unwrap();
+    let dir = agent.dir.clone();
+    agent = serde_yaml::from_str(&manifest).unwrap();
+    agent.dir = dir;
+
+    let feishu = Feishu::start("");
+    let wal = InboxWal::new(run_dir().join("inbox"));
+    let (tx, rx) = channel();
+    let texts: &[&str] = match case.as_str() {
+        "decisions" => &["普通消息", "需要改写的原文", "直接回答我", "会出错的消息"],
+        "shutdown" => &["要等很久"],
+        other => panic!("{other}"),
+    };
+    for (index, text) in texts.iter().enumerate() {
+        let task = task(&format!("om_loop_{index}"), text);
+        wal.append(
+            &agent.name,
+            "scope",
+            &Inbound {
+                anchor_message_id: None,
+                chat_id: "ou_x".into(),
+                chat_type: Some("p2p".into()),
+                text: task.text.clone(),
+                sender: task.who_id.clone(),
+                sender_union_id: String::new(),
+                sender_type: "user".into(),
+                message_id: task.message_id.clone(),
+                parent_id: None,
+                thread_id: None,
+                root_id: None,
+                mentions: Vec::new(),
+                resources: Vec::new(),
+                create_time_ms: 1_000,
+                replayed: false,
+                reattach: false,
+            },
+        )
+        .unwrap();
+        tx.send(ThreadMsg::Task(Box::new(task))).unwrap();
+    }
+    tx.send(ThreadMsg::SilentExit).unwrap();
+
+    let stopper = (case == "shutdown").then(|| {
+        let waiting = agent.dir.join("waiting");
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !waiting.exists() {
+                assert!(Instant::now() < deadline, "hook 没跑起来");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let started = Instant::now();
+            prompt_hook::stop_all(Duration::from_secs(10));
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "停机没等到 hook 收手"
+            );
+        })
+    });
+    let core = Arc::new(crate::runtime::core::Core::new(
+        HashMap::new(),
+        HashMap::new(),
+        vec![agent.clone()],
+    ));
+    let (dispatch_tx, _dispatch_rx) = channel();
+    let session = format!("soul-test-{}", chat_tag("p2p", "ou_x"));
+    let _ = chat_thread_run(
+        &agent,
+        "scope",
+        &session,
+        1,
+        1,
+        &feishu.client,
+        &FeishuEpochIdentity::capture(&agent),
+        &rx,
+        &tx,
+        "ou_x",
+        "p2p",
+        &dispatch_tx,
+        &core,
+        &crate::capture::rpc_pool::shared_inflight_for_tests(),
+        &Default::default(),
+        &Default::default(),
+        &super::super::cot_follower::CotFollowers::feishu(feishu.client.clone()),
+        &mut false,
+        &mut ChatOverrides::default(),
+        None,
+    );
+    if let Some(stopper) = stopper {
+        stopper.join().unwrap();
+    }
+    crate::capture::rpc_pool::evict_shared(&agent.name, &chat_tag("p2p", "ou_x"));
+
+    let model_log = std::fs::read_to_string(crate::test_support::fake_rpc_server_log(tmp.path()))
+        .unwrap_or_default();
+    let prompts: Vec<&str> = model_log
+        .lines()
+        .filter(|line| line.contains("session/prompt"))
+        .collect();
+    let pending = wal.scan_pending_strict().unwrap();
+    if case == "shutdown" {
+        assert!(prompts.is_empty(), "没等到裁决的消息不能进模型");
+        assert_eq!(pending.len(), 1, "留给下一代");
+        assert!(!pending[0].started, "没标记开跑,下一代才会自动重来");
+    } else {
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert!(prompts[0].contains("普通消息"));
+        assert!(prompts[1].contains("改写后的正文") && !prompts[1].contains("需要改写的原文"));
+        for text in ["直接回答我", "会出错的消息"] {
+            assert!(!model_log.contains(text), "{text} 不该进模型");
+        }
+        assert!(pending.is_empty(), "四条都已销账");
+        let bodies: Vec<String> = feishu
+            .calls()
+            .into_iter()
+            .map(|(_, _, body)| body)
+            .collect();
+        for text in ["模型的回答", "hook 的回答", "退出码 3"] {
+            assert!(bodies.iter().any(|body| body.contains(text)), "{text}");
+        }
+    }
+    println!("LOOP_OK:{case}");
+}
