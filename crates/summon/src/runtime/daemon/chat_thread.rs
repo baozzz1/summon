@@ -1430,15 +1430,13 @@ fn prepare_handover(
             None,
         ),
     };
+    let prompt = summon_core::handoff::followup(&path, &request.note, from);
+    let authored = summon_core::handoff::followup_note_range(&prompt, &path, &request.note, from);
     let payload = crate::runtime::inbox_wal::SentinelInbox {
         chat_id: chat_id.to_string(),
         chat_type: chat_type.to_string(),
-        prompt: summon_core::handoff::followup(&path, &request.note, from),
-        authored: Some(summon_core::handoff::followup_note_range(
-            &path,
-            &request.note,
-            from,
-        )),
+        prompt,
+        authored,
         fire_id: format!("handoff-{}", task.message_id),
         who: resolve_task_who(fc, chat_id, task),
         who_id,

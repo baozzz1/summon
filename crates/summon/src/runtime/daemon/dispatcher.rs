@@ -1938,15 +1938,16 @@ fn handoff_after<'a>(
 
 /// 写交接的指令里只有备注是人写的,`before_prompt` hook 只看这一段。
 fn handoff_hook_state(
+    text: &str,
     handoff: Option<&summon_core::handoff::HandoffCommand>,
     agent: &Agent,
 ) -> super::before_prompt::HookState {
-    handoff.map_or_else(Default::default, |command| {
-        super::before_prompt::HookState::authored(summon_core::handoff::note_range(
-            handoff_after(command, agent),
-            &command.note,
-        ))
-    })
+    handoff
+        .and_then(|command| {
+            summon_core::handoff::note_range(text, handoff_after(command, agent), &command.note)
+        })
+        .map(super::before_prompt::HookState::authored)
+        .unwrap_or_default()
 }
 
 /// `/queue <内容>` 不转发给 agent:改写成以 `<内容>` 起头的普通对话,只是标上排队、不参与轮内
@@ -5069,7 +5070,7 @@ pub(super) fn agent_dispatcher_with_stores(
                     fresh_context: fresh_requested,
                     fresh_requested,
                     queued,
-                    hook: handoff_hook_state(handoff.as_ref(), &agent),
+                    hook: handoff_hook_state(&text, handoff.as_ref(), &agent),
                     // 写交接那一轮的正文是 summon 构造的指令,不进卡片底注。
                     hide_context_hint: handoff.is_some(),
                     handoff,

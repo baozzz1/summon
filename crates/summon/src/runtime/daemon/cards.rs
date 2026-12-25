@@ -1554,10 +1554,12 @@ fn start_context_handoff(
     } else {
         summon_core::handoff::HandoffAfter::NewSession
     };
+    let prompt = summon_core::handoff::instruction(after, &note);
+    let authored = summon_core::handoff::note_range(&prompt, after, &note);
     let payload = crate::runtime::inbox_wal::SentinelInbox {
         chat_id: card.chat_id.clone(),
         chat_type: chat_type.to_string(),
-        prompt: summon_core::handoff::instruction(after, &note),
+        prompt,
         fire_id,
         who: fc
             .resolve_name_cached(&who_id)
@@ -1565,7 +1567,7 @@ fn start_context_handoff(
         who_union_id: fc.resolve_union_id(&who_id),
         who_id,
         handoff_note: Some(note.clone()),
-        authored: Some(summon_core::handoff::note_range(after, &note)),
+        authored,
     };
     match click.inbox.append_sentinel(
         &agent.name,

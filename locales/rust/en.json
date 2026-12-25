@@ -7190,7 +7190,7 @@
   "hooks.failure.timeout": "the hook ran for more than {secs} seconds and was stopped",
   "hooks.failure.exit": "the hook exited with code {code}",
   "hooks.failure.signal": "the hook was terminated by a signal",
-  "hooks.failure.oversized": "the hook wrote more than 1 MiB of output",
+  "hooks.failure.oversized": "the hook wrote too much output (limits: 1 MiB on stdout, 64 MiB on stderr)",
   "hooks.failure.output": "the hook did not return a valid decision",
   "hooks.blocked": "This message was not passed to the model: {reason}. Ask the maintainer to check the before_prompt configuration, then send it again.",
   "hooks.blocked_task": "Task {id} was not passed to the model: {reason}. Check the before_prompt configuration.",

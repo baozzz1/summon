@@ -7190,7 +7190,7 @@
   "hooks.failure.timeout": "hook 运行超过 {secs} 秒,已停止",
   "hooks.failure.exit": "hook 以退出码 {code} 结束",
   "hooks.failure.signal": "hook 被信号终止",
-  "hooks.failure.oversized": "hook 的输出超过 1 MiB",
+  "hooks.failure.oversized": "hook 的输出过多(stdout 上限 1 MiB,stderr 上限 64 MiB)",
   "hooks.failure.output": "hook 的输出不是有效的裁决",
   "hooks.blocked": "这条消息没有交给模型:{reason}。请让维护者检查 before_prompt 配置,处理后重发。",
   "hooks.blocked_task": "任务 {id} 没有交给模型:{reason}。请检查 before_prompt 配置。",

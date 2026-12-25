@@ -126,20 +126,33 @@ pub fn instruction(after: HandoffAfter<'_>, note: &str) -> String {
     summon_i18n::format!("r8aafc879f3")
 }
 
-/// 备注在 [`instruction`] 里的位置。备注前面的文字与备注无关,换成占位字符就能定出起点。
-pub fn note_range(after: HandoffAfter<'_>, note: &str) -> std::ops::Range<usize> {
-    range_of(note, |mark| instruction(after, mark))
+/// 备注在 `text`(由 [`instruction`] 生成)里的位置。备注前面的文字与备注无关,换成占位字符再生成
+/// 一次就能定出起点。两次之间语言被切换时位置对不上,返回 `None`。
+pub fn note_range(
+    text: &str,
+    after: HandoffAfter<'_>,
+    note: &str,
+) -> Option<std::ops::Range<usize>> {
+    range_of(text, note, &instruction(after, MARK))
 }
 
-/// 备注在 [`followup`] 里的位置。
-pub fn followup_note_range(path: &str, note: &str, from: Option<&str>) -> std::ops::Range<usize> {
-    range_of(note, |mark| followup(path, mark, from))
+/// 备注在 `text`(由 [`followup`] 生成)里的位置。
+pub fn followup_note_range(
+    text: &str,
+    path: &str,
+    note: &str,
+    from: Option<&str>,
+) -> Option<std::ops::Range<usize>> {
+    range_of(text, note, &followup(path, MARK, from))
 }
 
-fn range_of(note: &str, render: impl Fn(&str) -> String) -> std::ops::Range<usize> {
-    const MARK: &str = "\u{E000}";
-    let start = render(MARK).find(MARK).unwrap_or_default();
-    start..start + note.trim().len()
+const MARK: &str = "\u{E000}";
+
+fn range_of(text: &str, note: &str, marked: &str) -> Option<std::ops::Range<usize>> {
+    let note = note.trim();
+    let start = marked.find(MARK)?;
+    let range = start..start + note.len();
+    (text.get(range.clone()) == Some(note)).then_some(range)
 }
 
 /// 接手那一轮的第一条消息。`from` 是交出工作的 agent 的显示名(交给别的 agent 时才有)。
@@ -178,20 +191,22 @@ mod tests {
         ] {
             for note in ["把 MR 合了", " 交接 ", "交接文件"] {
                 let text = instruction(after, note);
-                let range = note_range(after, note);
-                assert_eq!(&text[range.clone()], note.trim());
+                let range = note_range(&text, after, note).unwrap();
                 assert_eq!(
-                    format!("{}\u{E000}{}", &text[..range.start], &text[range.end..]),
-                    instruction(after, "\u{E000}")
+                    format!("{}{MARK}{}", &text[..range.start], &text[range.end..]),
+                    instruction(after, MARK)
                 );
             }
-            assert!(note_range(after, "").is_empty());
+            let bare = note_range(&instruction(after, ""), after, "").unwrap();
+            assert!(bare.is_empty());
+            assert_eq!(note_range("别的语言写的指令", after, "备注"), None);
         }
         for from in [None, Some("星光")] {
-            let text = followup("/w/HANDOFF.md", "先读交接文件", from);
-            let range = followup_note_range("/w/HANDOFF.md", "先读交接文件", from);
-            assert_eq!(&text[range.clone()], "先读交接文件");
-            assert!(text[..range.start].contains("/w/HANDOFF.md"));
+            let (path, note) = ("/w/HANDOFF.md", "先读交接文件");
+            let text = followup(path, note, from);
+            let range = followup_note_range(&text, path, note, from).unwrap();
+            assert_eq!(&text[range.clone()], note);
+            assert!(text[..range.start].contains(path));
         }
     }
 

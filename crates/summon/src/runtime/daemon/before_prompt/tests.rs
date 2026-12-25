@@ -382,8 +382,9 @@ fn a_handoff_shows_the_hook_only_the_note() {
     let (agent, _tmp) = agent(&[(&format!("cat > seen.json; {ALLOW}"), "")]);
     for (note, expected) in [("", None), ("把 MR 合了", Some("把 MR 合了"))] {
         let after = HandoffAfter::NewSession;
-        let mut handoff = task("om_1", &instruction(after, note));
-        handoff.hook = HookState::authored(note_range(after, note));
+        let text = instruction(after, note);
+        let mut handoff = task("om_1", &text);
+        handoff.hook = HookState::authored(note_range(&text, after, note).unwrap());
         let before = handoff.text.clone();
         Chat::new().run(&agent, &feishu.client, &mut handoff);
         assert_eq!(handoff.text, before);
@@ -818,7 +819,9 @@ esac
         if let Some(note) = text.strip_prefix("/handoff ") {
             let after = summon_core::handoff::HandoffAfter::NewSession;
             task.text = summon_core::handoff::instruction(after, note);
-            task.hook = HookState::authored(summon_core::handoff::note_range(after, note));
+            task.hook = HookState::authored(
+                summon_core::handoff::note_range(&task.text, after, note).unwrap(),
+            );
             task.handoff = Some(summon_core::handoff::HandoffCommand {
                 target: None,
                 note: note.into(),
