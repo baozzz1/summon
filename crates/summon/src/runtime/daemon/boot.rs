@@ -1547,6 +1547,8 @@ pub fn run() -> anyhow::Result<()> {
     }
     // 洞察分析看停机标志自己打断进程组(SIGINT、宽限后 SIGKILL),这里等它收手。
     crate::runtime::insights_analysis::wait_stopped(Duration::from_secs(5));
+    // 在跑的 hook 连同子进程一起结束;它们的消息还没标记开跑,由下一代重投。
+    crate::runtime::prompt_hook::stop_all(Duration::from_secs(5));
     if bridge_drain.join().is_err() {
         log(summon_i18n::text!("r786fc210e1"));
     }

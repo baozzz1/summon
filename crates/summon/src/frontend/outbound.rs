@@ -110,6 +110,18 @@ pub(crate) fn send_markdown_archived_replying(
     reply_target: Option<(&str, bool)>,
     markdown: &str,
 ) -> anyhow::Result<()> {
+    send_markdown_archived_id(fc, agent_dir, chat_type, chat_id, reply_target, markdown).map(drop)
+}
+
+/// 同上,并返回发出去那条消息的 id。
+pub(crate) fn send_markdown_archived_id(
+    fc: &FeishuClient,
+    agent_dir: &std::path::Path,
+    chat_type: &str,
+    chat_id: &str,
+    reply_target: Option<(&str, bool)>,
+    markdown: &str,
+) -> anyhow::Result<String> {
     let msg_id = fc.send_card_id_replying(
         chat_id,
         reply_target,
@@ -122,7 +134,7 @@ pub(crate) fn send_markdown_archived_replying(
         "markdown_card",
         serde_json::json!({ "message_id": msg_id, "markdown": markdown }),
     );
-    Ok(())
+    Ok(msg_id)
 }
 
 /// 会话镜像 terminal/通知卡专用:幂等(uuid)+ 受信 `<at>` 不二次转义。

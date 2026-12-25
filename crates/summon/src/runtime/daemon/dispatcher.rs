@@ -5057,6 +5057,7 @@ pub(super) fn agent_dispatcher_with_stores(
                     resources: msg.resources,
                     co_mentioned,
                     reattach: msg.reattach,
+                    hook: Default::default(),
                     messaging: effective.clone(),
                 };
                 let mid = task.message_id.clone();
@@ -9495,6 +9496,7 @@ mod peer_talk_gate_tests {
             co_mentioned: Vec::new(),
             hide_context_hint: false,
             reattach: false,
+            hook: Default::default(),
             messaging: summon_core::config::builtin_messaging(),
         })
     }

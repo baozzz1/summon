@@ -238,6 +238,7 @@ mod tests {
             runtime: None,
             aliases: Default::default(),
             messaging: None,
+            hooks: None,
             dir: dir.path().to_path_buf(),
             global_config_path: None,
             app_owner: Default::default(),

@@ -293,7 +293,7 @@ fn log_path(services_dir: &Path, name: &str) -> PathBuf {
 
 /// 共享前置服务允许继承的最小系统环境白名单：不含任何 `SUMMON_*` / `FEISHU_*` 键，
 /// 杜绝调用方身份、控制 socket 或 bridge handoff token 泄入共享服务进程。
-fn service_base_system_env() -> Vec<(String, String)> {
+pub(crate) fn service_base_system_env() -> Vec<(String, String)> {
     const KEYS: &[&str] = &[
         "PATH",
         "HOME",

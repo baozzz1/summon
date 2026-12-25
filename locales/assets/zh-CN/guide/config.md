@@ -260,6 +260,54 @@ CLI 使用 `summon comments list` 查看完整任务 ID，再运行 `summon comm
 `codex.approval_policy` 默认 `never`，可选 `untrusted`、`on-request`。交互策略下 provider 发出的
 审批请求经飞书操作权限验证后交给用户处理；改配置后在下一次会话启动或 resume 时下发。
 
+## 消息交给模型之前运行命令（`hooks.before_prompt`）
+
+写在 `agent.yaml` 顶层，按 agent 生效，所有 backend 行为一致。保存后下一条消息生效。
+
+```yaml
+hooks:
+  before_prompt:
+    - command: ./hooks/check.sh
+      matcher: '工单 #\d+'
+      timeout: 60
+      on_failure: block
+      status_message: 正在处理，请稍候
+```
+
+| 字段 | 用途 / 默认 |
+| --- | --- |
+| `command` | 必填。由 `/bin/sh -c` 执行，工作目录是该 agent 的目录 |
+| `matcher` | 正则，正文或引用的消息命中才运行；省略则每条都运行。引用正文取不到时按命中处理。`\w`、`\d` 和 `(?i)` 只认 ASCII |
+| `timeout` | 1 到 1800 秒，默认 `60` |
+| `on_failure` | `block`（默认）：消息不交给模型，并告诉用户原因；`allow`：当这条 hook 不存在 |
+| `status_message` | 运行超过 3 秒时发到会话里的提示；省略则不发 |
+
+命令从 stdin 读一个 JSON 对象：`hook_event_name`、`agent`、`chat_id`、`chat_type`、`message_id`、
+`sender`（`name` / `open_id` / `is_bot`）、`origin`（`human` / `bot` / `schedule` / `event` / `sentinel` /
+`slash` / `internal`）、`prompt`、`quote`（`message_id` / `text` / `attachments`，没有引用时为 `null`；
+`text` 为 `null` 表示正文没取到）、`attachments`（本机文件路径）。
+
+命令以退出码 0 结束，并在 stdout 写一个 JSON 对象，三选一：
+
+- `{"decision":"allow"}`：原样继续。
+- `{"decision":"replace","prompt":"..."}`：用 `prompt` 换掉正文、引用和附件。它只当普通文本，不会被当成命令。
+- `{"decision":"reply","text":"..."}`：把 `text` 直接发回会话，不经过模型。
+
+规则：
+
+- 多条 hook 按书写顺序运行，后一条看到前一条替换后的内容；遇到 `reply` 或拦截就停止。
+- 超时、非 0 退出、输出不合格式或超过 1 MiB 都算失败，按 `on_failure` 处理。
+- 普通消息、定时任务、事件续接、`/goal <目标>` 等会交给模型的内容都经过；`/reset`、`/stop` 等由 summon
+  处理的命令不经过。对 `summon ask` 和选择菜单的回答、文档评论、终端里直接输入的内容也不经过。
+- 运行期间同一会话的后续消息排队。`/stop`、`/new`、退出会话、撤回消息会立即结束命令及其子进程。
+- 当前轮运行中追加的消息命中 hook 时，不并入当前轮，排到下一轮。
+- daemon 重启可能让同一条消息的命令再运行一次，请按 `message_id` 去重。
+- 命令只拿到 `PATH`、`HOME`、代理等系统环境变量，没有飞书凭据。
+- 字段名或取值写错时，整份 `agent.yaml` 不会加载：运行中的会话沿用上一份有效配置，daemon 重启后这个 agent
+  不会上线。改完用 `summon doctor` 检查。
+- 只能在本机改。从飞书登录的控制台不能改这一项。
+- 命令的 stderr 写到 `~/.summon/state/<alias>/hooks/<会话>.stderr`，每次运行覆盖；裁决种类和用时见 daemon 日志。
+
 ## 整机服务与连接
 
 这些放在全局 `~/.summon/config.yaml`，不写进 `messaging`。

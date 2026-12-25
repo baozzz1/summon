@@ -37,6 +37,7 @@ pub mod peers_store;
 pub(crate) mod preview_server;
 pub(crate) mod prices;
 pub(crate) mod process;
+pub(crate) mod prompt_hook;
 pub mod reaction_store;
 /// macOS:agent CLI 以自己的身份申请隐私授权(放弃 summon 对它的责任)。
 pub(crate) mod responsibility;

@@ -450,6 +450,7 @@ mod tests {
             runtime: None,
             aliases: std::collections::HashMap::new(),
             messaging: None,
+            hooks: None,
             dir: agent_dir,
             global_config_path: None,
             app_owner: Default::default(),

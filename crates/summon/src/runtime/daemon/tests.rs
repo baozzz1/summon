@@ -6704,7 +6704,7 @@ fn quoted_merge_forward_expands_all_nested_messages() {
         ("ou_alice".to_string(), "Alice".to_string()),
         ("ou_bob".to_string(), "Bob".to_string()),
     ]);
-    let note = fetch_quote_note(&agent, &client, "om_merge");
+    let note = fetch_quote_note(&agent, &client, "om_merge").0;
     server_thread.join().unwrap();
 
     assert!(
@@ -6769,7 +6769,7 @@ fn quoted_long_merge_forward_spills_complete_nested_text() {
     });
 
     let client = FeishuClient::with_test_base_connection_close(base);
-    let note = fetch_quote_note(&agent, &client, "om_merge_long");
+    let note = fetch_quote_note(&agent, &client, "om_merge_long").0;
     server_thread.join().unwrap();
 
     let quote_path = agent.state_dir().join("inbound/quotes/om_merge_long.md");
@@ -12590,6 +12590,7 @@ fn task_msg_with_id(message_id: &str, text: &str) -> ThreadMsg {
         hide_context_hint: false,
         messaging: summon_core::config::builtin_messaging(),
         reattach: false,
+        hook: Default::default(),
     }))
 }
 
@@ -12608,6 +12609,8 @@ fn test_followup_ctx<'a>(
         requeue,
         // 测试只验排队/打断决策,正文组装恒等即可(真实组装在 handle_task 里构造)。
         compose: &|_t, body| body.to_string(),
+        awaits_hook: &|_t| false,
+        reinjection_awaits_hook: &|| false,
         steer_transcript: false, // 默认关:既有回归测试仍验旧的串行排队语义
         steer_rpc: false,
         steer_cli_session: false,
@@ -15297,7 +15300,8 @@ fn quote_split_keys_on_sender_not_on_placeholder() {
     let start = src
         .find("pub(super) fn fetch_quote_note(")
         .expect("fetch_quote_note 定义");
-    let body = &src[start..(start + 2600).min(src.len())];
+    let end = src[start..].find("\n}\n").expect("函数结尾");
+    let body = &src[start..start + end];
     assert!(
         body.contains("bot_open_id()"),
         "必须比对被引用消息的 sender 与本 bot,才能认出「引用的是自己」:{body}"

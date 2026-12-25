@@ -375,6 +375,8 @@ pub enum NoteKind {
     RawOnly,
     /// 有专门的页面与接口(按群名单、免 @、按群工作目录)。
     Dedicated,
+    /// 能让 summon 在本机执行任意命令:只有本机 owner 能改,飞书登录的控制台在原文模式里也不行。
+    LocalOnly,
     /// 不归 daemon 读、有别的读者:原文校验不报未知键。
     External,
     /// 已废弃:原文校验给警告。`CONFIG_FIELD_META` 里登记过的废弃键不在这里重复。
@@ -578,6 +580,12 @@ pub const KEY_NOTES: &[KeyNote] = &[
         "feishu.chat_reply_without_mention",
         NoteKind::Dedicated,
         "rf0173d1e0a",
+    ),
+    note(
+        RawKind::Agent,
+        "hooks",
+        NoteKind::LocalOnly,
+        "hooks.config.local_only",
     ),
     note(
         RawKind::Agent,

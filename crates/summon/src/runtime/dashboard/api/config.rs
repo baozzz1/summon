@@ -14,7 +14,7 @@ use serde_yaml::Value as Yaml;
 use summon_core::config::{builtin_messaging, Config, Messaging};
 use summon_core::dashboard::authz::{self, AgentLists, Decision, Target};
 use summon_core::dashboard::fields::{
-    self, FieldDecl, FieldKind, FieldOption, Layer, Write, FIELDS,
+    self, FieldDecl, FieldKind, FieldOption, Layer, NoteKind, Write, FIELDS, KEY_NOTES,
 };
 use summon_core::dashboard::raw_check::{self, RawCheck, RawIssue};
 use summon_core::dashboard::{redact, RawKind};
@@ -658,12 +658,18 @@ fn to_disk(
 /// 这份文件里字段表标成只读的键(`name`、`status`、`role`、飞书身份、tmux 会话名前缀……)。
 /// 它们决定 daemon 认不认这个 agent、会话叫什么,一变就要重启 daemon,期间入站与控制台会话
 /// 一律失效 —— 所以只有本机 owner 能改,表单与原文模式同一条。由字段表派生,加一个只读项不用
-/// 改这里。`raw_check` 只管写法合不合法(对谁都一样),谁能改哪些键在这里判。
+/// 改这里。不进表单、但登记为只能在本机改的键(`hooks`)同样在内。
+/// `raw_check` 只管写法合不合法(对谁都一样),谁能改哪些键在这里判。
 fn readonly_keys(kind: RawKind) -> impl Iterator<Item = &'static str> {
+    let noted = KEY_NOTES
+        .iter()
+        .filter(move |n| n.kind == NoteKind::LocalOnly && n.file == kind)
+        .map(|n| n.path);
     FIELDS
         .iter()
         .filter(move |f| f.write == Write::Readonly && f.in_file(kind))
         .map(|f| f.key)
+        .chain(noted)
 }
 
 const READONLY_CHANGE_REASON: &str = "r5c67c0c062";
@@ -1895,6 +1901,11 @@ mod tests {
             (
                 "tmux_name",
                 shown.replace("runtime:\n", "runtime:\n  tmux_name: soul-other\n"),
+            ),
+            // hook 是本机命令。
+            (
+                "hooks",
+                format!("{shown}hooks:\n  before_prompt:\n    - command: ./gate\n"),
             ),
         ] {
             assert_ne!(edited, shown, "{what}");

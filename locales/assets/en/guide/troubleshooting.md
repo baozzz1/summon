@@ -31,6 +31,14 @@ For chat-only access use `feishu.chat_operators.<chat_id>`. Cross-chat effects s
 model defaults still require operators. Chat operators are not a sandbox boundary;
 grant only to people trusted with this machine (see config).
 
+## “This message was not passed to the model”
+
+agent.yaml sets `hooks.before_prompt`; the command failed and `on_failure` is `block`.
+
+1. Read the reason in the notice: timeout, exit code, invalid decision and so on.
+2. Read the chat's `.stderr` file under `~/.summon/state/<alias>/hooks/` for the command's latest error output.
+3. Fix it and have the user send the message again. The protocol is under `hooks.before_prompt` in `summon guide config`.
+
 ## Configuration has no effect
 
 - Agent overrides take priority over global config.yaml.

@@ -77,6 +77,24 @@ can change some of these fields; they write to the same files.
 3. Wait for the next turn, reconnect the session or restart the daemon as required, then check the result.
 4. Run `summon doctor` to check the configuration.
 
+## Example: running a command before a message reaches the model
+
+Set `hooks.before_prompt` in `agent.yaml` to run your own command before a message reaches the model. It can
+let the message through, replace its content, or reply directly:
+
+```yaml
+# ~/.summon/agents/<alias>/agent.yaml
+hooks:
+  before_prompt:
+    - command: ./hooks/check.sh
+      matcher: 'ticket #\d+'
+      timeout: 60
+```
+
+The command reads the message as JSON from stdin and writes a decision to stdout, such as
+`{"decision":"allow"}`. If it fails or times out, the message is not passed to the model by default. For all
+fields and the protocol, see `hooks.before_prompt` in `summon guide config`.
+
 ## Example: declaring a required service
 
 Some agents depend on a long-running local service, such as a local proxy that connects the CLI to another

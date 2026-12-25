@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod codex_policy;
 #[allow(clippy::module_inception)]
 pub mod config;
+pub mod hooks;
 pub mod menubar;
 pub mod model_effort;
 pub mod model_order;

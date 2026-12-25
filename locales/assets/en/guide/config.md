@@ -308,6 +308,56 @@ Global codex.sandbox defaults to danger-full-access, also read-only/workspace-wr
 approval_policy defaults to never, also untrusted/on-request. Interactive requests go
 to authorized Feishu operators. Policy applies on next startup/resume.
 
+## Run a command before a message reaches the model (`hooks.before_prompt`)
+
+Top level of agent.yaml, per agent, identical for every backend. Takes effect from the next message.
+
+```yaml
+hooks:
+  before_prompt:
+    - command: ./hooks/check.sh
+      matcher: 'ticket #\d+'
+      timeout: 60
+      on_failure: block
+      status_message: Working on it
+```
+
+| Field | Purpose / default |
+|---|---|
+| command | Required. Run by `/bin/sh -c` in the agent directory |
+| matcher | Regular expression; runs only when the text or the quoted message matches. Omit to run for every message. An unreadable quote counts as a match. `\w`, `\d` and `(?i)` are ASCII only |
+| timeout | 1 to 1800 seconds, default 60 |
+| on_failure | `block` (default): the message is not passed to the model and the user is told why. `allow`: continue as if this hook did not exist |
+| status_message | Sent to the chat when the command runs longer than 3 seconds; omit to send nothing |
+
+The command reads one JSON object from stdin: `hook_event_name`, `agent`, `chat_id`, `chat_type`,
+`message_id`, `sender` (`name` / `open_id` / `is_bot`), `origin` (`human` / `bot` / `schedule` / `event` /
+`sentinel` / `slash` / `internal`), `prompt`, `quote` (`message_id` / `text` / `attachments`; `null` when
+nothing is quoted, `text` is `null` when the quoted text could not be read) and `attachments` (local paths).
+
+It must exit with code 0 and write one JSON object to stdout:
+
+- `{"decision":"allow"}`: continue unchanged.
+- `{"decision":"replace","prompt":"..."}`: `prompt` replaces the text, quote and attachments. It is plain text and never parsed as a command.
+- `{"decision":"reply","text":"..."}`: send `text` to the chat without using the model.
+
+Rules:
+
+- Hooks run in the order written; each sees the content the previous one left. `reply` or a block stops the chain.
+- A timeout, nonzero exit, invalid output or output over 1 MiB is a failure and follows `on_failure`.
+- Everything passed to the model is covered: messages, scheduled tasks, event follow-ups, `/goal <objective>`.
+  Commands handled by summon, such as `/reset` and `/stop`, are not. Neither are answers to `summon ask` and
+  menus, document comments, or text typed directly in the terminal.
+- Later messages in the same chat wait. `/stop`, `/new`, ending the session or recalling the message ends the
+  command and its child processes at once.
+- A message sent during a running turn that matches a hook is not merged into that turn; it runs as the next one.
+- A daemon restart can run the command again for the same message; deduplicate by `message_id`.
+- The command receives only system variables such as `PATH`, `HOME` and proxies, and no Feishu credentials.
+- A misspelled field or invalid value prevents the whole agent.yaml from loading: running sessions keep the last
+  valid version, and the agent does not come online after a daemon restart. Check with `summon doctor`.
+- Editable only on this machine; a dashboard signed in through Feishu cannot change it.
+- stderr goes to `~/.summon/state/<alias>/hooks/<chat>.stderr`, overwritten on each run. The decision type and duration are in the daemon log.
+
 ## Machine services and connections
 
 Top-level global config.yaml, outside messaging:

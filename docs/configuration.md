@@ -67,6 +67,22 @@ agent 做不了的事：在飞书开放平台创建和发布应用，这一步�
 3. 按生效时机等待下一轮、重连会话或重启 daemon，然后实际验证一次。
 4. 运行 `summon doctor` 检查配置。
 
+## 示例：消息交给模型之前先运行命令
+
+在 `agent.yaml` 里配置 `hooks.before_prompt`，可以在消息进入模型之前运行自己的命令，由它放行、替换内容，或直接回复：
+
+```yaml
+# ~/.summon/agents/<alias>/agent.yaml
+hooks:
+  before_prompt:
+    - command: ./hooks/check.sh
+      matcher: '工单 #\d+'
+      timeout: 60
+```
+
+命令从 stdin 读取消息的 JSON，在 stdout 写回一个裁决，例如 `{"decision":"allow"}`。
+出错或超时时，消息默认不会交给模型。完整字段和协议见 `summon guide config` 的 `hooks.before_prompt` 一节。
+
 ## 示例：声明前置依赖服务
 
 有些 agent 依赖本机常驻服务，例如把 CLI 接到其它模型的本地代理。这类服务在全局 `config.yaml` 的 `services` 里声明，

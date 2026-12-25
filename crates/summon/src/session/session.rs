@@ -1717,6 +1717,7 @@ mod tests {
             runtime: None,
             aliases: std::collections::HashMap::new(),
             messaging: None,
+            hooks: None,
             dir: std::path::PathBuf::new(),
             global_config_path: None,
             app_owner: Default::default(),

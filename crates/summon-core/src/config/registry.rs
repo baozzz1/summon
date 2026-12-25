@@ -116,6 +116,9 @@ pub struct Agent {
     /// 该 agent 对全局 `[messaging]` 的逐字段覆盖(agent.toml `[messaging]`,全可选)。
     #[serde(default)]
     pub messaging: Option<MessagingOverride>,
+    /// 固定时点运行的本机命令,见 [`crate::config::hooks`]。只从这份文件读,飞书与控制台都没有写入口。
+    #[serde(default)]
+    pub hooks: Option<crate::config::hooks::Hooks>,
     /// agent 自我认知目录(load 时填;手动构造为空)。
     #[serde(skip)]
     pub dir: PathBuf,
@@ -672,6 +675,14 @@ impl Agent {
     /// 该 agent 的清单文件路径(`<dir>/agent.yaml`)。
     pub fn manifest_path(&self) -> PathBuf {
         self.dir.join("agent.yaml")
+    }
+
+    /// 消息交给模型之前要跑的 hook,按配置顺序;没配就是空。
+    pub fn before_prompt_hooks(&self) -> &[crate::config::hooks::BeforePromptHook] {
+        self.hooks
+            .as_ref()
+            .map(crate::config::hooks::Hooks::before_prompt)
+            .unwrap_or_default()
     }
 
     /// 该 agent 的**机器状态**目录(runtime/sessions/threads/inbound)。

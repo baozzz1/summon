@@ -155,6 +155,8 @@ fn mirror_catchup_is_approved(agent: &str, tag: &str) -> bool {
 // 把 chat 热路径实现意外扩成 crate-wide API。
 mod admit;
 mod agent_env;
+// `before_prompt` hook:消息交给模型之前先跑用户配置的命令。
+mod before_prompt;
 mod boot;
 mod bridge;
 mod cards;
@@ -659,6 +661,11 @@ struct FollowupCtx<'a> {
     /// 做成闭包而不是把 `&Agent`/`&FeishuClient` 塞进本结构:那会把网络与注册表依赖拖进
     /// FollowupCtx 的生命周期,单测再想造一个就得连带造 client。测试传恒等闭包即可。
     compose: &'a dyn Fn(&ChatTask, &str) -> String,
+    /// 轮内到达的这条消息有没有 `before_prompt` hook 要先看。有就不并进当前轮,排成独立的一轮。
+    awaits_hook: &'a dyn Fn(&mut ChatTask) -> bool,
+    /// 接管失败、要把本轮原文重投时:这条消息有没有 hook 要看。上一代的裁决没有落盘,原文直接重投
+    /// 等于绕过它,有就改发恢复卡。
+    reinjection_awaits_hook: &'a dyn Fn() -> bool,
 }
 
 /// RPC handoff detach 的可取消租约。dispatcher 超时后把 Active→Canceled；chat worker 只有先把
@@ -1050,6 +1057,8 @@ pub(crate) struct ChatTask {
     /// 这一轮是 daemon 换代后的接管(见 [`Inbound::reattach`]):chat 线程读盘上锚点、以零注入
     /// 形态接住上一代那一轮的输出。锚点证不了就退人工恢复卡,绝不当新轮重注入。
     reattach: bool,
+    /// 本条消息在 `before_prompt` 阶段的状态。
+    hook: before_prompt::HookState,
     messaging: Messaging,
 }
 
@@ -1081,6 +1090,7 @@ fn scheduled_chat_task(
 ) -> ChatTask {
     let event = subscriptions::is_event(&fire_id);
     let prefix = if event { "" } else { SCHEDULED_PROMPT_PREFIX };
+    let hook = before_prompt::HookState::authored(prefix.len()..prefix.len() + prompt.len());
     let output_hint = match output {
         summon_core::ScheduleOutput::Progress => String::new(),
         summon_core::ScheduleOutput::Result if event => {
@@ -1136,6 +1146,7 @@ fn scheduled_chat_task(
         co_mentioned: Vec::new(),
         hide_context_hint: false,
         reattach: false,
+        hook,
         messaging,
     }
 }
@@ -1201,6 +1212,7 @@ fn sentinel_chat_task(
         // sentinel 的 prompt 是内部构造的(见字段注释),底注必须留空。
         hide_context_hint: true,
         reattach: false,
+        hook: before_prompt::HookState::authored(0..prompt.len()),
         messaging,
     }
 }

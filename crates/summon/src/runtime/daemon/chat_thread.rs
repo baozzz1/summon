@@ -2,6 +2,7 @@
 //! `stream_turn` 纯平移不改行为,`chat_message_delegates_to_dispatcher_unchanged` 回归测兜底)。
 
 use super::*;
+use crate::runtime::prompt_hook::HookQuote;
 use summon_core::image::ReplyPiece;
 use summon_core::messaging::result_control::is_silent_reset_result;
 use summon_core::reply_card::ReplyInput;
@@ -2667,6 +2668,33 @@ pub(super) fn chat_thread_run(
                 } else {
                     task
                 };
+                let mut task = task;
+                let hook_end = match super::before_prompt::run_before_prompt(
+                    &agent,
+                    delivery_scope,
+                    &fc,
+                    &mut task,
+                    &chat_id,
+                    &chat_type,
+                    crate::runtime::inbox_wal::InboxWal::new(run_dir().join("inbox")),
+                    rx,
+                    &self_chat_tx,
+                    cot_followers,
+                ) {
+                    super::before_prompt::HookStage::Continue => None,
+                    super::before_prompt::HookStage::Finish(end) => Some(end),
+                    stage => {
+                        if stage == super::before_prompt::HookStage::Recalled {
+                            wal.clear_recalled(&agent.name, &task.message_id);
+                            wal.mark_consumed(&agent.name, &task.message_id);
+                        }
+                        crate::runtime::claude_usage::abandon_turn(
+                            &agent,
+                            &chat_tag(&chat_type, &chat_id),
+                        );
+                        continue;
+                    }
+                };
                 // 归档说明只能追加在本轮登记的终态回复上:记下开跑前槽里是哪张,轮末认得出新旧。
                 let reply_before_turn = registered_reply(&settled_card);
                 let session_end_evidence = SessionEndEvidence::default();
@@ -2743,6 +2771,18 @@ pub(super) fn chat_thread_run(
                                     task.message_id
                                 ));
                             }
+                        }
+                        if let Some(end) = &hook_end {
+                            return super::before_prompt::finish_without_turn(
+                                &agent,
+                                delivery_scope,
+                                &fc,
+                                &crate::runtime::outbox_store::OutboxStore::at_run_dir(),
+                                &task,
+                                end,
+                                &chat_id,
+                                &chat_type,
+                            );
                         }
                         refresh_chat_settings(&agent, &settings_session, chat_settings);
                         handle_task(
@@ -4293,6 +4333,18 @@ pub(super) fn notify_failed_turn_outcome(
     }
 }
 
+/// 定时或事件任务被打断时要说的那一句(是哪一条);别的来源有原消息可以贴表情,不用说。
+pub(super) fn scheduled_interruption(task: &ChatTask) -> Option<String> {
+    if !task.kind.is_scheduled() {
+        return None;
+    }
+    Some(if super::subscriptions::is_event(&task.message_id) {
+        summon_i18n::format!("events.interrupted", task.message_id)
+    } else {
+        summon_core::interrupted_fire_notice(&task.message_id)
+    })
+}
+
 /// 定时轮开跑后、交付前被打断(`/stop`、⏸ 打断,以及 `/arc` `/quit` `/new`、卡片上的退出 / 归档 /
 /// 重置这类抢占当前轮的会话控制):告诉该群是哪一条定时任务没送达。定时器在开跑时已记成跑过,一次性的随之
 /// 归档,不说这一句,群里看到的就是到点了什么都没发生。两种 output 都发 —— 仅结果模式不展示
@@ -4305,13 +4357,11 @@ pub(super) fn notify_scheduled_interrupted(
     task: &ChatTask,
     result: TurnResult,
 ) {
-    if !task.kind.is_scheduled() || result != TurnResult::Interrupted {
+    if result != TurnResult::Interrupted {
         return;
     }
-    let notice = if super::subscriptions::is_event(&task.message_id) {
-        summon_i18n::format!("events.interrupted", task.message_id)
-    } else {
-        summon_core::interrupted_fire_notice(&task.message_id)
+    let Some(notice) = scheduled_interruption(task) else {
+        return;
     };
     let delivered = match frontend.send_message(chat, &notice) {
         Ok(()) => true,
@@ -4486,12 +4536,13 @@ fn turn_credential_prompt(
 /// shell 直通的准入。**只对真人对话成立**:定时任务与 provider prompt 是 owner 预设的正文,
 /// 它们没有发起人身份(两条 id 都空),套 operate 闸只会把一条恰好以 `!` 开头的定时 prompt
 /// 拦死在门外 —— 而那条 prompt 本来就该原样跑。
-fn bang_admission_for(
+pub(super) fn bang_admission_for(
     agent: &Agent,
     task: &ChatTask,
     chat_id: &str,
 ) -> summon_core::driver::BangAdmission {
-    if !matches!(task.kind, ChatTaskKind::Conversation) {
+    // hook 换来的正文只当普通文本:它以 `!` 开头也不是用户要跑的命令。
+    if !matches!(task.kind, ChatTaskKind::Conversation) || task.hook.replaced {
         return summon_core::driver::BangAdmission::NotApplicable;
     }
     summon_core::driver::bang_admission(
@@ -4524,7 +4575,7 @@ fn slash_requester_can_operate(
 
 /// chat worker 的 Agent 是 spawn 时快照；dispatcher 的准入位才代表这条入站在最新热加载配置下
 /// 是否可执行。worker 仍会用自己的快照二次收紧，但不得反向放宽 fresh dispatcher 的拒绝。
-fn slash_was_admitted_by_dispatcher(task: &ChatTask) -> bool {
+pub(super) fn slash_was_admitted_by_dispatcher(task: &ChatTask) -> bool {
     task.kind.is_slash() && task.slash_admitted
 }
 
@@ -4846,7 +4897,7 @@ fn fetch_member_name_with_timeout(
 /// 判据链:① 无 open_id(定时器等)→ 原样;② `task.who` 不等于兜底串 → 说明 dispatcher 已给出
 /// alias 或缓存真名,**不动**(别拿 fetch 覆盖用户设的昵称);③ 恰等于兜底串 → 是待补拉的占位,
 /// 先查缓存(上一轮后台可能已拉到),再同步补拉,拉到用真名、超时/失败维持 `用户(open_id)`。
-fn resolve_task_who(fc: &Arc<FeishuClient>, chat_id: &str, task: &ChatTask) -> String {
+pub(super) fn resolve_task_who(fc: &Arc<FeishuClient>, chat_id: &str, task: &ChatTask) -> String {
     if task.who_id.trim().is_empty() {
         return task.who.clone();
     }
@@ -5319,14 +5370,22 @@ impl ChatCodexToolHandler {
 /// thread,把普通群聊切成一地话题串 —— 那是比「没回进 thread」糟得多的副作用。
 /// 给**本轮那条飞书消息**贴 / 撤表情。没有可锚的消息(定时、sentinel)时静默成功 ——
 /// 表情是附加信息,不该让一条本来就没有载体的轮报错;拿合成 id 硬贴则是 400,那才是真的错。
-fn react_task(fc: &FeishuClient, task: &ChatTask, emoji: &str) -> anyhow::Result<String> {
+pub(super) fn react_task(
+    fc: &FeishuClient,
+    task: &ChatTask,
+    emoji: &str,
+) -> anyhow::Result<String> {
     match task.feishu_anchor() {
         Some(anchor) => fc.react(anchor, emoji),
         None => Ok(String::new()),
     }
 }
 
-fn unreact_task(fc: &FeishuClient, task: &ChatTask, reaction_id: &str) -> anyhow::Result<()> {
+pub(super) fn unreact_task(
+    fc: &FeishuClient,
+    task: &ChatTask,
+    reaction_id: &str,
+) -> anyhow::Result<()> {
     match task.feishu_anchor() {
         Some(anchor) => fc.unreact(anchor, reaction_id),
         None => Ok(()),
@@ -5375,7 +5434,7 @@ pub(super) fn command_anchor_for(task: &ChatTask) -> Option<&str> {
 
 /// CoT 与终态回复共同使用的入站锚点。定时任务和 sentinel 轮只有内部合成 id，不能拿它们
 /// 调飞书 reply API；其余真实入站都回复原消息，是否继续落进 thread 由入站位置决定。
-fn turn_reply_target(task: &ChatTask) -> Option<(&str, bool)> {
+pub(super) fn turn_reply_target(task: &ChatTask) -> Option<(&str, bool)> {
     let message_id = task.feishu_anchor()?;
     Some((
         message_id,
@@ -6165,6 +6224,7 @@ pub(super) fn handle_task(
     let InboundContext {
         attach_note,
         quote_note,
+        ..
     } = fetch_inbound_context(agent, fc, task, chat_id, chat_type);
     if !task.kind.streams_turn() {
         return fail_slash_command(
@@ -6261,6 +6321,8 @@ pub(super) fn handle_task(
         }
     }
 
+    super::before_prompt::guard_replaced_prompt(task, &mut prompt);
+
     log(&summon_i18n::format!(
         "rb0bb1f0190",
         agent.name,
@@ -6343,6 +6405,10 @@ pub(super) fn handle_task(
         handoff_turn: task.handoff.is_some(),
         event_turn: task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id),
         compose: &compose_followup,
+        awaits_hook: &|t| super::before_prompt::awaits_hook(agent, fc, t, chat_id, chat_type),
+        reinjection_awaits_hook: &|| {
+            super::before_prompt::needs_hook(agent, fc, task, chat_id, chat_type)
+        },
     };
     // 任务4:打断按钮已嵌进正在刷的流式卡(`card_stream_with_interrupt`,见 frontend stream_begin),
     // 不再单独发控制卡——更轻、随正文更新、收尾自然消失。
@@ -6369,7 +6435,8 @@ pub(super) fn handle_task(
         codex_dynamic_tool_handler,
         codex_approval_handler,
         // 内部构造的 prompt 不进入 live 卡任务摘要(见 `ChatTask::hide_context_hint`)。
-        if task.hide_context_hint {
+        // hook 换来的正文同样不是用户原话。
+        if task.hide_context_hint || task.hook.replaced {
             None
         } else {
             Some(body.as_str())
@@ -6503,6 +6570,7 @@ fn compose_followup_text(
     let InboundContext {
         attach_note,
         quote_note,
+        ..
     } = fetch_inbound_context(agent, fc, t, chat_id, chat_type);
     let shown = if body.trim().is_empty() && !attach_note.is_empty() {
         summon_i18n::text!("r601c548b08")
@@ -6548,9 +6616,13 @@ fn compose_followup_text(
 /// 取成裸文本,于是轮内追加的消息在 agent 眼里既没有引用上下文、也没有附件路径 —— owner 实测
 /// 「带引用发的消息,attach 里看不到引用信息」。这跟同日那个 boot 扫描是同一类错误:
 /// **新路径抄了老路径的位置,没抄它的必要处理**。
+#[derive(Clone, Default)]
 pub(super) struct InboundContext {
     pub(super) attach_note: String,
     pub(super) quote_note: String,
+    /// 同一份附件与引用的结构化形态,给 `before_prompt` hook。
+    pub(super) attachments: Vec<String>,
+    pub(super) quote: Option<HookQuote>,
 }
 
 /// 取一条入站消息的附件提示与引用回文。只有 Conversation 读取；ScheduledPrompt 没有外部
@@ -6562,13 +6634,14 @@ pub(super) fn fetch_inbound_context(
     chat_id: &str,
     chat_type: &str,
 ) -> InboundContext {
-    if !task.kind.accepts_inbound_context() {
-        return InboundContext {
-            attach_note: String::new(),
-            quote_note: String::new(),
-        };
+    // hook 阶段已经取过(或换掉了)就用那一份。
+    if let Some(context) = &task.hook.inbound {
+        return context.clone();
     }
-    let attach_note = fetch_inbound_resources(
+    if !task.kind.accepts_inbound_context() {
+        return InboundContext::default();
+    }
+    let saved = download_inbound_resources(
         agent,
         fc,
         chat_type,
@@ -6576,13 +6649,15 @@ pub(super) fn fetch_inbound_context(
         &task.message_id,
         &task.resources,
     );
-    let quote_note = match task.parent_id.as_deref() {
+    let (quote_note, quote) = match task.parent_id.as_deref() {
         Some(pid) if !pid.is_empty() => fetch_quote_note(agent, fc, pid),
-        _ => String::new(),
+        _ => Default::default(),
     };
     InboundContext {
-        attach_note,
+        attach_note: resource_note(&saved),
         quote_note,
+        attachments: saved.into_iter().map(|(_, path)| path).collect(),
+        quote,
     }
 }
 
@@ -6606,16 +6681,23 @@ fn private_link_card(message_id: &str) -> Option<summon_core::quote::QuoteKind<'
 /// 所以 `full.is_empty()` 与 self / 占位共用同一条 hint 分支:这条 hint 的作用是「告诉 agent
 /// 有引用、以及怎么拿」,只要**正文没到手**就该给,不管原因是占位、解析失败,还是将来某种
 /// 没见过的形态。分流本身仍按 sender(见 `quote_split_keys_on_sender_not_on_placeholder`)。
-pub(super) fn fetch_quote_note(agent: &Agent, fc: &FeishuClient, parent_id: &str) -> String {
+///
+/// 第二项是同一条引用给 `before_prompt` hook 的形态,正文没到手时 `text` 为 `None`。
+pub(super) fn fetch_quote_note(
+    agent: &Agent,
+    fc: &FeishuClient,
+    parent_id: &str,
+) -> (String, Option<HookQuote>) {
     // 终端卡、控制台卡上是只给收件人本人的链接:不取、不给 id(见 `QuoteKind::TerminalCard`)。
     if let Some(kind) = private_link_card(parent_id) {
-        return summon_core::quote::render_quote_hint(&kind);
+        return (summon_core::quote::render_quote_hint(&kind), None);
     }
+    let mut quote = HookQuote::unread(parent_id);
     let fetched = match fc.fetch_message(parent_id) {
         Ok(f) => f,
         Err(e) => {
             log(&summon_i18n::format!("r112f610f40", agent.name));
-            return String::new();
+            return (String::new(), Some(quote));
         }
     };
     let full =
@@ -6636,12 +6718,17 @@ pub(super) fn fetch_quote_note(agent: &Agent, fc: &FeishuClient, parent_id: &str
     //
     // 现在:**只要被引用的是本 bot 自己发的,一律只给指代**(内容已在它上下文里);别人的卡片
     // 才按能否读到分流 —— 读得到就给全文(对方说了什么是新信息),读不到才给取法。
+    //
+    // hook 直接发出的回复不算自己说过的:它没经过模型,上下文里没有。
     let is_self = fc
         .bot_open_id()
         .ok()
-        .is_some_and(|me| me == fetched.sender_open_id);
+        .is_some_and(|me| me == fetched.sender_open_id)
+        && !super::before_prompt::is_hook_reply(agent, parent_id);
+    let placeholder = summon_core::quote::looks_like_card_placeholder(&full);
+    quote.text = (!full.is_empty() && !placeholder).then(|| full.clone());
     // `full.is_empty()` 一并走这条:取不到正文**绝不能**退化成「没有引用」(见函数 doc)。
-    if is_self || full.is_empty() || summon_core::quote::looks_like_card_placeholder(&full) {
+    if is_self || full.is_empty() || placeholder {
         let digest = summon_core::quote::quote_digest(&full);
         let kind = if is_self {
             summon_core::quote::QuoteKind::SelfMessage {
@@ -6653,7 +6740,7 @@ pub(super) fn fetch_quote_note(agent: &Agent, fc: &FeishuClient, parent_id: &str
                 message_id: parent_id,
             }
         };
-        return summon_core::quote::render_quote_hint(&kind);
+        return (summon_core::quote::render_quote_hint(&kind), Some(quote));
     }
     let resources = fetched.quoted_resources();
     // 发信人 open_id 解析成人名(被引用消息常是别人或 agent 自己;解析失败回退占位)。
@@ -6688,12 +6775,18 @@ pub(super) fn fetch_quote_note(agent: &Agent, fc: &FeishuClient, parent_id: &str
 
     // 普通资源引用通常只有一个；合并转发可能同时含多张图片/多个文件。逐个下载，单个失败不
     // 影响其余资源和已抽出的文本。即使已有文本，也保留资源路径供 agent 按需 Read。
-    let resource_note = if resources.is_empty() {
+    let files = if resources.is_empty() {
+        Vec::new()
+    } else {
+        fetch_quoted_resource_files(agent, fc, parent_id, &resources)
+    };
+    let resource_note = if files.is_empty() {
         String::new()
     } else {
-        fetch_quoted_resource_files(agent, fc, parent_id, &sender, &resources)
+        summon_core::quote::render_quote_note_with_files(&sender, &files)
     };
-    match (text_note.is_empty(), resource_note.is_empty()) {
+    quote.attachments = files.into_iter().map(|(_, path)| path).collect();
+    let note = match (text_note.is_empty(), resource_note.is_empty()) {
         (true, true) => {
             // **静默是这条链路最贵的性质。** 走到这里意味着「消息取回来了、但正文和资源都没
             // 提出来」,而返回空串会让整个引用块凭空消失 —— agent 连"用户引用过东西"都不知道,
@@ -6717,7 +6810,8 @@ pub(super) fn fetch_quote_note(agent: &Agent, fc: &FeishuClient, parent_id: &str
         (false, true) => text_note,
         (true, false) => resource_note,
         (false, false) => format!("{text_note}\n\n{resource_note}"),
-    }
+    };
+    (note, Some(quote))
 }
 
 /// 把长引用的完整原文写到 `<agent.dir>/inbound/quotes/<parent_id>.md`,返回路径串供 prompt 引用。
@@ -6739,15 +6833,14 @@ pub(super) fn write_quote_file(
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// 下载被引用消息里的附件到 `<agent.dir>/inbound/quotes/<parent_id>/`,返回喂给 agent 的上下文注记。
+/// 下载被引用消息里的附件到 `<agent.dir>/inbound/quotes/<parent_id>/`,返回存下的(类型, 路径)。
 /// 复用 `fetch_inbound_resources` 的下载 + 命名范式;单项失败 graceful skip。
 fn fetch_quoted_resource_files(
     agent: &Agent,
     fc: &FeishuClient,
     parent_id: &str,
-    sender: &str,
     resources: &[Resource],
-) -> String {
+) -> Vec<(String, String)> {
     let dir = agent
         .state_dir()
         .join("inbound")
@@ -6755,7 +6848,7 @@ fn fetch_quoted_resource_files(
         .join(safe_file_name(parent_id, "quote"));
     if let Err(e) = std::fs::create_dir_all(&dir) {
         log(&summon_i18n::format!("r71730ff070", agent.name));
-        return String::new();
+        return Vec::new();
     }
     let mut saved = Vec::new();
     for (index, resource) in resources.iter().enumerate() {
@@ -6786,15 +6879,10 @@ fn fetch_quoted_resource_files(
             }
         }
     }
-    if saved.is_empty() {
-        String::new()
-    } else {
-        summon_core::quote::render_quote_note_with_files(sender, &saved)
-    }
+    saved
 }
 
-/// 下载入站附件到 `<agent.dir>/inbound/<chat-tag>/<message_id>/` 并返回喂给 agent 的提示文案。
-/// 每个资源下载→落盘,失败的逐个 graceful skip(记日志、不中断);全失败则回空串。
+/// 下载入站附件并返回喂给 agent 的提示文案;没有附件或全部失败则回空串。
 pub(crate) fn fetch_inbound_resources(
     agent: &Agent,
     fc: &FeishuClient,
@@ -6803,8 +6891,23 @@ pub(crate) fn fetch_inbound_resources(
     message_id: &str,
     resources: &[Resource],
 ) -> String {
+    resource_note(&download_inbound_resources(
+        agent, fc, chat_type, chat_id, message_id, resources,
+    ))
+}
+
+/// 下载入站附件到 `<agent.dir>/inbound/<chat-tag>/<message_id>/`,返回存下的(类型, 路径)。
+/// 每个资源下载→落盘,失败的逐个 graceful skip(记日志、不中断)。
+fn download_inbound_resources(
+    agent: &Agent,
+    fc: &FeishuClient,
+    chat_type: &str,
+    chat_id: &str,
+    message_id: &str,
+    resources: &[Resource],
+) -> Vec<(String, String)> {
     if resources.is_empty() {
-        return String::new();
+        return Vec::new();
     }
     let tag = chat_tag(chat_type, chat_id);
     let dir = agent
@@ -6814,7 +6917,7 @@ pub(crate) fn fetch_inbound_resources(
         .join(message_id);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         log(&summon_i18n::format!("r571b9fc74d", agent.name));
-        return String::new();
+        return Vec::new();
     }
     let mut saved: Vec<(String, String)> = Vec::new();
     for (i, r) in resources.iter().enumerate() {
@@ -6839,7 +6942,7 @@ pub(crate) fn fetch_inbound_resources(
             Err(e) => log(&summon_i18n::format!("r8eb0626a43", agent.name)),
         }
     }
-    resource_note(&saved)
+    saved
 }
 
 /// 一轮收尾态(决定贴哪种表情)。
@@ -7050,7 +7153,7 @@ pub(super) struct DeliveryReport {
     pub(super) complete: bool,
 }
 
-fn enqueue_incomplete_turn_reply(
+pub(super) fn enqueue_incomplete_turn_reply(
     // 注入而非内部 `at_run_dir()`:durable retry 是本轮唯一「落真实盘」的副作用,不可注入就
     // 没有任何非 ignored 测试能证明它接没接上(2026-08-13 终审:api_error 轮曾把它连报告一起丢)。
     outbox: &crate::runtime::outbox_store::OutboxStore,
@@ -10015,7 +10118,12 @@ fn provider_prompt_text(driver: summon_core::driver::CliDriver, text: &str) -> S
 ///
 /// 黑名单取**已 resolve 的** messaging(内置默认 + 全局 config.yaml + agent.yaml),热覆盖
 /// 语义与其它 messaging 项相同 —— 所以「加一条 badcase」改配置即可,不必重编译。
-fn slash_command_plan(kind: ChatTaskKind, agent: &Agent, m: &Messaging, text: &str) -> SlashPlan {
+pub(super) fn slash_command_plan(
+    kind: ChatTaskKind,
+    agent: &Agent,
+    m: &Messaging,
+    text: &str,
+) -> SlashPlan {
     if kind != ChatTaskKind::SlashCommand {
         return SlashPlan::Refuse(SlashRefusal::NotInPool);
     }
@@ -10235,6 +10343,11 @@ fn handle_slash_command(
                 handoff_turn: false,
                 event_turn: false,
                 compose: &compose,
+                awaits_hook: &|t| {
+                    super::before_prompt::awaits_hook(agent, fc, t, chat_id, chat_type)
+                },
+                // 命令轮没有接管形态,不会走到重投。
+                reinjection_awaits_hook: &|| false,
             };
             let flow = run_slash_turn(
                 agent,
@@ -11386,7 +11499,15 @@ pub(super) fn stream_turn_transcript(
         }
         TranscriptTurnEnd::ReattachFailed(error) => error,
     };
-    match reattach_next_step(&error) {
+    let next_step = match reattach_next_step(&error) {
+        ReattachNextStep::ReinjectMarked
+            if followup.is_some_and(|f| (f.reinjection_awaits_hook)()) =>
+        {
+            ReattachNextStep::RecoveryCard
+        }
+        step => step,
+    };
+    match next_step {
         ReattachNextStep::ReinjectMarked => {
             log(&summon_i18n::format!(
                 "rb746e01e1e",
@@ -13352,6 +13473,15 @@ fn same_turn_requester(fc: &FollowupCtx, task: &ChatTask) -> bool {
         && task.who_id == fc.requester_open_id
 }
 
+/// 本来要并进当前轮的消息,有 hook 要先看就改排到下一轮:hook 在一轮开跑之前执行,并进去就绕过了它。
+fn hold_for_hook(fc: &FollowupCtx, task: &mut ChatTask, kind: PolledKind) -> PolledKind {
+    if !matches!(kind, PolledKind::NormalTask) && (fc.awaits_hook)(task) {
+        PolledKind::NormalTask
+    } else {
+        kind
+    }
+}
+
 pub(super) fn cursor_cli_steer_supported(
     enabled: bool,
     driver: CliDriver,
@@ -13657,7 +13787,7 @@ pub(super) fn poll_headless_steer(
             return None;
         }
     };
-    let drained = promote_mid_turn_control_tasks(fc, drained);
+    let mut drained = promote_mid_turn_control_tasks(fc, drained);
     if drained.is_empty() {
         return None;
     }
@@ -13696,7 +13826,7 @@ pub(super) fn poll_headless_steer(
         });
     }
     let kinds: Vec<PolledKind> = drained
-        .iter()
+        .iter_mut()
         .map(|m| match m {
             ThreadMsg::Task(t) if t.kind.is_slash() => {
                 // CLI 命令不能 steer/merge 进 agent turn；留队列，待当前轮结束后走专用 handler。
@@ -13706,7 +13836,7 @@ pub(super) fn poll_headless_steer(
                 // `!` 强制打断已整体删除(2026-08-20):轮内到达的消息只有两种归宿 ——
                 // steer 进这一轮,或者原序回填等下一轮。turn_running 恒 true(本函数只在
                 // turn 进行中被调)。
-                if summon_core::followup::should_steer(
+                let kind = if summon_core::followup::should_steer(
                     cursor_cli_steer_supported(fc.steer_cli_session, driver, killer.shape()),
                     true,
                     same_turn_requester(fc, t),
@@ -13724,7 +13854,8 @@ pub(super) fn poll_headless_steer(
                     PolledKind::SteerTask
                 } else {
                     PolledKind::NormalTask
-                }
+                };
+                hold_for_hook(fc, t, kind)
             }
             _ => PolledKind::Control,
         })
@@ -13830,7 +13961,7 @@ pub(super) fn poll_transcript_steer(
             return None;
         }
     };
-    let drained = promote_mid_turn_control_tasks(fc, drained);
+    let mut drained = promote_mid_turn_control_tasks(fc, drained);
     if drained.is_empty() {
         return None;
     }
@@ -13871,7 +14002,7 @@ pub(super) fn poll_transcript_steer(
         });
     }
     let kinds: Vec<PolledKind> = drained
-        .iter()
+        .iter_mut()
         .map(|m| match m {
             ThreadMsg::Task(t) if t.kind.is_slash() => {
                 // 同无头路：命令必须独占下一轮 requester lease，不能塞进当前 prompt。
@@ -13880,7 +14011,7 @@ pub(super) fn poll_transcript_steer(
             ThreadMsg::Task(t) => {
                 // `!` 强制打断已删(2026-08-20):只剩「steer 进本轮」与「回填等下一轮」。
                 // turn_running 恒 true(本函数只在 turn 进行中被 run_turn poll 调)。
-                if summon_core::followup::should_steer(
+                let kind = if summon_core::followup::should_steer(
                     fc.steer_transcript,
                     true,
                     same_turn_requester(fc, t),
@@ -13888,7 +14019,8 @@ pub(super) fn poll_transcript_steer(
                     PolledKind::SteerTask
                 } else {
                     PolledKind::NormalTask
-                }
+                };
+                hold_for_hook(fc, t, kind)
             }
             _ => PolledKind::Control,
         })
@@ -15092,7 +15224,7 @@ fn ledger_internal(task: &ChatTask) -> bool {
 }
 
 /// 这一轮在台账里的来源。
-fn ledger_origin(task: &ChatTask) -> summon_core::turn_ledger::TurnOrigin {
+pub(super) fn ledger_origin(task: &ChatTask) -> summon_core::turn_ledger::TurnOrigin {
     use summon_core::turn_ledger::TurnOrigin;
     if task.kind.is_scheduled() && super::subscriptions::is_event(&task.message_id) {
         TurnOrigin::Event
@@ -19214,6 +19346,7 @@ mod tests {
             hide_context_hint: false,
             messaging: summon_core::config::builtin_messaging(),
             reattach: false,
+            hook: Default::default(),
         }))
     }
 
@@ -20383,12 +20516,12 @@ mod tests {
         let fc = dry_fc();
         let id = format!("om_quoted_dashboard_card_{}", std::process::id());
         super::super::dashboard_entry::remember_card_for_test(&id);
-        let note = fetch_quote_note(&agent, &fc, &id);
+        let note = fetch_quote_note(&agent, &fc, &id).0;
         assert!(note.contains("控制台卡"), "{note}");
         assert!(!note.contains(&id), "{note}");
         assert!(!note.contains("mget"), "{note}");
         assert_eq!(
-            fetch_quote_note(&agent, &fc, "om_not_a_dashboard_card"),
+            fetch_quote_note(&agent, &fc, "om_not_a_dashboard_card").0,
             "",
             "别的消息照常去取(dry-run 取不到,不给指代)"
         );
@@ -20402,12 +20535,12 @@ mod tests {
         let fc = dry_fc();
         let id = format!("om_quoted_terminal_card_{}", std::process::id());
         crate::runtime::web_terminal::remember_card(&id);
-        let note = fetch_quote_note(&agent, &fc, &id);
+        let note = fetch_quote_note(&agent, &fc, &id).0;
         assert!(note.contains("终端卡"), "{note}");
         assert!(!note.contains(&id), "{note}");
         assert!(!note.contains("mget"), "{note}");
         assert_eq!(
-            fetch_quote_note(&agent, &fc, "om_not_a_terminal_card"),
+            fetch_quote_note(&agent, &fc, "om_not_a_terminal_card").0,
             "",
             "别的消息照常去取(dry-run 取不到,不给指代)"
         );
@@ -20802,6 +20935,7 @@ mod tests {
             hide_context_hint: false,
             messaging: m.clone(),
             reattach: false,
+            hook: Default::default(),
         };
         let mut chat_settings = ChatOverrides::default();
 
@@ -21846,6 +21980,8 @@ mod tests {
             requeue,
             // 测试只验排队/打断决策,正文组装恒等即可(真实组装在 handle_task 里构造)。
             compose: &|_t, body| body.to_string(),
+            awaits_hook: &|_t| false,
+            reinjection_awaits_hook: &|| false,
             steer_transcript: false, // 默认关:既有回归测试仍验旧的串行排队语义
             steer_rpc: false,
             steer_cli_session: false,

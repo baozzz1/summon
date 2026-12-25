@@ -37,6 +37,14 @@
   操作只认 `operators`,本群名单里的人点了照样是这条提示。本群名单不是安全边界(见
   `summon guide config`「按群配置」),只给信得过这台机器的人。
 
+## 「这条消息没有交给模型」
+
+agent.yaml 配了 `hooks.before_prompt`，命令失败且 `on_failure` 是 `block`。
+
+1. 看提示里的原因：超时、退出码、输出不是有效的裁决等。
+2. 看 `~/.summon/state/<alias>/hooks/` 下对应会话的 `.stderr` 文件，里面是命令最近一次的错误输出。
+3. 修好后让用户重发。协议见 `summon guide config` 的 `hooks.before_prompt` 一节。
+
 ## 改了配置没效果
 
 - 改的是 `~/.summon/config.yaml` 还是 agent.yaml?全局配置只影响**没在 agent.yaml 里
