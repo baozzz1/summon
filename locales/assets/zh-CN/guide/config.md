@@ -307,9 +307,9 @@ hooks:
 - daemon 重启可能让同一条消息的命令再运行一次，请按 `message_id` 去重。
 - 命令只拿到 `PATH`、`HOME`、代理等系统环境变量，没有飞书凭据。
 - 字段名或取值写错时，整份 `agent.yaml` 不会加载：这个 agent 拒收新消息并在会话里提示，改对后自动恢复，
-  被拒收的消息要重发；改对之前重启 daemon，它不会上线。改完用 `summon doctor` 检查。
+  不用重启 daemon，被拒收的消息要重发；改对之前重启，它不会上线。改完用 `summon doctor` 检查。
 - 只能在本机改。从飞书登录的控制台不能改这一项。
-- 命令的 stderr 写到 `~/.summon/state/<alias>/hooks/<会话>.stderr`，每次运行覆盖；裁决种类和用时见 daemon 日志。
+- 命令的 stderr 写到 `~/.summon/state/<alias>/hooks/<会话>.stderr`，每次运行覆盖，超过 64 MiB 按失败结束；裁决种类和用时见 daemon 日志。
 
 ## 整机服务与连接
 

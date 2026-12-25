@@ -6140,6 +6140,7 @@ pub(super) fn agent_dispatcher_with_stores(
                 who,
                 who_id,
                 who_union_id,
+                authored,
                 handoff_note,
             }) => {
                 match inbox_wal.reject_disabled(&agent.name, &storage_scope.key, &fire_id) {
@@ -6232,6 +6233,7 @@ pub(super) fn agent_dispatcher_with_stores(
                     who_union_id,
                     effective.clone(),
                     resolve_settings(&agent, &handle.tmux_name, &effective).agent_reactions(),
+                    authored,
                 );
                 log(&summon_i18n::format!("rc962ca9404", agent.name));
                 if handle.tx.send(ThreadMsg::Task(Box::new(task))).is_err() {

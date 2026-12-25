@@ -1414,26 +1414,31 @@ fn prepare_handover(
     }
     let from = (!agent.display.trim().is_empty()).then(|| agent.display.trim());
     let from = from.unwrap_or(&agent.name);
-    let (receiver, scope, who_id, who_union_id, prompt) = match target {
+    let (receiver, scope, who_id, who_union_id, from) = match target {
         Some(target) => (
             target.agent.name.as_str(),
             target.delivery_scope.as_str(),
             target.who_id.clone(),
             target.who_union_id.clone(),
-            summon_core::handoff::followup(&path, &request.note, Some(from)),
+            Some(from),
         ),
         None => (
             agent.name.as_str(),
             delivery_scope,
             task.who_id.clone(),
             task.who_union_id.clone(),
-            summon_core::handoff::followup(&path, &request.note, None),
+            None,
         ),
     };
     let payload = crate::runtime::inbox_wal::SentinelInbox {
         chat_id: chat_id.to_string(),
         chat_type: chat_type.to_string(),
-        prompt,
+        prompt: summon_core::handoff::followup(&path, &request.note, from),
+        authored: Some(summon_core::handoff::followup_note_range(
+            &path,
+            &request.note,
+            from,
+        )),
         fire_id: format!("handoff-{}", task.message_id),
         who: resolve_task_who(fc, chat_id, task),
         who_id,
@@ -22399,6 +22404,7 @@ mod tests {
             String::new(),
             summon_core::config::builtin_messaging(),
             false,
+            None,
         );
         assert!(!same_turn_requester(&ctx, &task));
         tx.send(ThreadMsg::Task(Box::new(task))).unwrap();
@@ -26430,6 +26436,7 @@ runtime:
             who_id: "ou_x".into(),
             who_union_id: String::new(),
             handoff_note: None,
+            authored: None,
         };
 
         finish_handover(

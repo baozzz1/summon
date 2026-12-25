@@ -1549,17 +1549,15 @@ fn start_context_handoff(
         .trim()
         .to_string();
     let who_id = card.operator_open_id.clone();
+    let after = if summon_core::handoff::agent_compacts_in_place(agent) {
+        summon_core::handoff::HandoffAfter::CompactInPlace
+    } else {
+        summon_core::handoff::HandoffAfter::NewSession
+    };
     let payload = crate::runtime::inbox_wal::SentinelInbox {
         chat_id: card.chat_id.clone(),
         chat_type: chat_type.to_string(),
-        prompt: summon_core::handoff::instruction(
-            if summon_core::handoff::agent_compacts_in_place(agent) {
-                summon_core::handoff::HandoffAfter::CompactInPlace
-            } else {
-                summon_core::handoff::HandoffAfter::NewSession
-            },
-            &note,
-        ),
+        prompt: summon_core::handoff::instruction(after, &note),
         fire_id,
         who: fc
             .resolve_name_cached(&who_id)
@@ -1567,6 +1565,7 @@ fn start_context_handoff(
         who_union_id: fc.resolve_union_id(&who_id),
         who_id,
         handoff_note: Some(note.clone()),
+        authored: Some(summon_core::handoff::note_range(after, &note)),
     };
     match click.inbox.append_sentinel(
         &agent.name,
@@ -8303,9 +8302,11 @@ mod tests {
                 fire_id,
                 who_id,
                 handoff_note,
+                authored,
                 ..
             }) => {
                 assert_eq!(fired_chat, chat_id);
+                assert_eq!(&prompt[authored.unwrap()], "先修登录");
                 assert_eq!(fire_id, "ctx-handoff-om_ctx_card");
                 assert_eq!(who_id, "ou_owner");
                 assert_eq!(handoff_note.as_deref(), Some("先修登录"));

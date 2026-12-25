@@ -128,8 +128,17 @@ pub fn instruction(after: HandoffAfter<'_>, note: &str) -> String {
 
 /// 备注在 [`instruction`] 里的位置。备注前面的文字与备注无关,换成占位字符就能定出起点。
 pub fn note_range(after: HandoffAfter<'_>, note: &str) -> std::ops::Range<usize> {
+    range_of(note, |mark| instruction(after, mark))
+}
+
+/// 备注在 [`followup`] 里的位置。
+pub fn followup_note_range(path: &str, note: &str, from: Option<&str>) -> std::ops::Range<usize> {
+    range_of(note, |mark| followup(path, mark, from))
+}
+
+fn range_of(note: &str, render: impl Fn(&str) -> String) -> std::ops::Range<usize> {
     const MARK: &str = "\u{E000}";
-    let start = instruction(after, MARK).find(MARK).unwrap_or_default();
+    let start = render(MARK).find(MARK).unwrap_or_default();
     start..start + note.trim().len()
 }
 
@@ -177,6 +186,12 @@ mod tests {
                 );
             }
             assert!(note_range(after, "").is_empty());
+        }
+        for from in [None, Some("星光")] {
+            let text = followup("/w/HANDOFF.md", "先读交接文件", from);
+            let range = followup_note_range("/w/HANDOFF.md", "先读交接文件", from);
+            assert_eq!(&text[range.clone()], "先读交接文件");
+            assert!(text[..range.start].contains("/w/HANDOFF.md"));
         }
     }
 

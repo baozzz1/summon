@@ -19,6 +19,8 @@ use summon_core::config::hooks::BeforePromptHook;
 
 /// 裁决的体积上限。正文要进模型的输入框,更大的内容该写成文件再给路径。
 const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
+/// stderr 是给人排障的,放宽许多,只防停不下来的命令写满磁盘。
+const MAX_STDERR_BYTES: u64 = 64 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(50);
 const TERM_GRACE: Duration = Duration::from_secs(2);
 
@@ -172,6 +174,7 @@ pub(crate) fn run<S>(
         if output
             .metadata()
             .is_ok_and(|file| file.len() > MAX_OUTPUT_BYTES)
+            || std::fs::metadata(stderr_file).is_ok_and(|file| file.len() > MAX_STDERR_BYTES)
         {
             stop_group(&mut child);
             return HookRun::Failed(HookFailure::OversizedOutput);
@@ -316,10 +319,13 @@ pub(crate) mod tests {
     fn runaway_output_and_an_early_stop_do_not_wait() {
         let dir = tempfile::tempdir().unwrap();
         let started = Instant::now();
-        assert_eq!(
-            run_in(dir.path(), &hook("yes"), "你好"),
-            HookRun::Failed(HookFailure::OversizedOutput)
-        );
+        for command in ["yes", "yes >&2"] {
+            assert_eq!(
+                run_in(dir.path(), &hook(command), "你好"),
+                HookRun::Failed(HookFailure::OversizedOutput),
+                "{command}"
+            );
+        }
         assert!(started.elapsed() < Duration::from_secs(15));
 
         let stopped = run(

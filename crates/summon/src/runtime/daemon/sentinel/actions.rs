@@ -540,6 +540,7 @@ fn handle_card_inner(
         who_id: p.who_id.clone(),
         who_union_id: p.who_union_id.clone(),
         handoff_note: None,
+        authored: None,
     };
     let scope = feishu_delivery_scope(agent);
     match inbox_wal.append_sentinel(&agent.name, &scope, &payload, now_ms()) {
@@ -731,6 +732,7 @@ fn fire(
         who_id: who_id.to_string(),
         who_union_id: who_union_id.to_string(),
         handoff_note: None,
+        authored: None,
     };
     match wal.append_sentinel(&agent.name, &scope, &payload, now_ms())? {
         ScheduledAppend::Inserted => {

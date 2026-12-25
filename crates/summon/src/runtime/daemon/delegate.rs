@@ -106,6 +106,7 @@ impl Plan {
             who_id: self.who_id.clone(),
             who_union_id: self.who_union_id.clone(),
             handoff_note: None,
+            authored: None,
         }
     }
 
@@ -1376,6 +1377,7 @@ mod tests {
                 who_union_id,
                 summon_core::config::builtin_messaging(),
                 false,
+                None,
             );
             assert_eq!(task.who_id, "ou_owner");
             assert!(!task.sender_is_bot);

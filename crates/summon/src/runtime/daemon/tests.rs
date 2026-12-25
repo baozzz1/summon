@@ -10362,6 +10362,7 @@ fn scheduled_and_sentinel_turns_drop_the_react_ban_when_reactions_are_off() {
         String::new(),
         m.clone(),
         true,
+        None,
     );
     assert!(sentinel_on.text.contains("summon react"));
     let sentinel_off = super::sentinel_chat_task(
@@ -10374,6 +10375,7 @@ fn scheduled_and_sentinel_turns_drop_the_react_ban_when_reactions_are_off() {
         String::new(),
         m,
         false,
+        None,
     );
     assert!(
         !sentinel_off.text.contains("react"),
@@ -10400,6 +10402,7 @@ fn sentinel_task_from_a_context_card_handoff_is_a_handoff_turn() {
         "on_1".to_string(),
         builtin_messaging_for_test(),
         true,
+        None,
     );
     assert_eq!(
         task.handoff,
@@ -10422,6 +10425,7 @@ fn sentinel_task_from_a_context_card_handoff_is_a_handoff_turn() {
         String::new(),
         builtin_messaging_for_test(),
         true,
+        None,
     );
     assert_eq!(plain.handoff, None, "普通代投消息不是交接轮");
 }

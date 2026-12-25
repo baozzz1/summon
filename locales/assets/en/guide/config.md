@@ -356,10 +356,10 @@ Rules:
 - A daemon restart can run the command again for the same message; deduplicate by `message_id`.
 - The command receives only system variables such as `PATH`, `HOME` and proxies, and no Feishu credentials.
 - A misspelled field or invalid value prevents the whole agent.yaml from loading: the agent refuses new messages with
-  a notice until the file is fixed, and refused messages must be resent. If the daemon restarts before the fix, the
-  agent stays offline. Check with `summon doctor`.
+  a notice until the file is fixed (no daemon restart needed), and refused messages must be resent. If the daemon
+  restarts before the fix, the agent stays offline. Check with `summon doctor`.
 - Editable only on this machine; a dashboard signed in through Feishu cannot change it.
-- stderr goes to `~/.summon/state/<alias>/hooks/<chat>.stderr`, overwritten on each run. The decision type and duration are in the daemon log.
+- stderr goes to `~/.summon/state/<alias>/hooks/<chat>.stderr`, overwritten on each run; exceeding 64 MiB counts as a failure. The decision type and duration are in the daemon log.
 
 ## Machine services and connections
 

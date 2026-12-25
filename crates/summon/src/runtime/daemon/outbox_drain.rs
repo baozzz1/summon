@@ -4488,6 +4488,7 @@ mod tests {
             who_id: String::new(),
             who_union_id: String::new(),
             handoff_note: None,
+            authored: None,
         });
         for record in [replay, scheduled_rec("sched-SCH-1-0", true), sentinel] {
             let d = classify_inbox_recovery(vec![record], false, false, false, true);

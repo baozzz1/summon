@@ -491,6 +491,8 @@ pub(crate) enum DispatchMsg {
         who_id: String,
         who_union_id: String,
         handoff_note: Option<String>,
+        /// 见 [`crate::runtime::inbox_wal::SentinelInbox::authored`]。
+        authored: Option<std::ops::Range<usize>>,
     },
 }
 
@@ -1169,7 +1171,12 @@ fn sentinel_chat_task(
     messaging: Messaging,
     // 同 `scheduled_chat_task`:PRIMER 没教 react,这段消歧义就不该发。
     reactions_injected: bool,
+    // `prompt` 里由人写的那一段;`None` 或对不上(记录来自盘上)时按全部算。
+    authored: Option<std::ops::Range<usize>>,
 ) -> ChatTask {
+    let authored = authored
+        .filter(|range| prompt.get(range.clone()).is_some())
+        .unwrap_or(0..prompt.len());
     ChatTask {
         create_time_ms: 0,
         // sentinel 召唤不是定时任务,没有预告卡。
@@ -1212,7 +1219,7 @@ fn sentinel_chat_task(
         // sentinel 的 prompt 是内部构造的(见字段注释),底注必须留空。
         hide_context_hint: true,
         reattach: false,
-        hook: before_prompt::HookState::authored(0..prompt.len()),
+        hook: before_prompt::HookState::authored(authored),
         messaging,
     }
 }

@@ -95,6 +95,10 @@ impl ChatTask {
             }
             None => self.text = prompt.to_string(),
         }
+        // 接手消息会再带上这份备注,不能把换掉的原文交过去。
+        if let Some(handoff) = &mut self.handoff {
+            handoff.note = prompt.to_string();
+        }
         self.parent_id = None;
         self.resources.clear();
         self.hook.inbound = Some(InboundContext::default());
@@ -143,8 +147,15 @@ enum HookStop {
 
 /// 这条消息的文字会不会交给模型。会被静默丢弃或拒绝的消息、只在 summon 本地生效的命令不算。
 fn reaches_model(agent: &Agent, task: &ChatTask, chat_id: &str) -> bool {
-    // 正文全是 summon 写的(不带备注的 `/handoff`),也没有引用和附件:没有要看的内容。
-    if task.hook_prompt().trim().is_empty() && task.parent_id.is_none() && task.resources.is_empty()
+    // 正文全是 summon 写的(不带备注的 `/handoff`),也没有引用和附件:没有要看的内容。用户发来的
+    // 空消息不在此列。
+    if task
+        .hook
+        .authored
+        .as_ref()
+        .is_some_and(|range| range.is_empty())
+        && task.parent_id.is_none()
+        && task.resources.is_empty()
     {
         return false;
     }
@@ -191,10 +202,14 @@ pub(super) fn blocks_remote(agent: &Agent, prompt: &str) -> bool {
         .any(|hook| hook.on_failure == OnFailure::Block && hook_matches(hook, prompt, None))
 }
 
-/// 盘上当前的配置。chat 线程要等手上这一轮结束才换上新配置,而 hook 保存后就该管住下一条消息。
-/// 读不出时沿用手上这份。
+/// 换上盘上当前的 hook。chat 线程要等手上这一轮结束才换上新配置,而 hook 保存后就该管住下一条
+/// 消息。读不出时沿用手上这份;名字等身份字段在 daemon 运行期间不能变,不跟着换。
 fn latest(agent: &Agent) -> Agent {
-    agent.reread().unwrap_or_else(|| agent.clone())
+    let mut agent = agent.clone();
+    if let Some(fresh) = agent.reread() {
+        agent.hooks = fresh.hooks;
+    }
+    agent
 }
 
 /// 有没有 hook 要先看这条消息。引用没取过就取一次,会联网。

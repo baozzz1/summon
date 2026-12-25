@@ -55,6 +55,9 @@ pub(crate) struct SentinelInbox {
     /// 值是输入框里的接手重点。重放时原样带回,轮末照常交接。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) handoff_note: Option<String>,
+    /// `prompt` 里由人写的那一段,`before_prompt` hook 只看这里;`None` = 全部。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) authored: Option<std::ops::Range<usize>>,
 }
 
 impl SentinelInbox {
@@ -70,6 +73,7 @@ impl SentinelInbox {
             who_id: self.who_id.clone(),
             who_union_id: self.who_union_id.clone(),
             handoff_note: self.handoff_note.clone(),
+            authored: self.authored.clone(),
         }
     }
 }
@@ -2485,8 +2489,11 @@ mod tests {
         assert!(!serde_json::to_string(&legacy)
             .unwrap()
             .contains("handoff_note"));
+        assert_eq!(legacy.authored, None);
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("authored"));
         let handoff = SentinelInbox {
             handoff_note: Some("先修登录".into()),
+            authored: Some(0..1),
             ..legacy
         };
         let back: SentinelInbox =
@@ -2497,9 +2504,11 @@ mod tests {
                 fire_id,
                 who_id,
                 handoff_note,
+                authored,
                 ..
             } => {
                 assert_eq!(fire_id, "f");
+                assert_eq!(authored, Some(0..1));
                 assert_eq!(who_id, "ou_1");
                 assert_eq!(
                     handoff_note.as_deref(),

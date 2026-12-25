@@ -397,6 +397,27 @@ fn a_handoff_shows_the_hook_only_the_note() {
     }
 }
 
+/// 换掉的备注不会再随接手消息交出去;用户发来的空消息照样要过不带 matcher 的 hook。
+#[test]
+fn a_replaced_note_replaces_the_followup_and_an_empty_message_is_still_checked() {
+    let mut handoff = task("om_1", "指令:原备注。");
+    handoff.hook = HookState::authored("指令:".len().."指令:原备注".len());
+    handoff.handoff = Some(summon_core::handoff::HandoffCommand {
+        target: None,
+        note: "原备注".into(),
+    });
+    handoff.replace_prompt("新备注");
+    assert_eq!(handoff.text, "指令:新备注。");
+    assert_eq!(handoff.handoff.unwrap().note, "新备注");
+
+    let feishu = Feishu::start("");
+    let (agent, _tmp) = agent(&[("exit 1", "")]);
+    assert_eq!(
+        Chat::new().run(&agent, &feishu.client, &mut task("om_2", "")),
+        HookStage::Finish(HookEnd::Blocked(HookFailure::Exit(Some(1))))
+    );
+}
+
 /// chat 线程手上的配置要等这一轮结束才换;刚保存的 hook 仍要管住下一条消息,包括轮内追加的。
 #[test]
 fn a_hook_saved_moments_ago_already_covers_the_next_message() {
