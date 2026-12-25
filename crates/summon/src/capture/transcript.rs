@@ -2532,7 +2532,7 @@ struct BackgroundLedger {
 }
 
 impl BackgroundLedger {
-    /// 按一行转录记账:先销完成通知点名的那几程,再登记新起的一程,最后处理成批停掉子 agent。
+    /// 按一行转录记账:先销完成通知点名的那几程,再登记新起的一程,再处理 TaskStop 单条停机与成批停掉子 agent。
     fn observe(&mut self, line: &str) {
         for run in task_notice_runs(line) {
             self.settle(run);
@@ -2540,9 +2540,27 @@ impl BackgroundLedger {
         if let Some((run, kind, workflow)) = background_task_started(line) {
             self.start(run, kind, workflow);
         }
+        if let Some(task_id) = background_task_stopped(line) {
+            self.stop(&task_id);
+        }
         if background_agents_killed(line) {
             self.tasks
                 .retain(|_, task| task.kind != BackgroundKind::Agent);
+        }
+    }
+
+    /// `TaskStop` 主动停掉的任务不会再发 `<task-notification>`:直接从账上销掉,并把原启动程记入
+    /// `recently_settled`,防止停机竞态下补到的晚发通知污染 `unmatched_notices`。不在账上的 id
+    /// 不写进 `unmatched_notices`,以免吞掉同一 agent 之后的 `SendMessage` 续用。
+    fn stop(&mut self, task_id: &str) {
+        if let Some(task) = self.tasks.remove(task_id) {
+            push_recent(
+                &mut self.recently_settled,
+                TaskRun {
+                    task_id: task_id.to_string(),
+                    tool_use_id: task.tool_use_id,
+                },
+            );
         }
     }
 
@@ -2861,6 +2879,58 @@ fn background_task_started(line: &str) -> Option<(TaskRun, BackgroundKind, bool)
         kind,
         workflow,
     ))
+}
+
+/// `TaskStop` 成功停掉单个后台任务(命令、子 agent 或 workflow)时的工具回执行。
+/// Claude Code 在 `type:"user"` 的顶层 `toolUseResult` 写入 `task_id`、`task_type` 与含
+/// `stopped` 的 `message`,之后不再为该任务发 `<task-notification>`。失败回执的 `is_error`
+/// 为 true 且 `toolUseResult` 是错误字符串,不在此销账。
+fn background_task_stopped(line: &str) -> Option<String> {
+    if !line.contains("\"toolUseResult\"")
+        || !line.contains("\"task_id\"")
+        || !line.contains("\"task_type\"")
+    {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if v.get("type").and_then(serde_json::Value::as_str) != Some("user")
+        || v.get("isSidechain").and_then(serde_json::Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let blocks = v
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(serde_json::Value::as_array)?;
+    let mut saw_tool_result = false;
+    for block in blocks {
+        if block.get("type").and_then(serde_json::Value::as_str) == Some("tool_result") {
+            if block.get("is_error").and_then(serde_json::Value::as_bool) == Some(true) {
+                return None;
+            }
+            saw_tool_result = true;
+        }
+    }
+    if !saw_tool_result {
+        return None;
+    }
+    let result = v.get("toolUseResult")?;
+    let task_id = result
+        .get("task_id")
+        .and_then(serde_json::Value::as_str)?
+        .trim();
+    let task_type = result
+        .get("task_type")
+        .and_then(serde_json::Value::as_str)?
+        .trim();
+    let message = result.get("message").and_then(serde_json::Value::as_str)?;
+    if task_id.is_empty()
+        || task_type.is_empty()
+        || !message.to_ascii_lowercase().contains("stopped")
+    {
+        return None;
+    }
+    Some(task_id.to_string())
 }
 
 /// claude 成批停掉后台子 agent(用户按停)时只落一条 `system/agents_killed`,不再给其中每个
@@ -8280,6 +8350,175 @@ mod tests {
         assert_eq!(tail.pending_background_count(), 1, "只剩后台命令");
         let _ = tail.feed(shell_done().as_bytes(), &mut |_| {});
         assert!(!tail.has_pending_background());
+    }
+
+    fn task_stop_receipt(task_id: &str, task_type: &str, is_sidechain: bool) -> String {
+        let result = serde_json::json!({
+            "message": format!("Successfully stopped task: {task_id} (keepalive)"),
+            "task_id": task_id,
+            "task_type": task_type,
+            "command": "keepalive",
+        });
+        serde_json::json!({
+            "type": "user",
+            "isSidechain": is_sidechain,
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": format!("tu_stop_{task_id}"),
+                    "content": result.to_string(),
+                }],
+            },
+            "toolUseResult": result,
+        })
+        .to_string()
+    }
+
+    /// `TaskStop` 主动停掉的后台任务(命令、子 agent、workflow)不会再发 `<task-notification>`:
+    /// 成功回执立刻按 `task_id` 销账,不影响其它仍在跑的后台任务;失败回执、sidechain 回执与非
+    /// 停机消息不误销账。
+    #[test]
+    fn task_stop_settles_stopped_background_tasks_without_affecting_others() {
+        let mut tail = TranscriptTail::default();
+        let turn = lines(&[
+            SHELL_BG_CALL,
+            SHELL_BG_STARTED,
+            AGENT_BG_CALL,
+            AGENT_BG_LAUNCHED,
+            WORKFLOW_LAUNCHED,
+        ]);
+        let _ = tail.feed(turn.as_bytes(), &mut |_| {});
+        assert_eq!(tail.pending_background_count(), 3);
+
+        // 失败的 TaskStop(is_error: true)不销账。
+        let stop_err = serde_json::json!({
+            "type": "user",
+            "isSidechain": false,
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "tu_stop_err",
+                    "is_error": true,
+                    "content": "<tool_use_error>Task bfyy2gdqz failed to stop</tool_use_error>",
+                }],
+            },
+            "toolUseResult": {
+                "message": "Successfully stopped task: bfyy2gdqz",
+                "task_id": "bfyy2gdqz",
+                "task_type": "local_bash",
+            },
+        })
+        .to_string();
+        let _ = tail.feed(lines(&[&stop_err]).as_bytes(), &mut |_| {});
+        assert_eq!(tail.pending_background_count(), 3, "is_error 不应销账");
+
+        // sidechain 里的 TaskStop 不影响主对话账本。
+        let sidechain_stop = task_stop_receipt("bfyy2gdqz", "local_bash", true);
+        let _ = tail.feed(lines(&[&sidechain_stop]).as_bytes(), &mut |_| {});
+        assert_eq!(tail.pending_background_count(), 3, "sidechain 不应销账");
+
+        // 非 user 行(如 api-request-blob)或非停机文案不销账。
+        let non_user = serde_json::json!({
+            "type": "api-request-blob",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "tu_x", "content": "{}"}],
+            },
+            "toolUseResult": {
+                "message": "Successfully stopped task: bfyy2gdqz",
+                "task_id": "bfyy2gdqz",
+                "task_type": "local_bash",
+            },
+        })
+        .to_string();
+        let non_stop_msg = serde_json::json!({
+            "type": "user",
+            "isSidechain": false,
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "tu_x", "content": "{}"}],
+            },
+            "toolUseResult": {
+                "message": "Task bfyy2gdqz is still running",
+                "task_id": "bfyy2gdqz",
+                "task_type": "local_bash",
+            },
+        })
+        .to_string();
+        let _ = tail.feed(lines(&[&non_user, &non_stop_msg]).as_bytes(), &mut |_| {});
+        assert_eq!(tail.pending_background_count(), 3);
+
+        // 逐一停掉后台命令、workflow、子 agent。
+        let stop_shell = task_stop_receipt("bfyy2gdqz", "local_bash", false);
+        let _ = tail.feed(lines(&[&stop_shell]).as_bytes(), &mut |_| {});
+        assert_eq!(tail.pending_background_count(), 2);
+
+        let stop_wf = task_stop_receipt("wco3l6qra", "local_workflow", false);
+        let _ = tail.feed(lines(&[&stop_wf]).as_bytes(), &mut |_| {});
+        assert_eq!(tail.pending_background_count(), 1);
+
+        let stop_agent = task_stop_receipt("a1c7b6848c7434fad", "local_agent", false);
+        let _ = tail.feed(lines(&[&stop_agent, WAIT_END]).as_bytes(), &mut |_| {});
+        assert!(!tail.has_pending_background());
+    }
+
+    /// 被 `TaskStop` 停掉的子 agent 之后再被 `SendMessage` 续用时应正常重新登记;原启动程若有
+    /// 竞态晚到的完成通知,只算重复,不能销掉续用的那一程。且对不在账上的 id 调 `TaskStop` 不会
+    /// 污染 `unmatched_notices`。
+    #[test]
+    fn task_stop_allows_later_agent_resume_and_ignores_late_duplicate_notice() {
+        let mut tail = TranscriptTail::default();
+        // 先停一个不在账上的 id,不能在 unmatched_notices 留下通配项。
+        let unknown_stop = task_stop_receipt("a1c7b6848c7434fad", "local_agent", false);
+        let _ = tail.feed(lines(&[&unknown_stop]).as_bytes(), &mut |_| {});
+        assert!(tail.background.unmatched_notices.is_empty());
+
+        // 启动 agent -> TaskStop 停掉 -> 再被 SendMessage 续用。
+        let _ = tail.feed(
+            lines(&[AGENT_BG_CALL, AGENT_BG_LAUNCHED]).as_bytes(),
+            &mut |_| {},
+        );
+        assert!(tail.has_pending_background());
+        let stop_agent = task_stop_receipt("a1c7b6848c7434fad", "local_agent", false);
+        let _ = tail.feed(lines(&[&stop_agent]).as_bytes(), &mut |_| {});
+        assert!(!tail.has_pending_background());
+
+        let _ = tail.feed(
+            lines(&[AGENT_RESUME_CALL, AGENT_RESUMED]).as_bytes(),
+            &mut |_| {},
+        );
+        assert!(tail.has_pending_background(), "停掉后再次续用必须重新登记");
+
+        // 原启动程(tu_agent)若因竞态晚到一条通知,不能销掉续用的那一程(tu_send)。
+        let _ = tail.feed(agent_done("tu_agent").as_bytes(), &mut |_| {});
+        assert!(
+            tail.has_pending_background(),
+            "原启动程的晚到通知不应销掉续用程"
+        );
+
+        let _ = tail.feed(agent_done("tu_send").as_bytes(), &mut |_| {});
+        assert!(!tail.has_pending_background());
+    }
+
+    /// `TaskStop` 销账同时反映到 `pending_background_tasks` 与 `background_work_outstanding`。
+    #[test]
+    fn task_stop_updates_pending_tasks_and_background_work_outstanding() {
+        let stop_shell = task_stop_receipt("bfyy2gdqz", "local_bash", false);
+        assert!(pending_in(&[SHELL_BG_CALL, SHELL_BG_STARTED, &stop_shell]).is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stopped.jsonl");
+        std::fs::write(&path, lines(&[SHELL_BG_STARTED, AGENT_BG_LAUNCHED])).unwrap();
+        assert!(background_work_outstanding(&path, &["bfyy2gdqz"]).unwrap());
+        std::fs::write(
+            &path,
+            lines(&[SHELL_BG_STARTED, AGENT_BG_LAUNCHED, &stop_shell]),
+        )
+        .unwrap();
+        assert!(!background_work_outstanding(&path, &["bfyy2gdqz"]).unwrap());
+        assert!(background_work_outstanding(&path, &["a1c7b6848c7434fad"]).unwrap());
     }
 
     /// 一条通知列了好几个任务(进程重启后的孤儿汇总):逐个销账,扫描记号不算任务。
