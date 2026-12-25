@@ -423,54 +423,6 @@ pub(crate) struct PreviewRequest {
     pub(crate) draft: Vec<ConfigChange>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn tagged_shapes_follow_the_contract() {
-        let scope: Scope =
-            serde_json::from_value(json!({"level": "chat", "agent": "a", "chat_id": "oc_x"}))
-                .unwrap();
-        assert_eq!(
-            scope,
-            Scope::Chat {
-                agent: "a".into(),
-                chat_id: "oc_x".into()
-            }
-        );
-        assert_eq!(
-            serde_json::to_value(Scope::Global).unwrap(),
-            json!({"level": "global"})
-        );
-        let doc: DocRef =
-            serde_json::from_value(json!({"level": "agent", "agent": "a", "file": "SOUL.md"}))
-                .unwrap();
-        assert_eq!(
-            doc,
-            DocRef::Agent {
-                agent: "a".into(),
-                file: AgentDocFile::Soul
-            }
-        );
-        let work = WorkDirView {
-            effective: None,
-            source: Some(WorkDirSource::ChatOverride),
-            mapping: None,
-            r#override: Some("/tmp".into()),
-            live: false,
-            editable: true,
-            reason: None,
-        };
-        assert_eq!(
-            serde_json::to_value(work).unwrap(),
-            json!({"source": "chat_override", "override": "/tmp", "live": false, "editable": true}),
-            "可选字段不写 null"
-        );
-    }
-}
-
 // ── 会话 ────────────────────────────────────────────────────────────────
 
 /// 给人看的会话状态,排序即处理的先后。
@@ -869,4 +821,52 @@ pub(crate) struct AttentionView {
     pub(crate) observed_at: String,
     pub(crate) coverage: String,
     pub(crate) partial: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tagged_shapes_follow_the_contract() {
+        let scope: Scope =
+            serde_json::from_value(json!({"level": "chat", "agent": "a", "chat_id": "oc_x"}))
+                .unwrap();
+        assert_eq!(
+            scope,
+            Scope::Chat {
+                agent: "a".into(),
+                chat_id: "oc_x".into()
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(Scope::Global).unwrap(),
+            json!({"level": "global"})
+        );
+        let doc: DocRef =
+            serde_json::from_value(json!({"level": "agent", "agent": "a", "file": "SOUL.md"}))
+                .unwrap();
+        assert_eq!(
+            doc,
+            DocRef::Agent {
+                agent: "a".into(),
+                file: AgentDocFile::Soul
+            }
+        );
+        let work = WorkDirView {
+            effective: None,
+            source: Some(WorkDirSource::ChatOverride),
+            mapping: None,
+            r#override: Some("/tmp".into()),
+            live: false,
+            editable: true,
+            reason: None,
+        };
+        assert_eq!(
+            serde_json::to_value(work).unwrap(),
+            json!({"source": "chat_override", "override": "/tmp", "live": false, "editable": true}),
+            "可选字段不写 null"
+        );
+    }
 }

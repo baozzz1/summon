@@ -528,6 +528,32 @@ fn do_act(env: &ApiEnv, ctx: &ApiCtx, req: &ActParams) -> Result<ActResult, ApiE
     Ok(ActResult { outcome })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopCommentParams {
+    agent: String,
+    id: String,
+}
+
+pub(crate) fn stop_comment(ctx: &ApiCtx, p: Value) -> Result<Value, ApiError> {
+    let env = ctx.env()?;
+    let req: StopCommentParams = params(p)?;
+    let agent = env.agent(&req.agent)?;
+    env.require(ctx, &Target::Agent(&agent.name))?;
+    let result =
+        crate::runtime::document_comments::Store::new(env.run_dir().join("document-comments"))
+            .stop_draft(&req.id, &agent)
+            .map_err(|e| super::internal(format!("{e:#}")));
+    env.audit(
+        ctx,
+        &format!("agent:{}", req.agent),
+        &["comments.stop".into()],
+        &super::outcome(&result),
+    );
+    result?;
+    reply(&serde_json::json!({"stopped": true}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testkit::*;
@@ -907,30 +933,4 @@ mod tests {
             }
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StopCommentParams {
-    agent: String,
-    id: String,
-}
-
-pub(crate) fn stop_comment(ctx: &ApiCtx, p: Value) -> Result<Value, ApiError> {
-    let env = ctx.env()?;
-    let req: StopCommentParams = params(p)?;
-    let agent = env.agent(&req.agent)?;
-    env.require(ctx, &Target::Agent(&agent.name))?;
-    let result =
-        crate::runtime::document_comments::Store::new(env.run_dir().join("document-comments"))
-            .stop_draft(&req.id, &agent)
-            .map_err(|e| super::internal(format!("{e:#}")));
-    env.audit(
-        ctx,
-        &format!("agent:{}", req.agent),
-        &["comments.stop".into()],
-        &super::outcome(&result),
-    );
-    result?;
-    reply(&serde_json::json!({"stopped": true}))
 }
