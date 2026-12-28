@@ -25,7 +25,7 @@ pub struct InsightsArgs {
     pub agent: Option<String>,
     #[arg(help = summon_i18n::text!("rcdd71bbffb"))]
     /// 输出 JSON(给脚本与 agent 读)
-    #[arg(long)]
+    #[arg(short = 'j', long)]
     pub json: bool,
 }
 

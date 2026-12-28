@@ -135,6 +135,7 @@ func quitMenuItem(target: AnyObject?) -> NSMenuItem {
 /// 3. daemon 区:第一行运行时长(或错误),第二行开机自启开关 + 起停按钮。
 /// 4. 二级子菜单区:估算费用(标题带 24h 金额)、设置(胶囊行)、外部会话(有才出现)。
 /// 5. Dashboard…(daemon 在跑时)/ Refresh / Quit。
+/// 6. 运行中的 summon 版本。
 ///
 /// 会话行、daemon 行与设置子菜单里的胶囊行都是 view-based 项,点完菜单不关(打开飞书 / Codex 除外)。
 @MainActor
@@ -174,6 +175,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var optionKeyTimer: Timer?
     private var idleAgentsItem: NSMenuItem?
 
+    private var versionItem: NSMenuItem?
     private var daemonStatusItem: NSMenuItem?
     private var daemonRowView: ChipRowView?
     private var daemonActionInFlight = false
@@ -703,6 +705,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         idleAgentsItem?.title = FleetFormat.idleAgentsLine(fleet.agents)
         idleAgentsItem?.toolTip = FleetFormat.idleAgentsTooltip(fleet.agents)
+        versionItem?.title = FleetFormat.versionLine(fleet.daemon)
         configureDaemonRow()
         configureSettingRows()
         configureUsageItems()
@@ -768,6 +771,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(makeRefreshItem())
         menu.addItem(quitMenuItem(target: self))
+        menu.addItem(.separator())
+        versionItem = addDisabled(FleetFormat.versionLine(fleet.daemon))
 
         renderedSignature = currentSignature()
     }

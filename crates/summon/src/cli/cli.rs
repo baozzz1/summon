@@ -48,6 +48,13 @@ fn liveness_hue(label: &str) -> style::Hue {
     about = summon_i18n::text!("re1aa1960c9"),
     // `--version` 打 semver + commit sha;比较版本的地方一律只用 VERSION,不带 sha。
     version = crate::version::LONG_VERSION,
+    disable_version_flag = true,
+    arg(clap::Arg::new("version")
+        .short('v')
+        .visible_short_alias('V')
+        .long("version")
+        .action(clap::ArgAction::Version)
+        .help("Print version")),
     after_help = summon_i18n::text!("r8687dbc4c9")
 )]
 pub struct Cli {
@@ -333,7 +340,7 @@ pub enum Cmd {
         content: String,
         #[arg(help = summon_i18n::text!("rcfa68d0046"))]
         /// 推送模式:`progress` 展示执行过程与结果；`result` 只推送最终结果，适合周期报告降噪。
-        #[arg(long, value_parser = ["progress", "result"], default_value = "progress")]
+        #[arg(short = 'o', long, value_parser = ["progress", "result"], default_value = "progress")]
         output: String,
         #[arg(help = summon_i18n::text!("rb3cdc85cf3"))]
         /// 上下文模式:`resume` 续用该 chat 的现有会话;`fresh` 每次起跑前重置会话、从空上下文冷启,
@@ -386,7 +393,7 @@ pub enum Cmd {
         action: Option<SessionAction>,
         #[arg(help = summon_i18n::text!("r5be1926017"))]
         /// 机器可读输出
-        #[arg(long, global = true)]
+        #[arg(short = 'j', long, global = true)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("r094e784d79"), long_about = summon_i18n::text!("re8959c7b7d"))]
@@ -552,7 +559,7 @@ pub enum AgentsAction {
         agent: Option<String>,
         #[arg(help = summon_i18n::text!("r4c9dc17d78"))]
         /// 连 idle/gone 的旧会话一起列出(默认只列 live/recent)
-        #[arg(long)]
+        #[arg(short = 'a', long)]
         all: bool,
     },
     #[command(about = summon_i18n::text!("rabf68766a2"))]
@@ -651,7 +658,7 @@ pub enum AgentsAction {
     Status {
         #[arg(help = summon_i18n::text!("rb99b8ddec7"))]
         /// 机器可读快照(Menu Bar 经此消费;人读省略即可)
-        #[arg(long)]
+        #[arg(short = 'j', long)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("r8f37eb248f"))]
@@ -662,7 +669,7 @@ pub enum AgentsAction {
         target: String,
         #[arg(help = summon_i18n::text!("rba9df4e883"))]
         /// 每页轮次数
-        #[arg(long, default_value_t = 50, value_parser = parse_history_limit)]
+        #[arg(short = 'n', long, default_value_t = 50, value_parser = parse_history_limit)]
         limit: usize,
         #[arg(help = summon_i18n::text!("r601b2f8d79"))]
         /// 只取 ordinal 小于此值的轮次（上一页返回 next_before）
@@ -670,7 +677,7 @@ pub enum AgentsAction {
         before: Option<u64>,
         #[arg(help = summon_i18n::text!("r91d73746d0"))]
         /// 机器可读历史（Electron 控制台经此消费）
-        #[arg(long)]
+        #[arg(short = 'j', long)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("r1db97eb5a2"))]
@@ -795,7 +802,7 @@ pub enum DaemonAction {
     Inbox {
         #[arg(help = summon_i18n::text!("r0394b2665a"))]
         /// 输出机器可读 JSON
-        #[arg(long)]
+        #[arg(short = 'j', long)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("r73aaa5b9c6"))]
@@ -907,7 +914,7 @@ pub enum MenubarAction {
     Sessions {
         #[arg(help = summon_i18n::text!("ra1346bb8ab"))]
         /// JSON 数组输出（Menu Bar 使用）
-        #[arg(long)]
+        #[arg(short = 'j', long)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("r7e5fb9860e"))]
@@ -927,7 +934,7 @@ pub enum MenubarAction {
         reply: String,
         #[arg(help = summon_i18n::text!("rd065a1c58c"))]
         /// 结果输出成 JSON(Menu Bar 使用):{"outcome":"cleared|superseded|absent"}
-        #[arg(long)]
+        #[arg(short = 'j', long)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("r885e358bd8"))]
@@ -951,7 +958,7 @@ pub enum MenubarAction {
         interrupt: bool,
         #[arg(help = summon_i18n::text!("rf5e53b8135"))]
         /// 结果输出成 JSON(Menu Bar 使用):{"outcome":"ended|running|pending|absent"}
-        #[arg(long)]
+        #[arg(short = 'j', long)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("r781169a67e"))]
@@ -959,7 +966,7 @@ pub enum MenubarAction {
     Settings {
         #[arg(help = summon_i18n::text!("rd3af5019b9"))]
         /// JSON 输出(Menu Bar 使用)
-        #[arg(long)]
+        #[arg(short = 'j', long)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("r5a5c2aad5c"))]
@@ -1011,7 +1018,7 @@ pub enum SchedulesAction {
         prompt: Option<String>,
         #[arg(help = summon_i18n::text!("rbe43610894"))]
         /// 输出模式：progress（过程与结果）或 result（仅结果）
-        #[arg(long)]
+        #[arg(short = 'o', long)]
         output: Option<String>,
         #[arg(help = summon_i18n::text!("r20388e991b"))]
         /// 上下文模式：resume（续用会话）或 fresh（每次起跑前重置会话、从空上下文冷启）
@@ -5185,7 +5192,7 @@ pub enum SentinelAction {
     Status {
         #[arg(help = summon_i18n::text!("r632058a470"))]
         /// 机器可读 JSON(stdout 是机器契约,诊断走 stderr)
-        #[arg(long)]
+        #[arg(short = 'j', long)]
         json: bool,
     },
     #[command(about = summon_i18n::text!("rea9f0f5c5a"))]
@@ -5211,7 +5218,7 @@ pub enum SessionAction {
     Ls {
         #[arg(help = summon_i18n::text!("rbb8012e92c"))]
         /// 每 2 秒刷新状态，Ctrl+C 退出；JSON 模式每行一份快照
-        #[arg(long)]
+        #[arg(short = 'w', long)]
         watch: bool,
     },
     #[command(about = summon_i18n::text!("rcb648c030e"))]
@@ -5416,7 +5423,7 @@ pub enum ChatsAction {
         target: String,
         #[arg(help = summon_i18n::text!("r8ef8a856c5"))]
         /// 读最近几轮
-        #[arg(long, default_value_t = 20)]
+        #[arg(short = 'n', long, default_value_t = 20)]
         last: usize,
     },
     #[command(about = summon_i18n::text!("rdadb7d011e"))]
@@ -7775,6 +7782,54 @@ mod tests {
             "不 routable 的 agent 必须拒"
         );
         assert!(msg.contains("静默"), "报错要说明后果是静默不触发:{msg}");
+    }
+
+    #[test]
+    fn version_and_help_shortcuts() {
+        use clap::CommandFactory;
+
+        Cli::command().debug_assert();
+        for flag in ["-v", "-V", "--version"] {
+            let err = Cli::try_parse_from(["summon", flag]).err().unwrap();
+            assert_eq!(err.kind(), ErrorKind::DisplayVersion);
+            assert_eq!(
+                err.to_string().trim(),
+                format!("summon {}", crate::version::LONG_VERSION)
+            );
+        }
+        for flag in ["-h", "--help"] {
+            let err = Cli::try_parse_from(["summon", flag]).err().unwrap();
+            assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+            assert!(err.to_string().contains("-v, --version"));
+        }
+    }
+
+    #[test]
+    fn short_options_use_the_existing_arguments_and_validation() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().cmd;
+        assert!(matches!(
+            parse(&["summon", "session", "ls", "-jw"]),
+            Cmd::Session {
+                json: true,
+                action: Some(SessionAction::Ls { watch: true })
+            }
+        ));
+        assert!(matches!(
+            parse(&["summon", "agents", "history", "demo", "-n", "5", "-j"]),
+            Cmd::Agents {
+                action: Some(AgentsAction::History {
+                    limit: 5,
+                    json: true,
+                    ..
+                })
+            }
+        ));
+        assert!(Cli::try_parse_from(["summon", "agents", "history", "demo", "-n", "201"]).is_err());
+        let Cmd::Upgrade(command) = parse(&["summon", "upgrade", "-c", "-v", "1.2.3"]) else {
+            panic!("expected upgrade");
+        };
+        assert!(command.args.check);
+        assert_eq!(command.args.version.as_deref(), Some("1.2.3"));
     }
 
     #[test]

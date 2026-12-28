@@ -398,6 +398,16 @@ private let liveJSON = """
     #expect(FleetFormat.daemonLine(snapshot.daemon) == "daemon not running (busy state unknown)")
 }
 
+@Test func footerShowsOnlyTheRunningDaemonVersion() {
+    func line(_ version: String?, running: Bool = true) -> String {
+        FleetFormat.versionLine(DaemonStatus(running: running, pid: nil, version: version, uptimeSecs: nil))
+    }
+    #expect(line("1.2.3") == "summon v1.2.3")
+    #expect(line(nil) == "summon —")
+    #expect(line("  ") == "summon —")
+    #expect(line("1.2.3", running: false) == "summon —")
+}
+
 @Test func daemonLineReadsUptime() {
     let daemon = DaemonStatus(running: true, pid: 1, version: nil, uptimeSecs: 3 * 86_400 + 2 * 3_600)
     #expect(FleetFormat.daemonLine(daemon) == "summon · up 3d 2h")

@@ -37,7 +37,7 @@ use summon_core::release::{self, Asset, Manifest, Source};
 pub struct UpgradeArgs {
     #[arg(help = summon_i18n::text!("r7b5b28a11a"))]
     /// 要装的版本(纯 x.y.z);省略即最新版。给了 --from 时要求那里的 manifest 正是这一版
-    #[arg(long, value_name = "x.y.z")]
+    #[arg(short = 'v', long, value_name = "x.y.z")]
     pub version: Option<String>,
     #[arg(help = summon_i18n::text!("r0a5282deb4"))]
     /// Release 的来源:URL 前缀或本地目录,其下直接有 manifest.json 与各平台的包
@@ -45,7 +45,7 @@ pub struct UpgradeArgs {
     pub from: Option<String>,
     #[arg(help = summon_i18n::text!("raa9fbf7bba"))]
     /// 只报告有没有新版,不下载
-    #[arg(long)]
+    #[arg(short = 'c', long)]
     pub check: bool,
 }
 

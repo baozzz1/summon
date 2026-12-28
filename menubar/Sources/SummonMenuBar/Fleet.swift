@@ -504,6 +504,12 @@ enum MenuStructure {
 }
 
 enum FleetFormat {
+    static func versionLine(_ daemon: DaemonStatus) -> String {
+        guard daemon.running, let version = daemon.version?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !version.isEmpty else { return "summon —" }
+        return "summon v\(version)"
+    }
+
     /// daemon 行:`summon · up 3d 2h`。daemon 不在时诚实说明 —— 此时 busy 一律是 false,
     /// 不能让人误以为「所有 agent 都空闲」。
     static func daemonLine(_ daemon: DaemonStatus) -> String {
