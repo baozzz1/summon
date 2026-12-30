@@ -8178,6 +8178,71 @@ fn a_refusal_card_never_offers_the_tui_action_rows_as_buttons() {
 }
 
 #[test]
+fn rpc_start_failure_card_identifies_backend_and_filters_remote_text() {
+    use crate::capture::{rpc, rpc_pool::RpcPool, RpcTurnSpec, TurnCtx};
+    let _guard = crate::test_support::process_test_guard();
+    let _quota = crate::capture::rpc_pool::default_codex_quota_test_guard();
+    for (cli, method) in [
+        ("traex", "thread/start"),
+        ("traex", "turn/start"),
+        ("codex", "turn/start"),
+    ] {
+        let (mut agent, tmp) = crate::test_support::agent_dir(cli, "");
+        let cases = r#"
+    *'METHOD'*) printf '%s\n' '{"id":'"$id"',"error":{"code":-32603,"message":"unexpected status 401 Unauthorized: PRIVATE_CANARY","data":"PRIVATE_DATA"}}' ;;
+    *'thread/start'*) printf '%s\n' '{"id":'"$id"',"result":{"thread":{"id":"th-1","status":{"type":"idle"},"turns":[]}}}' ;;
+"#.replace("METHOD", method);
+        let script = crate::test_support::write_fake_app_server(tmp.path(), &cases);
+        agent.runtime.as_mut().unwrap().cli_cmd = Some(script.display().to_string());
+        let chat = badge_chat(tmp.path(), "oc_rpc_failure");
+        let spec = RpcTurnSpec {
+            agent,
+            session: "fixture".into(),
+            tag: chat_tag(chat.chat_type, chat.chat_id),
+            chat_id: chat.chat_id.into(),
+        };
+        let pool = RpcPool::new(crate::runtime::inflight::InFlight::new());
+        let error = rpc::run_turn(
+            &pool,
+            &spec,
+            "fixture",
+            None,
+            &TurnCtx::default(),
+            &mut |_| {},
+            &mut |_| {},
+            &mut |_| {},
+            &mut |_| {},
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .unwrap_err();
+        pool.evict(&spec.agent.name, &spec.tag);
+        let reason = error.to_string();
+        assert!(reason.contains(&format!("{cli} {method}")), "{reason}");
+        assert!(
+            reason.contains("HTTP 401 Unauthorized (RPC -32603)"),
+            "{reason}"
+        );
+        assert!(reason.contains(summon_i18n::text!("rpc.start.check_login")));
+        assert!(!reason.contains("PRIVATE"));
+        assert!(!format!("{error:#}").contains("PRIVATE"));
+        let notice = agent_error_notice(&spec.agent.name, CaptureMode::Rpc, &spec.tag, &reason);
+        let frontend = EmitterFrontend::new();
+        assert!(chat_thread::send_turn_failure_notice(
+            &frontend,
+            &chat,
+            &spec.agent.name,
+            &test_outbox(tmp.path()),
+            &notice
+        ));
+        let cards = frontend.payloads.borrow();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].contains("401 Unauthorized"));
+        assert!(!cards[0].contains("PRIVATE"));
+    }
+}
+
+#[test]
 fn agent_error_notice_is_user_visible_and_actionable() {
     // U7:按 capture 分流——claude 可 attach;无头没有 tmux,attach 必再撞错,给 tail --chat。
     let msg = agent_error_notice(
