@@ -280,7 +280,7 @@ pub fn run_turn(
     consume_turn(
         pool,
         &client,
-        &spec.agent.name,
+        &spec.agent,
         &spec.tag,
         &prompt,
         ctx,
@@ -456,7 +456,7 @@ impl SilenceWatchdog {
 fn consume_turn(
     pool: &RpcPool,
     client: &PooledClient,
-    agent: &str,
+    agent: &summon_core::registry::Agent,
     tag: &str,
     prompt: &str,
     ctx: &TurnCtx,
@@ -489,7 +489,7 @@ fn consume_turn(
             pool,
             &mut guard,
             client,
-            agent,
+            &agent.name,
             tag,
             &session_id,
             prompt,
@@ -509,7 +509,7 @@ fn consume_codex_turn(
     pool: &RpcPool,
     guard: &mut crate::codex::codex_app_server::CodexAppServerClient,
     client: &PooledClient,
-    agent: &str,
+    agent: &summon_core::registry::Agent,
     tag: &str,
     thread_id: &str,
     prompt: &str,
@@ -541,6 +541,8 @@ fn consume_codex_turn(
     // 开会话请求期间排进来的东西)会被下一轮原样弹出来当成自己的内容。见
     // `CodexAppServerClient::drain_queued_notifications`。**必须在 `turn/start` 之前** ——
     // 那之后排进队里的就是本轮自己的事件了。
+    let cli = agent.cli_kind();
+    let agent = agent.name.as_str();
     let (stale, stale_notifications) = guard.drain_queued_notifications();
     for notification in stale_notifications {
         record_codex_quota_notification(agent, tag, &notification);
@@ -551,7 +553,10 @@ fn consume_codex_turn(
 
     let turn = guard
         .turn_start(thread_id, prompt, &options, Some(TURN_START_TIMEOUT))
-        .context(summon_i18n::text!("reb0a7d659a"))?;
+        .map_err(|error| {
+            let reason = error.startup_reason();
+            anyhow::Error::new(error).context(summon_i18n::format!("reb0a7d659a"))
+        })?;
 
     // usage 的跨通知 join:`turn/completed` 不带 usage,它由 `thread/tokenUsage/updated` 单独送达
     // (纯映射函数不跨条持状态,所以这个状态只能在引擎里)。记最后一份 `last`(这一轮的口径),

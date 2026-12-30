@@ -79,7 +79,7 @@ claude 与 codex/cursor/agy 同一条通路。
 
 ## Task failed
 
-Provider 报错或执行失败时会发独立通知卡，卡片保留具体错误原文。
+Provider 报错或执行失败时会发独立通知卡。Codex 和 Traex 启动会话或对话失败时，卡片显示实际后端、失败阶段和可识别的错误码，不附上游响应正文。看到 HTTP 401 Unauthorized 时，请检查对应 CLI 的登录状态，必要时重新登录后重发。
 例如 `Selected model is at capacity. Please try a different model.` 表示所选模型当前容量不足，
 可通过 `/model` 选择其他可用模型后重新发起。通知本身不会切换模型或自动重试。
 额度超限和流中断使用各自的恢复卡；用户主动打断与优雅重启接管不发通用失败卡。

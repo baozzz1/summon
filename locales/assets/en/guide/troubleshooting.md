@@ -72,7 +72,7 @@ Do not resend the previous reply after interruption; read the user's new message
 
 ## Task failed
 
-Provider/execution failure sends a separate notice with its specific error text.
+Provider or execution failures trigger a separate notice. For Codex and Traex startup failures, the notice shows the backend, failed operation and recognized error codes without the raw response. For HTTP 401 Unauthorized, check the CLI's sign-in status, sign in again if needed and resend the message.
 For `Selected model is at capacity. Please try a different model.`, choose another
 available model with /model and restart. The notice does not switch or retry automatically.
 Quota exhaustion and stream interruption use their own recovery cards. User interruptions

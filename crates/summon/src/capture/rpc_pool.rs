@@ -3169,6 +3169,7 @@ impl RpcPool {
         strict_resume: bool,
         fork_from: Option<&str>,
     ) -> anyhow::Result<(Session, Checkout)> {
+        let cli = chat.agent.cli_kind();
         let fast_mode_enabled = chat.service_tier == Some(CodexServiceTier::Fast);
         let args = codex_app_server_args(
             chat.service_tier,
@@ -3188,8 +3189,10 @@ impl RpcPool {
             experimental_api: true,
             ..CodexAppServerConfig::default()
         };
-        let mut client = CodexAppServerClient::spawn(config)
-            .with_context(|| summon_i18n::format!("r0c8182514a", chat.agent.name))?;
+        let mut client = CodexAppServerClient::spawn(config).map_err(|error| {
+            let reason = error.startup_reason();
+            anyhow::Error::new(error).context(summon_i18n::format!("r0c8182514a", chat.agent.name))
+        })?;
         let killer = client.killer();
         // 登记进跨代登记簿:daemon 若被 SIGKILL,`InFlight` 连同所有句柄一起消失,
         // 只有盘上这条记录能让下一代认出这个进程组是自己的(见 `rpc_procs`)。
@@ -3222,7 +3225,10 @@ impl RpcPool {
                         &chat.codex_policy,
                         Some(SESSION_SETUP_TIMEOUT),
                     )
-                    .with_context(|| summon_i18n::format!("r193b03ec79"))?;
+                    .map_err(|error| {
+                        let reason = error.startup_reason();
+                        anyhow::Error::new(error).context(summon_i18n::format!("r193b03ec79"))
+                    })?;
                 // fork **不允许**退冷启:那会把「带着源群上下文」变成「空会话」,而两者对用户
                 // 来说长得一样。宁可这一轮报错、记录留着下条消息重试。
                 return Ok((thread.id, Checkout::ColdStart));
@@ -3240,11 +3246,12 @@ impl RpcPool {
                     }
                     Ok(thread) => return Ok((thread.id, Checkout::Resumed)),
                     Err(error) if strict_resume => {
-                        return Err(error).context(summon_i18n::format!("re9981f7ed5"))
+                        let reason = error.startup_reason();
+                        return Err(error).context(summon_i18n::format!("re9981f7ed5"));
                     }
                     // rollout 被删 / thread 不存在:重连失败不该让这个 chat 从此哑掉。丢上下文比丢
                     // 服务轻,退回冷启并留日志。
-                    Err(error) => log(&summon_i18n::format!("rc78e5a2125")),
+                    Err(error) => log(&summon_i18n::format!("rc78e5a2125", error.startup_reason())),
                 }
             }
             let dynamic_tools = chat
@@ -3258,7 +3265,10 @@ impl RpcPool {
                     dynamic_tools.as_ref(),
                     Some(SESSION_SETUP_TIMEOUT),
                 )
-                .context(summon_i18n::text!("rba577f8291"))?;
+                .map_err(|error| {
+                    let reason = error.startup_reason();
+                    anyhow::Error::new(error).context(summon_i18n::format!("rba577f8291"))
+                })?;
             Ok((thread.id, Checkout::ColdStart))
         })();
         let (session_id, mode) = match opened {
@@ -3290,7 +3300,7 @@ impl RpcPool {
                     .and_then(|snapshot| snapshot.weekly_left_pct_and_reset_at())
             }
             Err(error) => {
-                log(&summon_i18n::format!("r65cc152ab4"));
+                log(&summon_i18n::format!("r65cc152ab4", error.startup_reason()));
                 None
             }
         };
@@ -3302,7 +3312,7 @@ impl RpcPool {
             Ok(catalog) => {
                 crate::codex::model_catalog::record_for_agent(chat.agent, catalog);
             }
-            Err(error) => log(&summon_i18n::format!("rc174cfac0d")),
+            Err(error) => log(&summon_i18n::format!("rc174cfac0d", error.startup_reason())),
         }
 
         let session = Session {

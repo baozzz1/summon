@@ -185,6 +185,68 @@ impl fmt::Display for CodexAppServerError {
 
 impl std::error::Error for CodexAppServerError {}
 
+impl CodexAppServerError {
+    /// 失败卡和启动日志共用。远端消息、响应正文和 stderr 都可能含凭据，只输出已识别的状态。
+    pub(crate) fn startup_reason(&self) -> String {
+        match self {
+            Self::Remote { code, message, .. } => {
+                let rpc = code.map_or_else(|| "RPC".into(), |code| format!("RPC {code}"));
+                let Some(status) = upstream_status(message) else {
+                    return rpc;
+                };
+                let mut reason = format!("HTTP {status} ({rpc})");
+                if status == reqwest::StatusCode::UNAUTHORIZED {
+                    reason.push_str(summon_i18n::text!("rpc.start.check_login"));
+                }
+                reason
+            }
+            Self::CapabilityUnavailable { .. } => {
+                summon_i18n::text!("rpc.start.unsupported").into()
+            }
+            Self::Timeout { .. } => summon_i18n::text!("rpc.start.timeout").into(),
+            Self::InvalidJson(_) | Self::InvalidResponse { .. } => {
+                summon_i18n::text!("rpc.start.invalid").into()
+            }
+            Self::Disconnected { .. } | Self::ProcessFailed { .. } => {
+                summon_i18n::text!("rpc.start.disconnected").into()
+            }
+            Self::Spawn(_) | Self::Io(_) => summon_i18n::text!("rpc.start.io").into(),
+        }
+    }
+}
+
+// JSON-RPC 的 -32603 只表示内部错误。HTTP 状态来自上游消息，不能拿任意三位数字当状态码。
+fn upstream_status(message: &str) -> Option<reqwest::StatusCode> {
+    let mut words = message.split_ascii_whitespace();
+    let mut previous: &str = "";
+    while let Some(word) = words.next() {
+        let number = word.trim_end_matches([':', ',', '.', ';']);
+        let marked = previous.eq_ignore_ascii_case("HTTP")
+            || previous
+                .trim_end_matches(':')
+                .eq_ignore_ascii_case("status");
+        previous = word;
+        let Ok(status) = reqwest::StatusCode::from_bytes(number.as_bytes()) else {
+            continue;
+        };
+        if !status.is_client_error() && !status.is_server_error() {
+            continue;
+        }
+        let matches_reason = status.canonical_reason().is_some_and(|reason| {
+            let mut rest = words.clone();
+            reason.split_ascii_whitespace().all(|part| {
+                rest.next().is_some_and(|next| {
+                    part.eq_ignore_ascii_case(next.trim_end_matches([':', ',', '.', ';']))
+                })
+            })
+        });
+        if marked || matches_reason {
+            return Some(status);
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodexAccountRateLimits {
     pub default: CodexRateLimitSnapshot,
@@ -4528,6 +4590,41 @@ mod tests {
                 .and_then(|window| window.resets_at),
             Some(200)
         );
+    }
+
+    #[test]
+    fn rpc_start_failure_only_reports_recognized_status() {
+        for (message, expected) in [
+            (
+                "usage returned HTTP 401 Unauthorized.",
+                "HTTP 401 Unauthorized",
+            ),
+            ("401 Unauthorized", "HTTP 401 Unauthorized"),
+            (
+                "status: 429 Too Many Requests",
+                "HTTP 429 Too Many Requests",
+            ),
+            ("upstream HTTP 503", "HTTP 503 Service Unavailable"),
+            (
+                "upstream 429 Too Many Requests.",
+                "HTTP 429 Too Many Requests",
+            ),
+            ("request 401 failed", "RPC -32603"),
+            ("401 items", "RPC -32603"),
+            ("status 4010", "RPC -32603"),
+            ("", "RPC -32603"),
+        ] {
+            let error = remote_error(
+                "turn/start",
+                &serde_json::json!({"code": -32603, "message": message}),
+            );
+            let reason = error.startup_reason();
+            assert!(reason.starts_with(expected), "{message}: {reason}");
+            assert_eq!(
+                reason.contains(summon_i18n::text!("rpc.start.check_login")),
+                expected.starts_with("HTTP 401")
+            );
+        }
     }
 
     #[test]
