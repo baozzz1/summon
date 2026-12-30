@@ -15509,7 +15509,12 @@ mod tests {
     fn explicit_resume_opens_the_exact_rpc_session_without_a_model_turn() {
         let _guard = crate::test_support::process_test_guard();
         let _quota = crate::capture::rpc_pool::default_codex_quota_test_guard();
-        for fail in [false, true] {
+        for failure in [
+            None,
+            Some("thread not found"),
+            Some("unexpected status 401 Unauthorized: PRIVATE_CANARY"),
+        ] {
+            let fail = failure.is_some();
             let (mut agent, tmp) = crate::test_support::agent_dir("codex", "");
             agent.name = format!("resume-test-{}", uuid::Uuid::new_v4().simple());
             let response = if fail {
@@ -15517,7 +15522,8 @@ mod tests {
             } else {
                 r#"*'thread/resume'*) printf '%s\n' '{"id":'"$id"',"result":{"thread":{"id":"th-1","status":{"type":"idle"},"turns":[]}}}' ;;"#
             };
-            let script = crate::test_support::write_fake_app_server(tmp.path(), response);
+            let response = response.replace("thread not found", failure.unwrap_or_default());
+            let script = crate::test_support::write_fake_app_server(tmp.path(), &response);
             agent.runtime.as_mut().unwrap().cli_cmd = Some(script.display().to_string());
             let cwd = tmp.path().canonicalize().unwrap().display().to_string();
             let session = format!("soul-{}", agent.name);
@@ -15542,6 +15548,17 @@ mod tests {
                 None,
             );
             assert_eq!(result.is_err(), fail, "{result:?}");
+            if let Err(error) = result {
+                let notice = summon_i18n::format!("r2d984dc9eb");
+                assert!(notice.contains("thread/resume"));
+                assert!(notice.contains("RPC -32602"));
+                assert!(!notice.contains("thread not found"));
+                assert!(!notice.contains("PRIVATE_CANARY"));
+                assert_eq!(
+                    notice.contains("HTTP 401 Unauthorized"),
+                    failure.is_some_and(|s| s.contains("401"))
+                );
+            }
             let log = std::fs::read_to_string(crate::test_support::fake_rpc_server_log(tmp.path()))
                 .unwrap();
             let requests: Vec<serde_json::Value> = log

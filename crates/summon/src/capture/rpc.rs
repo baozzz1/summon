@@ -555,7 +555,7 @@ fn consume_codex_turn(
         .turn_start(thread_id, prompt, &options, Some(TURN_START_TIMEOUT))
         .map_err(|error| {
             let reason = error.startup_reason();
-            anyhow::Error::new(error).context(summon_i18n::format!("reb0a7d659a"))
+            anyhow::anyhow!(summon_i18n::format!("reb0a7d659a"))
         })?;
 
     // usage 的跨通知 join:`turn/completed` 不带 usage,它由 `thread/tokenUsage/updated` 单独送达

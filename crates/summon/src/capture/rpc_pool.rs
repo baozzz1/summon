@@ -3191,7 +3191,7 @@ impl RpcPool {
         };
         let mut client = CodexAppServerClient::spawn(config).map_err(|error| {
             let reason = error.startup_reason();
-            anyhow::Error::new(error).context(summon_i18n::format!("r0c8182514a", chat.agent.name))
+            anyhow::anyhow!(summon_i18n::format!("r0c8182514a", chat.agent.name))
         })?;
         let killer = client.killer();
         // 登记进跨代登记簿:daemon 若被 SIGKILL,`InFlight` 连同所有句柄一起消失,
@@ -3227,7 +3227,7 @@ impl RpcPool {
                     )
                     .map_err(|error| {
                         let reason = error.startup_reason();
-                        anyhow::Error::new(error).context(summon_i18n::format!("r193b03ec79"))
+                        anyhow::anyhow!(summon_i18n::format!("r193b03ec79"))
                     })?;
                 // fork **不允许**退冷启:那会把「带着源群上下文」变成「空会话」,而两者对用户
                 // 来说长得一样。宁可这一轮报错、记录留着下条消息重试。
@@ -3247,7 +3247,7 @@ impl RpcPool {
                     Ok(thread) => return Ok((thread.id, Checkout::Resumed)),
                     Err(error) if strict_resume => {
                         let reason = error.startup_reason();
-                        return Err(error).context(summon_i18n::format!("re9981f7ed5"));
+                        anyhow::bail!(summon_i18n::format!("re9981f7ed5"));
                     }
                     // rollout 被删 / thread 不存在:重连失败不该让这个 chat 从此哑掉。丢上下文比丢
                     // 服务轻,退回冷启并留日志。
@@ -3267,7 +3267,7 @@ impl RpcPool {
                 )
                 .map_err(|error| {
                     let reason = error.startup_reason();
-                    anyhow::Error::new(error).context(summon_i18n::format!("rba577f8291"))
+                    anyhow::anyhow!(summon_i18n::format!("rba577f8291"))
                 })?;
             Ok((thread.id, Checkout::ColdStart))
         })();

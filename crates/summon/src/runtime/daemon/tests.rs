@@ -8225,6 +8225,7 @@ fn rpc_start_failure_card_identifies_backend_and_filters_remote_text() {
         );
         assert!(reason.contains(summon_i18n::text!("rpc.start.check_login")));
         assert!(!reason.contains("PRIVATE"));
+        assert!(!format!("{error:#}").contains("PRIVATE"));
         let notice = agent_error_notice(&spec.agent.name, CaptureMode::Rpc, &spec.tag, &reason);
         let frontend = EmitterFrontend::new();
         assert!(chat_thread::send_turn_failure_notice(

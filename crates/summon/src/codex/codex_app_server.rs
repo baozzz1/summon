@@ -187,6 +187,7 @@ impl std::error::Error for CodexAppServerError {}
 
 impl CodexAppServerError {
     /// 失败卡和启动日志共用。远端消息、响应正文和 stderr 都可能含凭据，只输出已识别的状态。
+    /// 恢复回执会展开整条错误链，返回给调用方的错误也只能包含摘要。
     pub(crate) fn startup_reason(&self) -> String {
         match self {
             Self::Remote { code, message, .. } => {
